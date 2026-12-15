@@ -1100,6 +1100,8 @@ const slot_table = [_]struct { []const u8, Slot }{
     .{ "math-shift", keywordInto(.text, "math_shift") },
     // CSS Text 4's (1.37).
     .{ "text-spacing-trim", keywordInto(.text, "text_spacing_trim") },
+    // CSS Text 3's (1.39).
+    .{ "text-justify", keywordInto(.text, "text_justify") },
     // Lists.
     .{ "list-style-type", field(.list, "list_style_type", listStyleType) },
     .{ "list-style-position", keywordInto(.list, "list_style_position") },

@@ -45,3 +45,23 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
+
+## Noto Serif CJK
+
+The 64-bit machines' disks carry Noto Serif CJK Regular, version 2.003
+(`notofonts/noto-cjk`, tag `Serif2.003`), which `scripts/fetch-fonts.sh`
+fetches into `toolchain/fonts/noto/`: the file `NotoSerifCJK-Regular.ttc`
+as it is, in `FONTS:cjk-serif-jp/`, and its five fonts - Japan's,
+Korea's, China's, Taiwan's and Hong Kong's forms - as the families
+`FONTS:cjk-serif-jp`, `-kr`, `-sc`, `-tc` and `-hk`. html.library draws a
+page's `serif` in Japanese, Korean and Chinese in them. The licence
+goes beside them on the disk, as `FONTS:cjk-serif.licence`.
+
+```
+© 2017-2024 Adobe (http://www.adobe.com/). Noto is a trademark of
+Google Inc.
+
+This Font Software is licensed under the SIL Open Font License,
+Version 1.1. This license is copied in FONTS:cjk-serif.licence, and is
+also available with a FAQ at: http://scripts.sil.org/OFL
+```

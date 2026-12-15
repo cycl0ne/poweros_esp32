@@ -624,8 +624,7 @@ fn fill(gb: *GraphicsBase, line: *const TextFont, bytes: []const u8, placed: []P
     if (!way.column()) {
         if (fillPiece(gb, line, bytes, 0, bytes.len, placed, scratch, &made, .{ .rtl = way.rtl, .fractional = way.fractional })) |early| return early;
     } else {
-        var forms = Forms{ .gb = gb, .line = line, .scratch = scratch };
-        var stretches = _column.cut(gb.unicode_base, bytes, way.orientation, &forms);
+        var stretches = _column.cut(gb.unicode_base, bytes, way.orientation);
         while (stretches.next()) |stretch| {
             const how = How{ .rtl = way.rtl, .upright = stretch.upright, .fractional = way.fractional };
             if (fillPiece(gb, line, bytes, stretch.start, stretch.end, placed, scratch, &made, how)) |early| return early;
@@ -644,36 +643,6 @@ const How = struct {
     upright: bool = false,
     /// From advances in 64ths of a pixel (`Way.fractional`).
     fractional: bool = false,
-};
-
-/// Whether the font that draws a cluster has a form of it for a column:
-/// what `_column.cut` asks of a character whose vertical orientation is
-/// Tr. The font's hook shapes the cluster down a column, and an answer
-/// with a glyph other than the one its first character has - named by
-/// number, as diskfont names a glyph `vert` put in - is the form. A
-/// font without a hook has none.
-const Forms = struct {
-    gb: *GraphicsBase,
-    line: *const TextFont,
-    scratch: []PlacedGlyph,
-
-    pub fn columnForm(forms: *Forms, cluster: []const u8) bool {
-        const font = fontFor(forms.gb, forms.line, cluster, forms.scratch) orelse return false;
-        const hook = font.shape orelse return false;
-        var request = graphics.ShapeRequest{
-            .text = cluster.ptr,
-            .length = @intCast(cluster.len),
-            .direction = graphics.TEXTDIR_TOP_TO_BOTTOM,
-            .glyphs = forms.scratch.ptr,
-            .room = @intCast(forms.scratch.len),
-        };
-        if (shapeIn(forms.gb, hook, font, &request) != graphics.SHAPE_OK) return false;
-        if (request.count > forms.scratch.len) return false;
-        for (forms.scratch[0..request.count]) |*glyph| {
-            if (glyph.flags & graphics.GLYPHREQ_NUMBER != 0 and glyph.which != 0) return true;
-        }
-        return false;
-    }
 };
 
 /// Lays the bytes from `from` to `to` of `bytes` - whole clusters - out

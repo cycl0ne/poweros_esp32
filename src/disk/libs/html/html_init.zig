@@ -460,7 +460,21 @@ pub const LIBRARY_VERSION = 1;
 /// pieces a justified line of CJK text is cut into shaped with the text
 /// beside them, as the whole line was; the CJK characters it widens
 /// beside the ones Chrome 159 uses.
-pub const LIBRARY_REVISION = 67;
+/// 68: `text-justify` as Chrome 159 justifies (css.library 1.39), by each
+/// item's value: inter-word widens spaces only, inter-character every
+/// character except cursive scripts, which go by words, none leaves the
+/// line start-aligned; right-to-left lines widen in visual order. Serif
+/// in Japanese, Korean and Chinese is Noto Serif CJK JP/KR/SC/TC. A page
+/// font's text is shaped with the text around it in every script
+/// (truetypeshaping 1.17), but not with a side made only of characters
+/// no text shows. Justified lines count their opportunities as Blink
+/// does - in the order of the line's text, from its end in a line read
+/// from right to left - and give them out in the order of the line's
+/// texts; units are clusters (emoji sequences and letters with marks
+/// stay whole); inter-character gives an opportunity before a run of
+/// cursive letters or inline blocks after another kind, and an inline
+/// block moves along by it; a space past the count gets no word spacing.
+pub const LIBRARY_REVISION = 68;
 const BUILD_DATE = "15.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

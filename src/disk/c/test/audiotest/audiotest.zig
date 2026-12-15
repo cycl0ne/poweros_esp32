@@ -48,6 +48,9 @@
 //! the note, the chord, the bench or the clicks, then goes back to the
 //! output played through before and deletes the sink. The file holds
 //! what the device mixed, from its first sound to the switch back.
+//!
+//! Ctrl-C stops it at any time: what it sent is taken back (AbortIO), so
+//! it ends even where the output plays nothing.
 
 const sdk = @import("sdk");
 const dos = sdk.dos;
@@ -62,7 +65,7 @@ const RtaBase = sdk.interface.rta.RtaBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "AudioTest";
-const VERSION_STRING = "\x00$VER: AudioTest 2.7 (25.10.2026)\r\n";
+const VERSION_STRING = "\x00$VER: AudioTest 2.8 (15.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "HZ/K/N,SECONDS/K/N,VOLUME/K/N,PAN/K/N,CHORD/S,BENCH/K/N,OUTPUTS/S,OUTPUT/K,TRIGGER/K/N,TOFILE/K";
@@ -274,6 +277,8 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     // Where the device's task and core 0 stood, for a bench.
     const before = Measure.take(sys, first, &info);
 
+    // A Ctrl-C from before this command started is not a request to stop it.
+    _ = sys.SetSignal(0, exec.SIGBREAKF_CTRL_C);
     // Each stream's cycle, played round for the seconds asked, the streams
     // started together.
     for (notes[0..count], 0..) |*note, n| {
@@ -287,10 +292,15 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
         note.sent = true;
     }
     var err: i32 = 0;
+    var broken = false;
     for (notes[0..count]) |*note| {
         if (!note.sent) continue;
-        const result = sys.WaitIO(&note.io.?.std.req);
-        if (result != 0) err = result;
+        const result = waitOrBreak(sys, port, &note.io.?.std.req, &broken);
+        if (result != 0 and result != exec.IOERR_ABORTED) err = result;
+    }
+    if (broken) {
+        _ = dl.PrintFault(dos.ERROR_BREAK, COMMAND_NAME);
+        return dos.RETURN_WARN;
     }
     if (err != 0) _ = Printf(dl, MSG_FAILED, .{err});
     if (bench != 0) {
@@ -301,6 +311,18 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
         _ = Printf(dl, MSG_BENCHED, .{ after.underruns -% before.underruns, tenths / 10, tenths % 10 });
     }
     return if (err == 0) dos.RETURN_OK else dos.RETURN_WARN;
+}
+
+/// `io`, sent, waited for - or, once Ctrl-C has come, here or for one
+/// waited for before (`broken`), taken back and waited for then: so a
+/// request the device never answers - an output that plays nothing -
+/// does not hold the program for ever. Its answer.
+fn waitOrBreak(sys: *ExecBase, port: *exec.MsgPort, io: *exec.IORequest, broken: *bool) i32 {
+    while (!broken.* and sys.CheckIO(io) == null) {
+        if (sys.Wait(port.sigMask() | exec.SIGBREAKF_CTRL_C) & exec.SIGBREAKF_CTRL_C != 0) broken.* = true;
+    }
+    if (broken.*) _ = sys.AbortIO(io);
+    return sys.WaitIO(io);
 }
 
 /// `count` clicks of the note, each a trigger sent as soon as the last
@@ -324,6 +346,7 @@ fn triggerClicks(sys: *ExecBase, dl: *DosBase, port: *exec.MsgPort, count: u32, 
     const before = Measure.take(sys, opened, &info);
     // Each a copy of the opened request: the same device and unit.
     const template_io = opened.*;
+    _ = sys.SetSignal(0, exec.SIGBREAKF_CTRL_C);
     for (shots[0..count]) |held| {
         const io = held.?;
         io.* = template_io;
@@ -344,12 +367,17 @@ fn triggerClicks(sys: *ExecBase, dl: *DosBase, port: *exec.MsgPort, count: u32, 
     var played: u32 = 0;
     var gave_way: u32 = 0;
     var refused: u32 = 0;
+    var broken = false;
     for (shots[0..count]) |held| {
-        switch (sys.WaitIO(&held.?.std.req)) {
+        switch (waitOrBreak(sys, port, &held.?.std.req, &broken)) {
             0 => played += 1,
             exec.IOERR_ABORTED => gave_way += 1,
             else => refused += 1,
         }
+    }
+    if (broken) {
+        _ = dl.PrintFault(dos.ERROR_BREAK, COMMAND_NAME);
+        return dos.RETURN_WARN;
     }
     const after = Measure.take(sys, opened, &info);
     _ = Printf(dl, MSG_TRIGGERS, .{ count, hz, played, gave_way, refused, after.underruns -% before.underruns });

@@ -66,8 +66,9 @@ pub const AudioSource = extern struct {
     /// buffers it goes round. The driver sets both at create.
     buffer_frames: u32 = 0,
     buffers: u32 = 0,
-    /// Buffers filled while the one before was still not taken - each
-    /// one lost - since the source was made. The driver counts them.
+    /// Buffers filled that were never taken - written over, or passed
+    /// over for a later one - since the source was made. The driver
+    /// counts them.
     overruns: u32 = 0,
     /// AUDIOSRCF_*
     flags: u32 = 0,
@@ -103,7 +104,10 @@ pub const AudioSourceOps = extern struct {
     start: ?*const fn (*AudioSource, *const sinks.AudioMode, *Task, u32) callconv(.c) i32 = null,
     /// Stop the ring and give back what start took.
     stop: ?*const fn (*AudioSource) callconv(.c) void = null,
-    /// The buffer filled last - `buffer_frames` stereo frames of 16-bit
-    /// samples - or null when none has been filled since the last.
+    /// The next buffer filled - `buffer_frames` stereo frames of 16-bit
+    /// samples: the oldest the caller has not had, while it is whole and
+    /// not being written again - or null when there is none. Called until
+    /// null (SourceBuffer); one that hands only the latest meets that
+    /// too, and counts the ones passed over in `overruns`.
     buffer: ?*const fn (*AudioSource) callconv(.c) ?[*]const i16 = null,
 };

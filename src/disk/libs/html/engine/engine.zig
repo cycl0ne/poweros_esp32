@@ -139,6 +139,9 @@ test {
     _ = @import("tests/ruby_rb.zig");
     _ = @import("tests/ruby_tabs.zig");
     _ = @import("tests/justify_cjk.zig");
+    _ = @import("tests/text_justify.zig");
+    _ = @import("tests/text_around_unseen.zig");
+    _ = @import("tests/justify_order.zig");
     _ = @import("tests/justify_hyphen.zig");
     _ = @import("tests/zoomed_controls.zig");
     _ = @import("tests/raster_scale.zig");

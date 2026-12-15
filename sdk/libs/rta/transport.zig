@@ -68,7 +68,7 @@ pub const AudioTransportOps = extern struct {
     start: ?*const fn (*AudioTransport, *const sinks.AudioMode, *Task, u32) callconv(.c) i32 = null,
     stop: ?*const fn (*AudioTransport) callconv(.c) void = null,
     /// The next buffer to fill, or null when none has been played since
-    /// the last.
+    /// the last. Called until null (AudioTransportBuffer), as a sink's.
     buffer: ?*const fn (*AudioTransport) callconv(.c) ?[*]i16 = null,
     /// The buffer `buffer` gave, filled: where the line reads it from.
     play: ?*const fn (*AudioTransport, [*]i16) callconv(.c) i32 = null,
@@ -79,6 +79,6 @@ pub const AudioTransportOps = extern struct {
     start_input: ?*const fn (*AudioTransport, *const sinks.AudioMode, *Task, u32) callconv(.c) i32 = null,
     stop_input: ?*const fn (*AudioTransport) callconv(.c) void = null,
     /// The way in's buffer filled last, or null when none has been since
-    /// the last.
+    /// the last. Called until null (AudioTransportInput), as a source's.
     input_buffer: ?*const fn (*AudioTransport) callconv(.c) ?[*]const i16 = null,
 };

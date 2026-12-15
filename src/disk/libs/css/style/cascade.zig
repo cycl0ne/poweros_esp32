@@ -1740,10 +1740,18 @@ const early = [_]properties.Id{
     // The effective zoom before the widths that are snapped zoomed
     // (1.33).
     properties.id("zoom"),
-    properties.id("color-scheme"),     properties.id("writing-mode"),     properties.id("direction"),
-    properties.id("text-orientation"), properties.id("font-family"),      properties.id("font-style"),
-    properties.id("font-weight"),      properties.id("font-width"),       properties.id("math-depth"),
-    properties.id("font-size"),        properties.id("font-size-adjust"), properties.id("line-height"),
+    properties.id("color-scheme"),
+    properties.id("writing-mode"),
+    properties.id("direction"),
+    properties.id("text-orientation"),
+    properties.id("font-family"),
+    properties.id("font-style"),
+    properties.id("font-weight"),
+    properties.id("font-width"),
+    properties.id("math-depth"),
+    properties.id("font-size"),
+    properties.id("font-size-adjust"),
+    properties.id("line-height"),
     properties.id("color"),
 };
 
@@ -6711,5 +6719,6 @@ test {
     _ = @import("tests/columns_height.zig");
     _ = @import("tests/ruby_overhang.zig");
     _ = @import("tests/spacing_trim.zig");
+    _ = @import("tests/text_justify.zig");
     _ = @import("tests/font_script.zig");
 }

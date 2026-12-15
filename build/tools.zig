@@ -121,7 +121,7 @@ const reftest_folders = [_][]const u8{
 /// `reftest_folders`, side by side, and a `--summary` of their reports
 /// against the tests that pass today. Without web-platform-tests the step
 /// says how to fetch them.
-fn addReftests(b: *std.Build, step: *std.Build.Step, htmlcompare: *std.Build.Step.Compile, fonts: ?[]const u8, fallbacks: []const []const u8, math: ?[]const u8, hyphenation: ?[]const u8) void {
+fn addReftests(b: *std.Build, step: *std.Build.Step, htmlcompare: *std.Build.Step.Compile, fonts: ?[]const u8, fallbacks: []const []const u8, named: []const []const u8, math: ?[]const u8, hyphenation: ?[]const u8) void {
     const io = b.graph.io;
     b.build_root.handle.access(io, wpt_dir ++ "/fonts/Ahem.ttf", .{}) catch {
         step.dependOn(&b.addFail("wpt-reftests: there is no " ++ wpt_dir ++ "/fonts - scripts/fetch-wpt.sh fetches web-platform-tests").step);
@@ -140,6 +140,7 @@ fn addReftests(b: *std.Build, step: *std.Build.Step, htmlcompare: *std.Build.Ste
         run.addArgs(&.{ "--wpt", b.pathFromRoot(wpt_dir) });
         if (fonts) |dir| run.addArgs(&.{ "--fonts", dir });
         for (fallbacks) |family| run.addArgs(&.{ "--fallback", family });
+        for (named) |file| run.addArgs(&.{ "--named", file });
         if (math) |file| run.addArgs(&.{ "--math", file });
         if (hyphenation) |dir| run.addArgs(&.{ "--hyphenation", dir });
         run.addArg("--report");
@@ -205,6 +206,23 @@ fn fallbackFamilies(b: *std.Build) []const []const u8 {
         if (files.items.len != 0) families.append(b.allocator, files.items) catch @panic("OOM");
     }
     return families.items;
+}
+
+/// The fonts a page names by family alone on the 64-bit disks, which no
+/// text falls back to, as `htmlcompare --named` takes them: each file
+/// of Noto Serif CJK (`cjk-serif-jp`'s, its regions' fonts), which
+/// html.library 1.68 draws a page's `serif` in Japanese, Korean and
+/// Chinese in, where it was fetched.
+fn namedFonts(b: *std.Build) []const []const u8 {
+    const dir = fontsDir(b) orelse return &.{};
+    var files: std.ArrayList([]const u8) = .empty;
+    for (disk_fonts) |font| {
+        if (font.set != .cjk_serif or font.outlines.len == 0) continue;
+        const source = font.sources[0];
+        if (!hasFontFile(b, dir, source)) continue;
+        files.append(b.allocator, b.pathJoin(&.{ dir, source })) catch @panic("OOM");
+    }
+    return files.items;
 }
 
 fn earlierPath(_: void, one: []const u8, other: []const u8) bool {
@@ -516,6 +534,8 @@ pub fn addHostTools(b: *std.Build, with: HostToolsWith) MadeHostTools {
     // Devanagari, Noto Sans Arabic, Noto Sans CJK's Japanese, Noto Color
     // Emoji.
     const fallbacks = fallbackFamilies(b);
+    // The families a page names alone: Noto Serif CJK.
+    const named = namedFonts(b);
     // The generic family `math`, as the 64-bit disks' font.prefs names
     // `math.font`: STIX Two Math, with the fonts where they are had.
     const math_path = "stix-two-math/STIXTwoMath-Regular.ttf";
@@ -527,6 +547,7 @@ pub fn addHostTools(b: *std.Build, with: HostToolsWith) MadeHostTools {
     run_htmlcompare.addArgs(&.{ "--wpt", b.pathFromRoot(wpt_dir) });
     if (liberation) |dir| run_htmlcompare.addArgs(&.{ "--fonts", dir });
     for (fallbacks) |family| run_htmlcompare.addArgs(&.{ "--fallback", family });
+    for (named) |file| run_htmlcompare.addArgs(&.{ "--named", file });
     if (math) |file| run_htmlcompare.addArgs(&.{ "--math", file });
     if (hyphenation) |dir| run_htmlcompare.addArgs(&.{ "--hyphenation", dir });
     if (b.args) |args| run_htmlcompare.addArgs(args);
@@ -535,6 +556,7 @@ pub fn addHostTools(b: *std.Build, with: HostToolsWith) MadeHostTools {
     const run_corpus = b.addRunArtifact(htmlcompare);
     if (liberation) |dir| run_corpus.addArgs(&.{ "--fonts", dir });
     for (fallbacks) |family| run_corpus.addArgs(&.{ "--fallback", family });
+    for (named) |file| run_corpus.addArgs(&.{ "--named", file });
     if (math) |file| run_corpus.addArgs(&.{ "--math", file });
     if (hyphenation) |dir| run_corpus.addArgs(&.{ "--hyphenation", dir });
     run_corpus.addArgs(&.{ "--corpus", b.pathFromRoot("toolchain/html-corpus") });
@@ -560,7 +582,7 @@ pub fn addHostTools(b: *std.Build, with: HostToolsWith) MadeHostTools {
     run_regexpsuite.setCwd(b.path("."));
     run_regexpsuite.has_side_effects = true;
     b.step("regexp-suite", "Match test262's generated tests of regular expressions (scripts/fetch-test262.sh) with regexp.library; fails on a case that fails and is not in tools/regexpsuite/suite-fail.txt").dependOn(&run_regexpsuite.step);
-    addReftests(b, b.step("wpt-reftests", "Draw web-platform-tests' reftests of rows 4 to 8 (scripts/fetch-wpt.sh) as html.library does; pass rates by directory, failing on a test of tools/htmlcompare/wpt-pass.txt that no longer passes"), htmlcompare, liberation, fallbacks, math, hyphenation);
+    addReftests(b, b.step("wpt-reftests", "Draw web-platform-tests' reftests of rows 4 to 8 (scripts/fetch-wpt.sh) as html.library does; pass rates by directory, failing on a test of tools/htmlcompare/wpt-pass.txt that no longer passes"), htmlcompare, liberation, fallbacks, named, math, hyphenation);
 
     // tools/mkicon, which makes the disk's icons from pictures.
     const mkicon = b.addExecutable(.{

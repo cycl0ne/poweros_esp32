@@ -636,10 +636,35 @@ const Content = struct {
     /// the baseline and set apart for nothing bidirectional
     /// (`breaksShaping`): `ال<span>سل</span>ام` kerned and joined as
     /// `السلام`, `A<span>V</span>` kerned. A space ends the letters
-    /// taken; none are taken down columns, nor across levels.
+    /// taken; none are taken down columns, nor across levels. A side of
+    /// characters no text shows alone (`ignorable`) - a soft hyphen a
+    /// line ends at, a joiner in a span of its own - is none (since
+    /// 1.68): it joins nothing, and the piece is joined by it as
+    /// `joinsAt` tells; before it, a shaper that takes them out, with no
+    /// glyph before them, would give the piece's first glyph their
+    /// cluster, as HarfBuzz does, and the glyph count as theirs.
     fn aroundAt(c: *const Content, start: u32, end: u32) Around {
         if (c.column or start >= end) return .{};
-        return .{ .before = c.shapedBefore(start), .after = c.shapedAfter(end) };
+        return c.seen(start, end, .{ .before = c.shapedBefore(start), .after = c.shapedAfter(end) });
+    }
+
+    /// `around` of the piece from `start` to `end` without a side of
+    /// characters no text shows alone (`aroundAt`).
+    fn seen(c: *const Content, start: u32, end: u32, around: Around) Around {
+        const text = c.text.items();
+        var kept = around;
+        if (unseen(text[start - around.before .. start])) kept.before = 0;
+        if (unseen(text[end .. end + around.after])) kept.after = 0;
+        return kept;
+    }
+
+    /// Whether `text` is of characters no text shows alone - none, too.
+    fn unseen(text: []const u8) bool {
+        var at: usize = 0;
+        while (at < text.len) {
+            if (!justify_mod.ignorable(utf8.next(text, &at))) return false;
+        }
+        return true;
     }
 
     /// `aroundAt` within a line's text, from `from` to `to`: no letters of
@@ -648,7 +673,7 @@ const Content = struct {
         var around = c.aroundAt(start, end);
         around.before = @intCast(@min(around.before, start -| from));
         around.after = @intCast(@min(around.after, to -| end));
-        return around;
+        return c.seen(start, end, around);
     }
 
     /// How many bytes before byte `at`, which a text item begins at, the
@@ -921,7 +946,8 @@ const Content = struct {
     /// at, none down columns -, as the whole fragment was shaped: a
     /// fullwidth colon cut from the ideographs before it still shaped
     /// as Han, in its language's forms, as Blink shapes a line before
-    /// it justifies it.
+    /// it justifies it. A side of characters no text shows alone is
+    /// none (`seen`).
     fn pieceAround(c: *const Content, f: box_mod.Fragment, start: u32, end: u32) Around {
         if (c.column or start >= end) return .{};
         const text = c.text.items();
@@ -951,7 +977,7 @@ const Content = struct {
             };
             around.after = @intCast(@min(to - end, std.math.maxInt(u8)));
         }
-        return around;
+        return c.seen(start, end, around);
     }
 
     /// How wide the piece from `start` to `end` of text fragment `f` is
@@ -4825,7 +4851,7 @@ fn alignLine(l: *Layout, c: *Content, block: *Box, fragments: *List(box_mod.Frag
         how = .start;
     }
     const room = width -| used;
-    if (how == .justify and room > 0 and try justify(l, c, fragments, first, room)) return;
+    if (how == .justify and room > 0 and try justify(l, c, fragments, first, room, rtl)) return;
     var shift: i32 = switch (how) {
         .left, .webkit_left => 0,
         .right, .webkit_right => room,
@@ -4840,28 +4866,93 @@ fn alignLine(l: *Layout, c: *Content, block: *Box, fragments: *List(box_mod.Frag
 
 /// What a fragment of a justified line is to `justify`: text whose
 /// characters it walks, one character standing for it (an inline
-/// block's, a text combined's, a tab), or nothing.
-const Justified = union(enum) { text, char: u32, none };
+/// block's, a text combined's, a tab), or nothing - with the
+/// `text-justify` of its text (`justify.valueOf`).
+const Justified = union(enum) {
+    text: css.TextJustify,
+    char: struct { char: u32, value: css.TextJustify = .auto },
+    none,
+};
 
 /// What fragment `f` is to `justify`, `shorter` the item ranges of the
 /// ruby columns on the line whose annotations are wider than their
 /// bases: Blink counts such a column as an inline block, and an
-/// annotation not at all. A space kept that hangs, and a text read
-/// from right to left, take no part (since 1.67).
+/// annotation not at all. A space kept that hangs takes no part (since
+/// 1.67). Each text - and inline block - is widened as its own
+/// `text-justify` says, not the block's, as Blink widens each item of a
+/// line (since 1.68).
 fn justifiedOf(c: *const Content, f: box_mod.Fragment, shorter: []const [2]u32) Justified {
     const items = c.items.items();
     for (shorter) |r| {
-        if (f.item > r[0] and f.item < r[1]) return if (f.kind == .text or f.kind == .atomic) .{ .char = justify_mod.object } else .none;
+        if (f.item > r[0] and f.item < r[1]) return if (f.kind == .text or f.kind == .atomic) .{ .char = .{ .char = justify_mod.object, .value = justify_mod.valueOf(items[f.item].style, c.l.text_justify) } } else .none;
     }
     return switch (f.kind) {
-        // A soft hyphen's hyphen is kept after the block's text, not in
-        // it (`buildLine`): a character of no opportunity, as Blink's
-        // hyphen is.
-        .text => if (f.hangs) .none else if (f.hyphen) .{ .char = 0x2010 } else if (f.tab) .{ .char = '\t' } else if (c.combined(items[f.item])) .{ .char = justify_mod.combined } else .text,
-        .atomic => if (items[f.item].box.flags.ruby_annotation) .none else .{ .char = justify_mod.object },
+        .text => {
+            if (f.hangs) return .none;
+            const value = justify_mod.valueOf(items[f.item].style, c.l.text_justify);
+            // A soft hyphen's hyphen is kept after the block's text, not
+            // in it (`buildLine`): a character of no opportunity, as
+            // Blink's hyphen is.
+            if (f.hyphen) return .{ .char = .{ .char = 0x2010, .value = value } };
+            if (f.tab) return .{ .char = .{ .char = '\t', .value = value } };
+            if (c.combined(items[f.item])) return .{ .char = .{ .char = justify_mod.combined, .value = value } };
+            return .{ .text = value };
+        },
+        .atomic => if (items[f.item].box.flags.ruby_annotation) .none else .{ .char = .{ .char = justify_mod.object, .value = justify_mod.valueOf(items[f.item].style, c.l.text_justify) } },
         else => .none,
     };
 }
+
+/// The typographic character units (clusters) of a text fragment as
+/// `justify` walks them, each by its first character and whether that
+/// is a letter of a cursive script (`justify.isCursive`): from its
+/// start, or from its end where `backward` - as Blink's
+/// `ShapeResultSpacing` meets them where it widens a line, a fragment
+/// read from right to left from its end, as it is drawn; as Blink's
+/// `CountOpportunities` counts them, any from the line's end where the
+/// line reads from right to left (since 1.68; before, character by
+/// character from each one's start).
+const JustifyUnits = struct {
+    unicode_base: *UnicodeBase,
+    text: []const u8,
+    start: u32,
+    end: u32,
+    at: u32,
+    backward: bool,
+
+    const Step = struct { from: u32, to: u32, char: u32, cursive: bool };
+
+    fn init(c: *const Content, f: box_mod.Fragment, backward: bool) JustifyUnits {
+        return .{
+            .unicode_base = c.l.unicode_base,
+            .text = c.text.items(),
+            .start = f.start,
+            .end = f.end,
+            .at = if (backward) f.end else f.start,
+            .backward = backward,
+        };
+    }
+
+    fn next(u: *JustifyUnits) ?Step {
+        var from: u32 = undefined;
+        var to: u32 = undefined;
+        if (u.backward) {
+            if (u.at <= u.start) return null;
+            to = u.at;
+            from = @intCast(@max(u.start, @min(u.at - 1, u.unicode_base.ClusterStart(u.text.ptr, u.end, u.at - 1))));
+            u.at = from;
+        } else {
+            if (u.at >= u.end) return null;
+            from = u.at;
+            to = @intCast(@min(u.end, @max(u.at + 1, u.unicode_base.ClusterEnd(u.text.ptr, u.end, u.at))));
+            u.at = to;
+        }
+        var i: usize = from;
+        const char = utf8.next(u.text[0..to], &i);
+        const cursive = justify_mod.mayBeCursive(char) and justify_mod.isCursive(u.unicode_base.CharScript(char, unicode.UNICODE_SCRIPT));
+        return .{ .from = from, .to = to, .char = char, .cursive = cursive };
+    }
+};
 
 /// A place a justified line widens inside a text fragment, at a CJK
 /// character's side: at `at` in the text, `width` wide; at the
@@ -4869,23 +4960,32 @@ fn justifiedOf(c: *const Content, f: box_mod.Fragment, shorter: []const [2]u32) 
 const Gap = struct { at: u32, width: i32 };
 
 /// The room left on a line given out at its opportunities as Chrome
-/// 159 gives it for `text-justify: auto` (`justify.zig`, Blink's
-/// `ApplyJustification`; since 1.67, before at its spaces only): after
-/// its spaces and tabs, before and after its CJK ideographs and
-/// symbols, none after its last character - each the same share, the
-/// last what is left. A text's spaces widen by the word spacing
-/// graphics adds (`Fragment.word_spacing`); a text with a CJK character
-/// that widens is cut into pieces there, each as wide as its text and
-/// what widens after it - what widens before a CJK character the piece
-/// before it, or moving the text where it begins it -; a tab is wider.
+/// 159 gives it (`justify.zig`, Blink's `ApplyJustification`; since
+/// 1.67, before at its spaces only), each text by its own
+/// `text-justify` (since 1.68): for `auto` after its spaces and tabs,
+/// before and after its CJK ideographs and symbols; for `inter-word`
+/// after its spaces; for `inter-character` before and after each
+/// character but a cursive script's; none after the line's last
+/// character - each the same share, the last what is left. A text's
+/// spaces widen by the word spacing graphics adds
+/// (`Fragment.word_spacing`) where each takes one share; a text that
+/// widens elsewhere is cut into pieces there, each as wide as its text
+/// and what widens after it - what widens before a character the piece
+/// before it, or moving the text where it begins it -, a text read from
+/// right to left from its end, as it is drawn (`cutRtl`); a tab is
+/// wider.
 /// What a fragment grew moves those right of it and widens the parts of
 /// the inline boxes round it, on a line put in the order it is drawn in
 /// too. A text combined (since 1.34) is a CJK character, an inline
 /// block - and a ruby column whose annotation is wider than its base -
-/// nothing that widens. False where the line has nothing to widen.
-fn justify(l: *Layout, c: *Content, fragments: *List(box_mod.Fragment), first: u32, room: i32) Error!bool {
+/// nothing that widens. The opportunities are counted in the order of
+/// the line's text, from its end where it reads from right to left
+/// (`rtl`), and given out in the order of its texts, each in the order
+/// it is drawn in, as Blink counts and gives them (since 1.68): an
+/// inline block of `inter-character` may move along by one before it.
+/// False where the line has nothing to widen.
+fn justify(l: *Layout, c: *Content, fragments: *List(box_mod.Fragment), first: u32, room: i32, rtl: bool) Error!bool {
     const m = l.memory;
-    const text = c.text.items();
     const items = c.items.items();
     const n = fragments.len - first;
     // The ruby columns whose annotations are wider than their bases.
@@ -4899,24 +4999,26 @@ fn justify(l: *Layout, c: *Content, fragments: *List(box_mod.Fragment), first: u
         while (close < items.len and !(items[close].kind == .close and items[close].box == b)) close += 1;
         try shorter.append(m, .{ f.item, close });
     }
-    // How many opportunities.
+    // How many opportunities, counted as Blink counts them
+    // (`SetupJustificationOpportunity`): in the order of the line's
+    // content - from its end, each text's units too, where the line
+    // reads from right to left -, the one after the last taken off.
     var count: u32 = 0;
     {
         var ctx = justify_mod.Context{};
-        for (fragments.items()[first..]) |f| {
+        const frags = fragments.items()[first..];
+        for (0..n) |i| {
+            const f = frags[if (rtl) n - 1 - i else i];
             switch (justifiedOf(c, f, shorter.items())) {
                 .none => {},
-                .char => |ch| {
-                    const sides = ctx.check(ch);
+                .char => |one| {
+                    const sides = ctx.check(one.char, one.value, false);
                     count += @as(u32, @intFromBool(sides.before)) + @intFromBool(sides.after);
                 },
-                .text => {
-                    var at: usize = f.start;
-                    while (at < f.end) {
-                        var ch = utf8.next(text[0..f.end], &at);
-                        // A CJK character read from right to left none.
-                        if (f.rtl() and justify_mod.isCjk(ch)) ch = justify_mod.object;
-                        const sides = ctx.check(ch);
+                .text => |value| {
+                    var units = JustifyUnits.init(c, f, rtl);
+                    while (units.next()) |u| {
+                        const sides = ctx.check(u.char, value, u.cursive);
                         count += @as(u32, @intFromBool(sides.before)) + @intFromBool(sides.after);
                     }
                 },
@@ -4928,9 +5030,10 @@ fn justify(l: *Layout, c: *Content, fragments: *List(box_mod.Fragment), first: u
     const each = @divTrunc(room, @as(i32, @intCast(count)));
     const rest = room - each * @as(i32, @intCast(count));
     // Each fragment: how much it grows, how far its text moves along
-    // where it begins with a gap, the word spacing its spaces get, and
-    // its gaps (`Gap`) from `gaps_from`.
-    const scratch = m.alloc(i32, 6 * n) orelse return error.OutOfMemory;
+    // where it begins with a gap, the word spacing its spaces get, its
+    // gaps (`Gap`) from `gaps_from`, and what widens past its right
+    // where it is read from right to left and begins with a gap.
+    const scratch = m.alloc(i32, 7 * n) orelse return error.OutOfMemory;
     defer m.free(i32, scratch);
     const grow = scratch[0..n];
     const lead = scratch[n .. 2 * n];
@@ -4938,11 +5041,16 @@ fn justify(l: *Layout, c: *Content, fragments: *List(box_mod.Fragment), first: u
     const gaps_from = scratch[3 * n .. 4 * n];
     const gaps_to = scratch[4 * n .. 5 * n];
     const moved = scratch[5 * n .. 6 * n];
+    const trail = scratch[6 * n .. 7 * n];
     @memset(scratch, 0);
     var gaps: List(Gap) = .{};
     defer gaps.deinit(m);
     var cut = false;
     {
+        // Given out as Blink's `JustifyResults` gives them: the line's
+        // fragments in the order of its content, a text read from right
+        // to left from its end - none past the count, which an
+        // opportunity met in another order than counted may leave.
         var ctx = justify_mod.Context{};
         var k: u32 = 0;
         for (fragments.items()[first..], 0..) |f, j| {
@@ -4950,39 +5058,64 @@ fn justify(l: *Layout, c: *Content, fragments: *List(box_mod.Fragment), first: u
             gaps_to[j] = @intCast(gaps.len);
             switch (justifiedOf(c, f, shorter.items())) {
                 .none => {},
-                .char => |ch| {
-                    const sides = ctx.check(ch);
+                .char => |one| {
+                    const sides = ctx.check(one.char, one.value, false);
+                    if (sides.before and k < count) ctx.took();
                     var before: i32 = 0;
                     var after: i32 = 0;
                     if (sides.before) before = share(&k, count, each, rest);
                     if (sides.after) after = share(&k, count, each, rest);
-                    if (f.kind == .atomic) continue;
+                    // An inline block moves along by what widens
+                    // before it, as Blink's `spacing_before` moves it.
                     lead[j] = before;
                     grow[j] = before + after;
                 },
-                .text => {
-                    var spaces: u32 = 0;
-                    var at: usize = f.start;
-                    while (at < f.end) {
-                        const from: u32 = @intCast(at);
-                        var ch = utf8.next(text[0..f.end], &at);
-                        if (f.rtl() and justify_mod.isCjk(ch)) ch = justify_mod.object;
-                        const sides = ctx.check(ch);
-                        if (sides.before) {
-                            const w = share(&k, count, each, rest);
-                            if (from == f.start) lead[j] += w else if (w != 0) try gaps.append(m, .{ .at = from, .width = w });
-                        }
-                        if (sides.after) {
-                            const w = share(&k, count, each, rest);
-                            if (justify_mod.isSpace(ch)) {
-                                spaces += 1;
-                            } else if (w != 0) {
-                                try gaps.append(m, .{ .at = @intCast(at), .width = w });
+                .text => |value| {
+                    // Its spaces widen by word spacing where each takes
+                    // one share after it; with `inter-character` one may
+                    // take two, and it is cut there as anywhere else - and
+                    // where one takes none, met past the count, beside
+                    // one that takes a share: walked again so.
+                    const was = ctx;
+                    const was_k = k;
+                    var by_word = value != .inter_character;
+                    while (true) {
+                        var spaces: u32 = 0;
+                        var unshared = false;
+                        var units = JustifyUnits.init(c, f, f.rtl());
+                        while (units.next()) |u| {
+                            const sides = ctx.check(u.char, value, u.cursive);
+                            if (sides.before and k < count) ctx.took();
+                            // Before a character is its left, its start
+                            // where it is read from left to right.
+                            const before_at = if (f.rtl()) u.to else u.from;
+                            const after_at = if (f.rtl()) u.from else u.to;
+                            if (sides.before) try widen(m, &gaps, f, before_at, share(&k, count, each, rest), &lead[j], &trail[j]);
+                            if (sides.after) {
+                                const w = share(&k, count, each, rest);
+                                if (by_word and justify_mod.isSpace(u.char)) {
+                                    if (w != 0) spaces += 1 else unshared = true;
+                                } else {
+                                    try widen(m, &gaps, f, after_at, w, &lead[j], &trail[j]);
+                                }
                             }
                         }
+                        if (by_word and unshared and spaces > 0) {
+                            ctx = was;
+                            k = was_k;
+                            gaps.len = @intCast(gaps_from[j]);
+                            lead[j] = 0;
+                            trail[j] = 0;
+                            by_word = false;
+                            continue;
+                        }
+                        if (spaces > 0) word[j] = each;
+                        break;
                     }
                     gaps_to[j] = @intCast(gaps.len);
-                    if (spaces > 0) word[j] = each;
+                    // Read from right to left, they were met from its
+                    // end: in the order of its text.
+                    if (f.rtl()) std.mem.reverse(Gap, gaps.items()[@intCast(gaps_from[j])..@intCast(gaps_to[j])]);
                     if (gaps_to[j] > gaps_from[j]) cut = true;
                 },
             }
@@ -4991,7 +5124,7 @@ fn justify(l: *Layout, c: *Content, fragments: *List(box_mod.Fragment), first: u
     // How wide each text is now.
     for (fragments.items()[first..], 0..) |f, j| {
         if (f.kind != .text or f.hangs or f.tab or c.combined(items[f.item])) continue;
-        if (word[j] == 0 and gaps_to[j] == gaps_from[j] and lead[j] == 0) continue;
+        if (word[j] == 0 and gaps_to[j] == gaps_from[j] and lead[j] == 0 and trail[j] == 0) continue;
         const item = items[f.item];
         var spacing = spacingOf(l, item.style);
         spacing.word += word[j];
@@ -5002,7 +5135,7 @@ fn justify(l: *Layout, c: *Content, fragments: *List(box_mod.Fragment), first: u
             piece = g.at;
         }
         width += c.pieceLength(item, f, piece, f.end, spacing);
-        grow[j] = width - f.width;
+        grow[j] = width + trail[j] - f.width;
     }
     // What moves each fragment along: what grew left of it; what widens
     // a box's part: what grew in it.
@@ -5026,6 +5159,7 @@ fn justify(l: *Layout, c: *Content, fragments: *List(box_mod.Fragment), first: u
     if (!cut) {
         for (frags, 0..) |*f, j| {
             f.x += moved[j];
+            if (f.kind == .atomic) f.x += lead[j];
             if (f.kind != .text or f.hangs) continue;
             if (f.tab) {
                 f.width += grow[j];
@@ -5037,7 +5171,7 @@ fn justify(l: *Layout, c: *Content, fragments: *List(box_mod.Fragment), first: u
                 continue;
             }
             f.x += lead[j];
-            f.width += grow[j] - lead[j];
+            f.width += grow[j] - lead[j] - trail[j];
         }
         return true;
     }
@@ -5047,6 +5181,7 @@ fn justify(l: *Layout, c: *Content, fragments: *List(box_mod.Fragment), first: u
     for (frags, 0..) |f, j| {
         var g = f;
         g.x += moved[j];
+        if (f.kind == .atomic) g.x += lead[j];
         if (f.kind != .text or f.hangs) {
             try out.append(m, g);
             continue;
@@ -5064,13 +5199,17 @@ fn justify(l: *Layout, c: *Content, fragments: *List(box_mod.Fragment), first: u
         }
         const own = gaps.items()[@intCast(gaps_from[j])..@intCast(gaps_to[j])];
         if (own.len == 0) {
-            g.width += grow[j] - lead[j];
+            g.width += grow[j] - lead[j] - trail[j];
             try out.append(m, g);
             continue;
         }
         const item = items[f.item];
         var spacing = spacingOf(l, item.style);
         spacing.word += word[j];
+        if (f.rtl()) {
+            try cutRtl(c, &out, g, f, item, own, spacing);
+            continue;
+        }
         var piece = f.start;
         var x = g.x;
         for (own, 0..) |gap, index| {
@@ -5103,6 +5242,46 @@ fn justify(l: *Layout, c: *Content, fragments: *List(box_mod.Fragment), first: u
     fragments.len = first;
     try fragments.appendSlice(m, out.items());
     return true;
+}
+
+/// A text read from right to left cut at its gaps (`own`, in the order
+/// of its text) into `out`: each piece with the gap at its end in the
+/// text - at its left, as its text is drawn from its right -, put from
+/// the left from the text's last piece on.
+fn cutRtl(c: *const Content, out: *List(box_mod.Fragment), g: box_mod.Fragment, f: box_mod.Fragment, item: Item, own: []const Gap, spacing: seam.Spacing) Error!void {
+    var x = g.x;
+    var k = own.len + 1;
+    while (k > 0) {
+        k -= 1;
+        const piece_start = if (k > 0) own[k - 1].at else f.start;
+        const piece_end = if (k < own.len) own[k].at else f.end;
+        if (piece_start >= piece_end) continue;
+        var p = g;
+        p.start = piece_start;
+        p.end = piece_end;
+        p.x = x;
+        p.width = c.pieceLength(item, f, piece_start, piece_end, spacing) + (if (k < own.len) own[k].width else 0);
+        // Shaped with the text beside it as the whole was
+        // (`pieceAround`).
+        const around = c.pieceAround(f, piece_start, piece_end);
+        p.around_before = around.before;
+        p.around_after = around.after;
+        if (piece_end < f.end) p.join_after = false;
+        if (piece_start > f.start) p.join_before = false;
+        try out.append(c.l.memory, p);
+        x += p.width;
+    }
+}
+
+/// What widens at `at` in text fragment `f`, `width` wide: where its
+/// text begins, moving it along where it is read from left to right
+/// (`lead`), past its right else (`trail`); a gap inside it elsewhere.
+fn widen(m: memory_mod.Memory, gaps: *List(Gap), f: box_mod.Fragment, at: u32, width: i32, lead: *i32, trail: *i32) Error!void {
+    if (at == f.start) {
+        if (f.rtl()) trail.* += width else lead.* += width;
+    } else if (width != 0) {
+        try gaps.append(m, .{ .at = at, .width = width });
+    }
 }
 
 /// The share of opportunity `k.*` of `count`, `k` on past it: `each`,

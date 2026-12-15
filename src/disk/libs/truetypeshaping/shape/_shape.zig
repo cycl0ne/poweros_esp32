@@ -629,11 +629,11 @@ pub fn shape(order: *const Order, buffer: *Buffer) i32 {
     if (order.model) {
         result = substituteByModel(&call, wanted);
         if (result != truetypeshaping.TTS_OK) return result;
-        buffer.removeIgnorables(order.backward);
+        buffer.removeIgnorables();
     } else if (order.joining) {
         result = substituteInGoes(&call, wanted);
         if (result != truetypeshaping.TTS_OK) return result;
-        buffer.removeIgnorables(order.backward);
+        buffer.removeIgnorables();
     } else {
         const early = if (order.text) variationsFirst(wanted) else wanted.len;
         result = stage(&call, font.gsub, .substitute, wanted[0..early], true);
@@ -641,7 +641,7 @@ pub fn shape(order: *const Order, buffer: *Buffer) i32 {
         if (order.text) {
             result = stage(&call, font.gsub, .substitute, wanted[early..], false);
             if (result != truetypeshaping.TTS_OK) return result;
-            buffer.removeIgnorables(order.backward);
+            buffer.removeIgnorables();
         }
     }
     for (buffer.slice()) |*item| {

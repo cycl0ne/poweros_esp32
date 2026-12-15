@@ -35,7 +35,12 @@
 //! The families are those `--fallback` names, one for each, in the
 //! order given: the build hands them in as the disks' font.prefs names
 //! them under FALLBACK - Noto Sans Devanagari, Noto Sans Arabic, Noto
-//! Sans CJK's Japanese, Noto Color Emoji -, each with its faces. As
+//! Sans CJK's Japanese, Noto Color Emoji -, each with its faces; the
+//! other fonts of a collection are families a page may name, as the
+//! disks have them (Noto Sans CJK's regions, Noto Sans Mono CJK). Those
+//! `--named` gives are such families alone, no text falling back to
+//! them: the build hands in Noto Serif CJK, a page's `serif` in
+//! Japanese, Korean and Chinese (html.library 1.68). As
 //! diskfont.library makes a face's fallbacks, each family's face is the
 //! one nearest the face's width and slant and the weight its text was
 //! asked at - drawn bolder where that is 600 or more, `font-synthesis`
@@ -1196,6 +1201,21 @@ const Fonts = struct {
         }
         if (files.items.len == 0) fatal("--fallback {s}: no fonts", .{list});
         f.fallbacks.append(gpa, files.toOwnedSlice(gpa) catch return) catch return;
+    }
+
+    /// Every font of the file at `path` - each of a collection - as a
+    /// family a page may name, as diskfont.library finds a family of
+    /// FONTS by its name, which no text falls back to (`--named`).
+    fn addNamed(f: *Fonts, io: Io, path: []const u8) void {
+        const bytes = Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(32 << 20)) catch fatal("{s}: not read", .{path});
+        const count = @max(truetype.fontCount(bytes), 1);
+        var index: u32 = 0;
+        const had = f.files.items.len;
+        while (index < count) : (index += 1) {
+            const face = f.collectionFace(bytes, index) orelse continue;
+            f.files.append(gpa, face) catch return;
+        }
+        if (f.files.items.len == had) fatal("--named {s}: no fonts", .{path});
     }
 
     /// Font `index` of a file's `bytes`, opened and named; null where it
@@ -2388,8 +2408,7 @@ const Setting = struct {
     };
 
     fn part(s: *Setting, face: *const Face, text: []const u8) void {
-        var forms = Forms{ .face = face, .spacing = s.spacing };
-        var stretches = column.cut(host_unicode, text, s.orientation, &forms);
+        var stretches = column.cut(host_unicode, text, s.orientation);
         // The part's turned glyphs on its own line: its baseline off the
         // middle line by its face's measures, as graphics sets a run's.
         const turn: ?column.Turn = if (s.canvas) |c| .{
@@ -2460,21 +2479,6 @@ const Piece = struct {
             }
         }
         s.total += length;
-    }
-};
-
-/// What graphics asks of a cluster of vertical orientation Tr, answered
-/// as it answers it: whether the font that draws the cluster - the
-/// part's, or the fallback's of its chain that draws it (`faceFor`) -
-/// has a form of it for a column.
-const Forms = struct {
-    face: *const Face,
-    spacing: seam.Spacing,
-
-    pub fn columnForm(forms: *Forms, cluster: []const u8) bool {
-        const face = if (forms.face.fallback != null) faceFor(forms.face, cluster) orelse forms.face else forms.face;
-        var room: [look_mod.most_features + 6]tts.Feature = undefined;
-        return column.hasForm(&face.font, downOf(face, forms.spacing, &room), cluster, gpa);
     }
 };
 
@@ -2662,15 +2666,14 @@ fn aroundOf(face: *const Face, item: *const paint.Item) [2][]const u8 {
 }
 
 /// Whether a text in `face` is shaped with the text around it, as
-/// html.library 1.67 has graphics.library shape it (`_runs.aroundRun`):
+/// html.library 1.68 has graphics.library shape it (`_runs.aroundRun`):
 /// in a face of its one font not painted in colour; in a page's own
-/// font, a text of fullwidth punctuation alone (`seam.Fonts.scriptless`)
-/// where one part draws each of `texts` - the text before it, it, the
-/// text after it - whole.
+/// font where one part draws each of `texts` - the text before it, it,
+/// the text after it - whole.
 fn aroundShaped(face: *const Face, texts: *const [3][]const u8) bool {
     if (face.colour) return false;
     const split = face.split orelse return true;
-    if (split != .web or !seam.Fonts.scriptless(texts[1])) return false;
+    if (split != .web) return false;
     var one: ?*const Face = null;
     for (texts) |text| {
         if (text.len == 0) continue;
@@ -7508,6 +7511,7 @@ pub fn main(init: std.process.Init) !void {
     var write = false;
     var fonts: ?[]const u8 = null;
     var fallbacks: std.ArrayList([]const u8) = .empty;
+    var named: std.ArrayList([]const u8) = .empty;
     var math_font: ?[]const u8 = null;
     var hyphenation_dir: ?[]const u8 = null;
     var files: std.ArrayList([]const u8) = .empty;
@@ -7524,6 +7528,9 @@ pub fn main(init: std.process.Init) !void {
         } else if (mem.eql(u8, arg, "--fallback") and has_value) {
             i += 1;
             try fallbacks.append(arena, args[i]);
+        } else if (mem.eql(u8, arg, "--named") and has_value) {
+            i += 1;
+            try named.append(arena, args[i]);
         } else if (mem.eql(u8, arg, "--math") and has_value) {
             i += 1;
             math_font = args[i];
@@ -7590,6 +7597,7 @@ pub fn main(init: std.process.Init) !void {
     ctx.fonts.addFile(io, ahem);
     if (math_font) |file| ctx.fonts.addFile(io, file);
     for (fallbacks.items) |list| ctx.fonts.addFallback(io, list);
+    for (named.items) |file| ctx.fonts.addNamed(io, file);
     if (hyphenation_dir) |dir| ctx.readHyphenation(arena, dir);
 
     if (corpus) |dir| return runCorpus(&ctx, arena, dir, detail);

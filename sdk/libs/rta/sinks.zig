@@ -118,7 +118,10 @@ pub const AudioSinkOps = extern struct {
     /// Stop the ring and give back what start took.
     stop: ?*const fn (*AudioSink) callconv(.c) void = null,
     /// The next buffer to fill - `buffer_frames` stereo frames of 16-bit
-    /// samples - or null when none has been played since the last.
+    /// samples: the oldest played that the caller has not had, while it
+    /// is not yet being played again - or null when there is none. Called
+    /// until null (SinkBuffer); one that hands only the latest meets that
+    /// too, and counts the ones passed over in `underruns`.
     buffer: ?*const fn (*AudioSink) callconv(.c) ?[*]i16 = null,
     /// The buffer `buffer` gave, filled: on to the part. The buffers are
     /// 16-bit stereo whatever the mode's `bits`; a part that takes more

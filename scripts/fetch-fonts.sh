@@ -18,7 +18,11 @@
 # Font Licence 1.1, at a pinned release - Japanese, Chinese and Korean
 # in one file, a collection of ten fonts over one set of outlines of
 # cubic curves, each font a region's forms of the characters, which the
-# host tests read too; and Noto Color Emoji, by Google, under the SIL
+# host tests read too; and Noto Serif CJK Regular, by Google and Adobe,
+# under the SIL Open Font Licence 1.1, at a pinned release - the same
+# for the serif, five fonts of the regions in one file, which a web
+# page's `serif` in Japanese, Korean and Chinese is drawn in, as Chrome
+# on Linux draws it; and Noto Color Emoji, by Google, under the SIL
 # Open Font Licence 1.1, at a pinned release - the emoji as colour
 # pictures, a glyph for each sequence, which the host tests read too;
 # and STIX Two Math, by the STI Pub companies, under the SIL Open Font
@@ -95,9 +99,9 @@ EOF
 echo "fonts in $out/stix-two-math"
 
 # Noto Sans Devanagari and Noto Sans Arabic for the 64-bit disks, Noto
-# Sans CJK and Noto
-# Color Emoji for the 64-bit packages and system disks, all three and the
-# rest for the host tests. The expected values in the libraries' tests/
+# Sans CJK, Noto Serif CJK and Noto
+# Color Emoji for the 64-bit packages and system disks, all of them and
+# the rest for the host tests. The expected values in the libraries' tests/
 # folders name these files' sha256: a new release here means running
 # scripts/font-reference.py, scripts/shape-reference.py and
 # scripts/shape-text-reference.py again.
@@ -107,6 +111,7 @@ arabic=2.013
 arabic_sha256=1301aceaea84c501cf2e6dcfb3182e2328c8eae5725817fcb239672bda7154f1
 emoji=v2026-09-24-unicode18_0 # googlefonts/noto-emoji
 cjk=Sans2.004 # notofonts/noto-cjk
+cjk_serif=Serif2.003 # notofonts/noto-cjk
 source_sans=3.052R
 source_sans_sha256=a4ebbdea20b08ccbd7bf3665a9462454eefdd01d9a6307129d3b3d4672981074
 source_sans_vf_sha256=d8e2ac355e06e6a0f0e0a0b1ac0c2451afa707584d7bb9d6b11ef9e4b749904c
@@ -127,6 +132,8 @@ curl -sSfL -o noto/NotoColorEmoji.ttf "https://raw.githubusercontent.com/googlef
 curl -sSfL -o noto/NotoColorEmoji.licence "https://raw.githubusercontent.com/googlefonts/noto-emoji/$emoji/LICENSE"
 curl -sSfL -o noto/NotoSansCJK-Regular.ttc "https://raw.githubusercontent.com/notofonts/noto-cjk/$cjk/Sans/OTC/NotoSansCJK-Regular.ttc"
 curl -sSfL -o noto/NotoSansCJK.licence "https://raw.githubusercontent.com/notofonts/noto-cjk/$cjk/LICENSE"
+curl -sSfL -o noto/NotoSerifCJK-Regular.ttc "https://raw.githubusercontent.com/notofonts/noto-cjk/$cjk_serif/Serif/OTC/NotoSerifCJK-Regular.ttc"
+curl -sSfL -o noto/NotoSerifCJK.licence "https://raw.githubusercontent.com/notofonts/noto-cjk/$cjk_serif/LICENSE"
 cd noto
 sha256sum -c --quiet <<EOF
 4e3c66638958c3e2ab5d37f47a8deb89fffeb7be9985c665a519bbc7ba762313  NotoSansDevanagari-Regular.ttf
@@ -137,6 +144,8 @@ f4cb79f842a07d1bcf597879574358fb7010f73761396d1d0f2445dfedb4d2ca  NotoSansArabic
 500bb1ccf43df7bbb522112f9133a52b16e1c35e809632f5d8609b179152de5b  NotoColorEmoji.licence
 b76b0433203017ca80401b2ee0dd69350349871c4b19d504c34dbdd80541690a  NotoSansCJK-Regular.ttc
 6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2  NotoSansCJK.licence
+5d9c31a059600193c9d7968a998bde886ccdc77e934006ad243b41794c496a7d  NotoSerifCJK-Regular.ttc
+6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2  NotoSerifCJK.licence
 EOF
 echo "fonts in $out/noto"
 

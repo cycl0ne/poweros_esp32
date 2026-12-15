@@ -232,14 +232,16 @@ pub const Buffer = struct {
     }
 
     /// Takes out the items a text does not show (`ITEM_IGNORABLE`),
-    /// but for those a lookup replaced. Where no neighbour has the
-    /// cluster of one taken out, its part of the text falls to the glyph
-    /// drawn before it; where it is the first one drawn, the glyph
-    /// drawn behind takes its cluster. `backward` says the run is drawn
-    /// from its last item to its first.
-    pub fn removeIgnorables(buffer: *Buffer, backward: bool) void {
-        if (backward) buffer.reverse();
-        defer if (backward) buffer.reverse();
+    /// but for those a lookup replaced, the run in the order it is
+    /// read. Where no neighbour has the cluster of one taken out, its
+    /// part of the text falls to the glyph before it in the text - in a
+    /// run read from right to left too, so that the glyphs around it
+    /// keep their clusters as HarfBuzz keeps them by default (a zero
+    /// width joiner part of the cluster before it, another such
+    /// character an invisible glyph of its own), and a text shaped with
+    /// the text around it keeps its own glyphs; where it is the first,
+    /// the glyph behind takes its cluster.
+    pub fn removeIgnorables(buffer: *Buffer) void {
         const items = buffer.items;
         const count = buffer.len;
         var kept: u32 = 0;

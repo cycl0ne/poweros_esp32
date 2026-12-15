@@ -20,13 +20,15 @@ const _transport = @import("_transport.zig");
 /// - `io` - a started line.
 ///
 /// RESULT:
-/// The buffer just played, `buffer_frames` stereo frames of 16-bit
-/// samples, or null when none has been played since the last one was
-/// asked for, or the line is not started.
+/// A buffer the line has played and not yet come back to,
+/// `buffer_frames` stereo frames of 16-bit samples, or null when the
+/// caller has had every one played since, or the line is not started.
 ///
 /// BEHAVIOR:
-/// As `SinkBuffer`, for a sink's driver: the buffers played again because
-/// the caller came late are counted in the line's `underruns`.
+/// As `SinkBuffer`, for a sink's driver: called until null, the oldest
+/// first - or the one played last, where the line keeps no more - and the
+/// buffers played again because the caller came late are counted in the
+/// line's `underruns`.
 ///
 /// CONTEXT:
 /// - Waits: no.

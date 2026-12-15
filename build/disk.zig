@@ -31,6 +31,7 @@ const amdgpuDir = build_fetched.amdgpuDir;
 const amdgpu_firmware = build_fetched.amdgpu_firmware;
 const certsFile = build_fetched.certsFile;
 const cjk_file = build_fetched.cjk_file;
+const cjk_serif_file = build_fetched.cjk_serif_file;
 const cyw43455Dir = build_fetched.cyw43455Dir;
 const cyw43455_files = build_fetched.cyw43455_files;
 const mt7922Dir = build_fetched.mt7922Dir;
@@ -1177,7 +1178,9 @@ pub fn addDiskImages(b: *std.Build, with: DiskImagesWith) MadeDiskImages {
         const arabic = hasFontFile(b, dir, devanagari_dir ++ "/NotoSansArabic-Regular.ttf") and hasFontFile(b, dir, devanagari_dir ++ "/NotoSansArabic-Bold.ttf") and hasFontFile(b, dir, devanagari_dir ++ "/NotoSansArabic.licence");
         if (!arabic) std.log.info("no Noto Sans Arabic, Regular and Bold, and its licence (scripts/fetch-fonts.sh): the 64-bit disks have no FONTS:arabic", .{});
         const cjk = hasFontFile(b, dir, devanagari_dir ++ "/" ++ cjk_file) and hasFontFile(b, dir, devanagari_dir ++ "/NotoSansCJK.licence");
-        if (!cjk) std.log.info("no Noto Sans CJK Regular and its licence (scripts/fetch-fonts.sh): the 64-bit disks have no FONTS:cjk-jp, -kr, -sc, -tc and -hk", .{});
+        if (!cjk) std.log.info("no Noto Sans CJK Regular and its licence (scripts/fetch-fonts.sh): the 64-bit disks have no FONTS:cjk-jp, -kr, -sc, -tc and -hk, nor cjk-mono-jp to -hk", .{});
+        const cjk_serif = hasFontFile(b, dir, devanagari_dir ++ "/" ++ cjk_serif_file) and hasFontFile(b, dir, devanagari_dir ++ "/NotoSerifCJK.licence");
+        if (!cjk_serif) std.log.info("no Noto Serif CJK Regular and its licence (scripts/fetch-fonts.sh): the 64-bit disks have no FONTS:cjk-serif-jp, -kr, -sc, -tc and -hk", .{});
         const emoji = hasFontFile(b, dir, devanagari_dir ++ "/" ++ emoji_file) and hasFontFile(b, dir, devanagari_dir ++ "/NotoColorEmoji.licence");
         if (!emoji) std.log.info("no Noto Color Emoji and its licence (scripts/fetch-fonts.sh): the 64-bit disks have no FONTS:emoji", .{});
         const math = hasFontFile(b, dir, math_dir ++ "/" ++ math_file) and hasFontFile(b, dir, math_dir ++ "/OFL.txt");
@@ -1189,6 +1192,7 @@ pub fn addDiskImages(b: *std.Build, with: DiskImagesWith) MadeDiskImages {
                 .devanagari => if (!devanagari) continue,
                 .arabic => if (!arabic) continue,
                 .cjk => if (!cjk) continue,
+                .cjk_serif => if (!cjk_serif) continue,
                 .emoji => if (!emoji) continue,
                 .math => if (!math) continue,
             }
@@ -1219,6 +1223,7 @@ pub fn addDiskImages(b: *std.Build, with: DiskImagesWith) MadeDiskImages {
         if (devanagari) wide.file("fonts/devanagari.licence", .{ .cwd_relative = b.pathJoin(&.{ dir, devanagari_dir ++ "/NotoSansDevanagari.licence" }) });
         if (arabic) wide.file("fonts/arabic.licence", .{ .cwd_relative = b.pathJoin(&.{ dir, devanagari_dir ++ "/NotoSansArabic.licence" }) });
         if (cjk) wide.file("fonts/cjk.licence", .{ .cwd_relative = b.pathJoin(&.{ dir, devanagari_dir ++ "/NotoSansCJK.licence" }) });
+        if (cjk_serif) wide.file("fonts/cjk-serif.licence", .{ .cwd_relative = b.pathJoin(&.{ dir, devanagari_dir ++ "/NotoSerifCJK.licence" }) });
         if (emoji) wide.file("fonts/emoji.licence", .{ .cwd_relative = b.pathJoin(&.{ dir, devanagari_dir ++ "/NotoColorEmoji.licence" }) });
         if (math) wide.file("fonts/math.licence", .{ .cwd_relative = b.pathJoin(&.{ dir, math_dir ++ "/OFL.txt" }) });
     }

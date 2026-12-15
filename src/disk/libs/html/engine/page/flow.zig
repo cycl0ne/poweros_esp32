@@ -127,6 +127,9 @@ pub const Layout = struct {
     /// (`page.Options.hyphenation`); none, and `hyphens: auto` breaks as
     /// `manual` does.
     hyphenation: ?seam.Hyphenation = null,
+    /// Whether the styles keep `text-justify` (`page.Options.
+    /// text_justify`); else each line widens as `auto` has it.
+    text_justify: bool = true,
     /// The document's own language, which text with no `lang` over it
     /// is in (`line.documentLanguage`): looked for once the boxes are
     /// made, the document maybe changed, and kept here - `language_length`

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! SourceBuffer: The buffer a way in filled last.
+//! SourceBuffer: The next buffer a way in has filled.
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
@@ -7,7 +7,7 @@ const rta = sdk.rta;
 const RtaBase = @import("../rta.zig").RtaBase;
 const _source = @import("_source.zig");
 
-/// The buffer of a running source that has just been filled.
+/// The next buffer a running source has filled.
 ///
 /// SYNOPSIS:
 /// ```zig
@@ -21,15 +21,16 @@ const _source = @import("_source.zig");
 ///
 /// RESULT:
 /// The buffer: `buffer_frames` stereo frames of 16-bit samples, the two
-/// halves of each as the mode's `sides` says. Null when no buffer has
-/// been filled since the last one was taken, or the source is not
-/// started.
+/// halves of each as the mode's `sides` says - one the part has filled
+/// whole. Null when the caller has had every buffer filled since, or the
+/// source is not started. A buffer lost is counted in `overruns`.
 ///
 /// BEHAVIOR:
-/// What comes back is the buffer filled last, which the part is furthest
-/// from writing again. A caller woken late - more than one filled since it
-/// was last here - gets the latest; the ones it missed are lost, and the
-/// source counts them in `overruns`.
+/// A caller woken late gets the oldest buffer filled that it has not
+/// had, while that is whole and the part is not writing it again; call
+/// again until null. Only buffers past that are lost and counted. A
+/// driver that keeps only the buffer filled last hands that one, and
+/// counts the ones before it.
 ///
 /// CONTEXT:
 /// - Waits: no.
@@ -39,7 +40,8 @@ const _source = @import("_source.zig");
 ///
 /// OWNERSHIP:
 /// The buffer is the source's memory, the caller's to read until the ring
-/// comes round to it: `buffers - 1` buffers' time.
+/// comes round to it: `buffers - 1` buffers' time for the one filled
+/// last, less for one handed to a caller woken late.
 ///
 /// BUGS:
 /// None known.
@@ -49,8 +51,9 @@ const _source = @import("_source.zig");
 ///
 /// EXAMPLES:
 /// ```zig
-/// const frames = rb.SourceBuffer(source) orelse return;
-/// keep(frames[0 .. source.buffer_frames * 2]);
+/// while (rb.SourceBuffer(source)) |frames| {
+///     keep(frames[0 .. source.buffer_frames * 2]);
+/// }
 /// ```
 pub fn SourceBuffer(_: *RtaBase, source: *rta.AudioSource) ?[*]const i16 {
     if (!_source.running(source)) return null;

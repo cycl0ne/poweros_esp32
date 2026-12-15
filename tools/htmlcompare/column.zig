@@ -9,9 +9,9 @@
 //! with the line by graphics' own code (`cut`, `host_rom`'s
 //! `graphics_column`, src/rom/libs/graphics/text/_column.zig), so the
 //! host and the machine cut a text alike, by what the unicode.library
-//! laid out on the host says of each character. A cluster of vertical
-//! orientation Tr stands upright where its font has a form of it for a
-//! column (`hasForm`), as graphics asks a font's hook. An upright
+//! laid out on the host says of each character - one of vertical
+//! orientation Tr upright, in its font's form for a column where it has
+//! one, as it is where not, as Blink sets it. An upright
 //! stretch of a font a size of which shapes its text (`shapes`) is
 //! shaped down the column by truetypeshaping's code (`shapeDown`,
 //! `TTS_TOP_TO_BOTTOM`) with
@@ -36,9 +36,7 @@ const UnicodeBase = sdk.interface.unicode.UnicodeBase;
 pub const Orientation = cutting.Orientation;
 pub const Stretch = cutting.Stretch;
 /// The stretches of a text, as graphics cuts it, by what the
-/// unicode.library handed it says of each character:
-/// `context.columnForm` answers for a cluster of vertical orientation
-/// Tr.
+/// unicode.library handed it says of each character.
 pub const cut = cutting.cut;
 pub const cell = cutting.cell;
 
@@ -125,24 +123,6 @@ fn fitted(allocator: std.mem.Allocator, glyphs: []tts.ShapedGlyph, count: usize)
     if (count != 0 and allocator.resize(glyphs, count)) return glyphs[0..count];
     defer allocator.free(glyphs);
     return allocator.dupe(tts.ShapedGlyph, glyphs[0..count]) catch null;
-}
-
-/// Whether `font` has a form of `cluster` for a column, as graphics
-/// 0.65 asks a font's hook (`_shaped.Forms`): the cluster shaped down a
-/// column, a glyph that is not the one of the character it stands for -
-/// which diskfont names by its number - is the form. A font a size of
-/// which does not shape its text has none.
-pub fn hasForm(font: *const tt.outline.Font, down: Down, cluster: []const u8, allocator: std.mem.Allocator) bool {
-    if (!shapes(font)) return false;
-    const glyphs = shapeDown(font, down, cluster, allocator) orelse return false;
-    defer allocator.free(glyphs);
-    for (glyphs) |glyph| {
-        if (glyph.glyph == 0) continue;
-        if (glyph.cluster >= cluster.len) return true;
-        const char = utf8.read(cluster[glyph.cluster..]).char;
-        if (tt.outline.glyphIndex(font, char) != glyph.glyph) return true;
-    }
-    return false;
 }
 
 /// Where a column lies: its point, and how a line is turned onto it.
@@ -280,16 +260,6 @@ fn fetched(path: []const u8, index: u32, font: *tt.outline.Font) ![]u8 {
     return bytes;
 }
 
-/// What `cut` asks, answered by a font.
-const Forms = struct {
-    font: *const tt.outline.Font,
-    unicode_base: *UnicodeBase,
-
-    pub fn columnForm(forms: *Forms, cluster: []const u8) bool {
-        return hasForm(forms.font, .{ .unicode_base = forms.unicode_base, .memory = Lender.memory() }, cluster, testing.allocator);
-    }
-};
-
 test "a column in Noto Sans CJK: its forms for one, advances down it, its stretches cut as graphics cuts them" {
     var font: tt.outline.Font = undefined;
     const bytes = try fetched("noto/NotoSansCJK-Regular.ttc", 0, &font);
@@ -298,16 +268,9 @@ test "a column in Noto Sans CJK: its forms for one, advances down it, its stretc
     const ub = unicodeBase();
     const down = Down{ .unicode_base = ub, .memory = Lender.memory() };
 
-    // The long vowel mark and the full-width bracket (Tr) have forms
-    // for a column; an ideograph (U) and a Latin letter (R) have none.
-    try testing.expect(hasForm(&font, down, "\u{30FC}", testing.allocator));
-    try testing.expect(hasForm(&font, down, "\u{FF08}", testing.allocator));
-    try testing.expect(!hasForm(&font, down, "\u{6F22}", testing.allocator));
-    try testing.expect(!hasForm(&font, down, "a", testing.allocator));
-
     // Down the column each glyph moves the point an em, and its origin
     // is half its advance across left of the middle line, below the top
-    // of its place.
+    // of its place; the long vowel mark (Tr) in its form for a column.
     const glyphs = shapeDown(&font, down, "\u{6F22}\u{30FC}", testing.allocator) orelse return error.NotShaped;
     defer testing.allocator.free(glyphs);
     try testing.expectEqual(@as(usize, 2), glyphs.len);
@@ -321,11 +284,10 @@ test "a column in Noto Sans CJK: its forms for one, advances down it, its stretc
     try testing.expectEqual(@as(u32, 3), glyphs[1].cluster);
 
     // A mixed text cut: the kana and the mark upright, the Latin word
-    // turned, the bracket upright for its form; turned whole in a
-    // sideways column.
+    // turned, the bracket (Tr) upright; turned whole in a sideways
+    // column.
     const text = "\u{304B}\u{30FC}abc\u{FF08}\u{6F22}";
-    var forms = Forms{ .font = &font, .unicode_base = ub };
-    var stretches = cut(ub, text, .mixed, &forms);
+    var stretches = cut(ub, text, .mixed);
     const want = [_]Stretch{
         .{ .start = 0, .end = 6, .upright = true },
         .{ .start = 6, .end = 9, .upright = false },
@@ -333,7 +295,7 @@ test "a column in Noto Sans CJK: its forms for one, advances down it, its stretc
     };
     for (want) |stretch| try testing.expectEqual(stretch, stretches.next().?);
     try testing.expect(stretches.next() == null);
-    var sideways = cut(ub, text, .sideways, &forms);
+    var sideways = cut(ub, text, .sideways);
     try testing.expectEqual(Stretch{ .start = 0, .end = text.len, .upright = false }, sideways.next().?);
     try testing.expect(sideways.next() == null);
 }
@@ -351,7 +313,6 @@ test "a column in Liberation Sans: shaped down it without vertical metrics - the
     try testing.expectEqual(height, glyphs[0].advance);
     const box = tt.outline.boxOf(&font, glyphs[0].glyph);
     try testing.expectEqual(-(box[3] + @divFloor(height - (box[3] - box[1]), 2)), glyphs[0].y_offset);
-    try testing.expect(!hasForm(&font, .{ .unicode_base = ub, .memory = Lender.memory() }, "(", testing.allocator));
 }
 
 test "a line turned onto a column: down it clockwise, up it the other way; the baseline off the middle line for a mixed one" {

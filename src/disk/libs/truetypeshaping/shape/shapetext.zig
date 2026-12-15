@@ -111,7 +111,11 @@ const Source = @import("_source.zig").Source;
 /// the rest - each in the order the table lists its lookups. Then the
 /// characters a text does not show are taken out: the soft hyphen, the
 /// joiners, the marks of direction, a variation selector the font had no
-/// glyph for. One a lookup replaced stays. Until then a sequence a
+/// glyph for - their bytes then of the cluster of the glyph before them
+/// in the text, of the one behind where they start it, in a text read
+/// from right to left too (since 1.17: before, there of the glyph drawn
+/// before them, the next in the text, whose cluster they took). One a
+/// lookup replaced stays. Until then a sequence a
 /// lookup looks for steps over them, so a ligature forms across a soft
 /// hyphen. Two kinds stop it: the non-joiner (U+200C) ends the glyphs a
 /// lookup replaces, though not what it looks at before and behind

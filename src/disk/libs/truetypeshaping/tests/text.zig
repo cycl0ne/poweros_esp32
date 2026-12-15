@@ -164,12 +164,16 @@ test "the characters a text does not show are taken out" {
     run = shapeText(.{}, "\u{AD}\u{200B}", .{});
     try testing.expectEqual(tts.TTS_OK, run.result);
     try testing.expectEqual(@as(u32, 0), run.count);
-    // Read from right to left, the glyph drawn before it is the one
-    // behind it in the text, and has its bytes then.
+    // Read from right to left, the glyph before it in the text has its
+    // bytes too, and the one behind it keeps its own cluster: as
+    // HarfBuzz keeps the clusters of the glyphs around one it draws
+    // invisible, and a zero width joiner part of the one before it.
     run = shapeText(.{}, "a\u{AD}b", .{ .backward = true });
-    try expectShaped(&run, &.{ 'b', 'a' }, &.{ 1, 0 });
+    try expectShaped(&run, &.{ 'b', 'a' }, &.{ 3, 0 });
     run = shapeText(.{}, "a\u{AD}\u{200B}b\u{200D}", .{ .backward = true });
-    try expectShaped(&run, &.{ 'b', 'a' }, &.{ 1, 0 });
+    try expectShaped(&run, &.{ 'b', 'a' }, &.{ 6, 0 });
+    run = shapeText(.{}, "\u{AD}ab", .{ .backward = true });
+    try expectShaped(&run, &.{ 'b', 'a' }, &.{ 3, 0 });
 }
 
 test "one a lookup made something of stays" {

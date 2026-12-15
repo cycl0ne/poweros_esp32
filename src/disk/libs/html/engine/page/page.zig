@@ -151,6 +151,10 @@ pub const Options = struct {
     /// page cannot - picture in picture, a download, the settings of
     /// captions - (since 1.65); none, and those rows do nothing.
     media_hooks: ?seam.MediaHooks = null,
+    /// Whether the styles keep `text-justify` (css.library 1.39 and
+    /// later, since 1.68); false for an older one, whose `css.Text` has
+    /// its padding there: every justified line widens as `auto` has it.
+    text_justify: bool = true,
 };
 
 /// What a state given an element did to what is drawn (`setState`):
@@ -403,7 +407,7 @@ pub const Page = struct {
             .forms = forms_mod.Forms.init(memory),
         };
         page.forms.patterns = options.patterns;
-        page.layout = .{ .memory = memory, .pool = &page.results, .fonts = options.fonts, .unicode_base = options.unicode_base, .styler = options.styler, .hyphenation = options.hyphenation, .quirks = document.quirks == sdk_html.HTMLQ_QUIRKS, .abort = &page.abort };
+        page.layout = .{ .memory = memory, .pool = &page.results, .fonts = options.fonts, .unicode_base = options.unicode_base, .styler = options.styler, .hyphenation = options.hyphenation, .text_justify = options.text_justify, .quirks = document.quirks == sdk_html.HTMLQ_QUIRKS, .abort = &page.abort };
         errdefer page.destroy();
         try page.readSheets();
         return page;

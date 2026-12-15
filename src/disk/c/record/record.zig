@@ -9,7 +9,9 @@
 //!
 //! It records until SECONDS have been recorded, until Ctrl-C, or until the
 //! way in goes - a USB microphone pulled out - when what was heard until
-//! then is kept, and it says so and ends with a warning. RATE is
+//! then is kept, and it says so and ends with a warning. A way in that
+//! delivers nothing at all is stopped by the device after a second or
+//! two, and it says so and ends with an error. RATE is
 //! in frames a second - by default the rate the output runs at, which a
 //! way in of the same part runs at too, and the mix is made at, so
 //! nothing is converted; CHANNELS 1 or 2 - by default as many as the way
@@ -39,7 +41,7 @@ const DosBase = sdk.interface.dos.DosBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "Record";
-const VERSION_STRING = "\x00$VER: Record 1.6 (13.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: Record 1.7 (15.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "FILE/A,SECONDS/K/N,RATE/K/N,CHANNELS/K/N,BITS/K/N,VOLUME/K/N,MIX/S,FLAT/S,QUIET/S";
@@ -76,6 +78,7 @@ const MSG_FLAT = "Recording the mix flat, before the output's volume and equaliz
 const MSG_DONE = "%u:%02u recorded";
 const MSG_LOST = ", %u buffers lost";
 const MSG_GONE = "%s: the way in went - what was heard until then is in the file\n";
+const MSG_SILENT = "%s: nothing came in from %s - it delivers nothing\n";
 
 fn numberAt(at: usize) i32 {
     return @as(*const i32, @ptrFromInt(at)).*;
@@ -281,6 +284,12 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
         _ = Printf(dl, "\n", .{});
     }
     if (failed) return dos.RETURN_ERROR;
+    if (gone and written == 0) {
+        // Stopped by the device before it filled anything: a way in that
+        // never started.
+        _ = Printf(dl, MSG_SILENT, .{ COMMAND_NAME, before.input orelse "the way in" });
+        return dos.RETURN_ERROR;
+    }
     if (gone) {
         _ = Printf(dl, MSG_GONE, .{COMMAND_NAME});
         return dos.RETURN_WARN;

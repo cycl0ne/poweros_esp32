@@ -569,7 +569,7 @@ pub const table = [_]Property{
     // is left out - `digits` of text-combine-upright, `alternate` of
     // ruby-position, ruby-merge, text-emphasis-skip - and a page gets
     // Blink's defaults for them. `ruby-overhang` as Chrome 159 reads it
-    // (1.36): its old `none` is `spaces` (`legacyOverhang`).
+    // (1.36): its old `none` is `spaces` (`legacyAlias`).
     long("text-combine-upright", true, "none", "none | all"),
     long("ruby-position", true, "over", "over | under | inter-character"),
     long("ruby-align", true, "space-around", "start | center | space-between | space-around"),
@@ -587,6 +587,10 @@ pub const table = [_]Property{
     // keywords Chrome 159 reads, no more - not `trim-both`, `trim-all`
     // nor `auto`, nor the longhands' pairs of the draft.
     long("text-spacing-trim", true, "normal", "normal | space-all | space-first | trim-start"),
+    // CSS Text 3's `text-justify` (1.39), inherited: its four keywords
+    // and `distribute`, which Chrome 159 reads as `inter-character` and
+    // so writes back and computes (`legacyAlias`).
+    long("text-justify", true, "auto", "auto | none | inter-word | inter-character | distribute"),
     // CSS Multi-column Layout 2's (1.34): how high the columns are, and
     // whether more than fit go in rows below.
     long("column-height", false, "auto", "auto | <length [0,∞]>"),
@@ -1315,7 +1319,8 @@ pub fn parseWith(memory: Memory, values: *const syntax.Values, store: *grammar.S
             store.matches.len = start;
             return false;
         }
-        if (std.mem.eql(u8, p.name, "ruby-overhang")) legacyOverhang(&p.grammar, store.matches.items()[start..][0..count]);
+        if (std.mem.eql(u8, p.name, "ruby-overhang")) legacyAlias(&p.grammar, store.matches.items()[start..][0..count], "none", "spaces");
+        if (std.mem.eql(u8, p.name, "text-justify")) legacyAlias(&p.grammar, store.matches.items()[start..][0..count], "distribute", "inter-character");
         try add(memory, out, .{ .property = target, .important = important, .value = .{ .matches = .{ .start = start, .count = count } } });
         return true;
     }
@@ -1332,13 +1337,14 @@ pub fn parseWith(memory: Memory, values: *const syntax.Values, store: *grammar.S
     return true;
 }
 
-/// `ruby-overhang`'s old `none` (CSS Ruby 1's earlier draft) made the
-/// `spaces` it stands for, as Chrome 159 reads it: serialized and
-/// computed so (1.36).
-fn legacyOverhang(grammar_of: *const Node, matches: []grammar.Match) void {
-    const spaces = findKeyword(grammar_of, "spaces") orelse return;
+/// A keyword of a property's grammar read as the one it stands for, as
+/// Chrome 159 reads it: serialized and computed so. `ruby-overhang`'s
+/// old `none` (CSS Ruby 1's earlier draft) is `spaces` (1.36);
+/// `text-justify`'s `distribute` is `inter-character` (1.39).
+fn legacyAlias(grammar_of: *const Node, matches: []grammar.Match, comptime old: []const u8, comptime new: []const u8) void {
+    const stands_for = findKeyword(grammar_of, new) orelse return;
     for (matches) |*m| {
-        if (m.role == .leaf and m.node.kind == .keyword and std.ascii.eqlIgnoreCase(m.node.text, "none")) m.node = spaces;
+        if (m.role == .leaf and m.node.kind == .keyword and std.ascii.eqlIgnoreCase(m.node.text, old)) m.node = stands_for;
     }
 }
 

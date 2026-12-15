@@ -21,15 +21,16 @@ const _sink = @import("_sink.zig");
 ///
 /// RESULT:
 /// The buffer: `buffer_frames` stereo frames of 16-bit samples, the two
-/// halves of each as the mode's `sides` says. Null when no buffer has
-/// been played since the last one was asked for, or the sink is not
-/// started.
+/// halves of each as the mode's `sides` says - one the output has played
+/// and not yet come back to. Null when the caller has had every buffer
+/// played since, or the sink is not started. A buffer lost was played
+/// again, and the sink counts it in `underruns`.
 ///
 /// BEHAVIOR:
-/// What comes back is the buffer that has just been played, which is the
-/// one the output is furthest from. A caller woken late - more than one
-/// buffer played since it was last here - gets the latest; the ones it
-/// missed were played again, and the sink counts them in `underruns`.
+/// A caller woken late gets the oldest buffer played that it has not
+/// had, while the output is not playing it again; call again until null.
+/// Only buffers past that are lost and counted. A driver that keeps only
+/// the buffer played last hands that one, and counts the ones before it.
 ///
 /// CONTEXT:
 /// - Waits: no.
@@ -38,8 +39,10 @@ const _sink = @import("_sink.zig");
 /// - Process: a Task will do: the one that started the sink.
 ///
 /// OWNERSHIP:
-/// The buffer is the caller's to write until `PlaySinkBuffer`; it stays
-/// the sink's memory.
+/// The buffer is the caller's to write until `PlaySinkBuffer`, which is
+/// due before the output comes round to it: `buffers - 1` buffers' time
+/// for the one played last, less for one handed to a caller woken late.
+/// It stays the sink's memory.
 ///
 /// BUGS:
 /// None known.
@@ -49,9 +52,10 @@ const _sink = @import("_sink.zig");
 ///
 /// EXAMPLES:
 /// ```zig
-/// const frames = rb.SinkBuffer(sink) orelse return;
-/// mix(frames[0 .. sink.buffer_frames * 2]);
-/// _ = rb.PlaySinkBuffer(sink, frames);
+/// while (rb.SinkBuffer(sink)) |frames| {
+///     mix(frames[0 .. sink.buffer_frames * 2]);
+///     _ = rb.PlaySinkBuffer(sink, frames);
+/// }
 /// ```
 pub fn SinkBuffer(_: *RtaBase, sink: *rta.AudioSink) ?[*]i16 {
     if (!_sink.running(sink)) return null;

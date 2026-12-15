@@ -43,7 +43,7 @@ Generated from the source by `./zig build autodoc`.
 - [SinkBuffer](#sinkbuffer) - The next buffer of a running sink to fill.
 - [SinkControl](#sinkcontrol) - Asks a sink's driver for something: one of the codes every sink reads alike, or one of its own.
 - [SinkMode](#sinkmode) - The mode a sink is in.
-- [SourceBuffer](#sourcebuffer) - The buffer of a running source that has just been filled.
+- [SourceBuffer](#sourcebuffer) - The next buffer a running source has filled.
 - [StartAudioTransport](#startaudiotransport) - Starts a line for a sink.
 - [StartAudioTransportInput](#startaudiotransportinput) - Starts a line's way in for a source.
 - [StartSink](#startsink) - Brings an output up and starts the ring it runs on.
@@ -131,14 +131,16 @@ fn AudioTransportBuffer(rb: *RtaBase, io: *rta.AudioTransport) ?[*]i16
 
 **RESULT**
 
-The buffer just played, `buffer_frames` stereo frames of 16-bit
-samples, or null when none has been played since the last one was
-asked for, or the line is not started.
+A buffer the line has played and not yet come back to,
+`buffer_frames` stereo frames of 16-bit samples, or null when the
+caller has had every one played since, or the line is not started.
 
 **BEHAVIOR**
 
-As `SinkBuffer`, for a sink's driver: the buffers played again because
-the caller came late are counted in the line's `underruns`.
+As `SinkBuffer`, for a sink's driver: called until null, the oldest
+first - or the one played last, where the line keeps no more - and the
+buffers played again because the caller came late are counted in the
+line's `underruns`.
 
 **CONTEXT**
 
@@ -185,14 +187,16 @@ fn AudioTransportInput(rb: *RtaBase, io: *rta.AudioTransport) ?[*]const i16
 
 **RESULT**
 
-The buffer filled last, `buffer_frames` stereo frames of 16-bit
-samples, or null when none has been filled since the last one was
-taken, or the way in is not started.
+A buffer the way in has filled whole, `buffer_frames` stereo frames
+of 16-bit samples, or null when the caller has had every one filled
+since, or the way in is not started.
 
 **BEHAVIOR**
 
-As `SourceBuffer`, for a source's driver: the buffers lost because the
-caller came late are counted in the line's `overruns`. Where the data
+As `SourceBuffer`, for a source's driver: called until null, the
+oldest first - or the one filled last, where the line keeps no more -
+and the buffers lost because the caller came late are counted in the
+line's `overruns`. Where the data
 cache covers the ring, the buffer comes back read from memory.
 
 **CONTEXT**
@@ -1565,16 +1569,17 @@ fn SinkBuffer(rb: *RtaBase, sink: *rta.AudioSink) ?[*]i16
 **RESULT**
 
 The buffer: `buffer_frames` stereo frames of 16-bit samples, the two
-halves of each as the mode's `sides` says. Null when no buffer has
-been played since the last one was asked for, or the sink is not
-started.
+halves of each as the mode's `sides` says - one the output has played
+and not yet come back to. Null when the caller has had every buffer
+played since, or the sink is not started. A buffer lost was played
+again, and the sink counts it in `underruns`.
 
 **BEHAVIOR**
 
-What comes back is the buffer that has just been played, which is the
-one the output is furthest from. A caller woken late - more than one
-buffer played since it was last here - gets the latest; the ones it
-missed were played again, and the sink counts them in `underruns`.
+A caller woken late gets the oldest buffer played that it has not
+had, while the output is not playing it again; call again until null.
+Only buffers past that are lost and counted. A driver that keeps only
+the buffer played last hands that one, and counts the ones before it.
 
 **CONTEXT**
 
@@ -1585,8 +1590,10 @@ missed were played again, and the sink counts them in `underruns`.
 
 **OWNERSHIP**
 
-The buffer is the caller's to write until `PlaySinkBuffer`; it stays
-the sink's memory.
+The buffer is the caller's to write until `PlaySinkBuffer`, which is
+due before the output comes round to it: `buffers - 1` buffers' time
+for the one played last, less for one handed to a caller woken late.
+It stays the sink's memory.
 
 **BUGS**
 
@@ -1599,9 +1606,10 @@ None known.
 **EXAMPLES**
 
 ```zig
-const frames = rb.SinkBuffer(sink) orelse return;
-mix(frames[0 .. sink.buffer_frames * 2]);
-_ = rb.PlaySinkBuffer(sink, frames);
+while (rb.SinkBuffer(sink)) |frames| {
+    mix(frames[0 .. sink.buffer_frames * 2]);
+    _ = rb.PlaySinkBuffer(sink, frames);
+}
 ```
 
 ## SinkControl
@@ -1720,7 +1728,7 @@ const step = mixer.stepFor(stream_rate, mode.rate);
 
 ## SourceBuffer
 
-The buffer of a running source that has just been filled.
+The next buffer a running source has filled.
 
 **SYNOPSIS**
 
@@ -1739,16 +1747,17 @@ fn SourceBuffer(rb: *RtaBase, source: *rta.AudioSource) ?[*]const i16
 **RESULT**
 
 The buffer: `buffer_frames` stereo frames of 16-bit samples, the two
-halves of each as the mode's `sides` says. Null when no buffer has
-been filled since the last one was taken, or the source is not
-started.
+halves of each as the mode's `sides` says - one the part has filled
+whole. Null when the caller has had every buffer filled since, or the
+source is not started. A buffer lost is counted in `overruns`.
 
 **BEHAVIOR**
 
-What comes back is the buffer filled last, which the part is furthest
-from writing again. A caller woken late - more than one filled since it
-was last here - gets the latest; the ones it missed are lost, and the
-source counts them in `overruns`.
+A caller woken late gets the oldest buffer filled that it has not
+had, while that is whole and the part is not writing it again; call
+again until null. Only buffers past that are lost and counted. A
+driver that keeps only the buffer filled last hands that one, and
+counts the ones before it.
 
 **CONTEXT**
 
@@ -1760,7 +1769,8 @@ source counts them in `overruns`.
 **OWNERSHIP**
 
 The buffer is the source's memory, the caller's to read until the ring
-comes round to it: `buffers - 1` buffers' time.
+comes round to it: `buffers - 1` buffers' time for the one filled
+last, less for one handed to a caller woken late.
 
 **BUGS**
 
@@ -1773,8 +1783,9 @@ None known.
 **EXAMPLES**
 
 ```zig
-const frames = rb.SourceBuffer(source) orelse return;
-keep(frames[0 .. source.buffer_frames * 2]);
+while (rb.SourceBuffer(source)) |frames| {
+    keep(frames[0 .. source.buffer_frames * 2]);
+}
 ```
 
 ## StartAudioTransport

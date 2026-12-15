@@ -149,8 +149,11 @@ pub fn describe(s: *Stream) void {
 }
 
 /// The descriptor taken through its own reset, which is what clears the
-/// shape and the list a previous stream left in it. False where it does
-/// not come out of reset.
+/// shape and the list a previous stream left in it - and stops one that
+/// still runs: one a firmware or the system before this one left going
+/// is stopped at the reset even where its run bit will not clear. Its
+/// status is cleared before and after, as snd_hdac_stream_reset clears
+/// it. False where it does not come out of reset.
 pub fn reset(s: *Stream) bool {
     const at = s.at();
     // The low byte of the three-byte control register holds the reset and
@@ -158,11 +161,19 @@ pub fn reset(s: *Stream) bool {
     // reach the status byte above it, whose bits are cleared by writing
     // them back.
     regs.write8(at, regs.sdctl, 0);
-    if (!settles(s, regs.sdctl_run, false)) return false;
+    _ = settles(s, regs.sdctl_run, false);
+    clearRaised(at);
     regs.write8(at, regs.sdctl, regs.sdctl_srst);
     if (!settles(s, regs.sdctl_srst, true)) return false;
     regs.write8(at, regs.sdctl, 0);
-    return settles(s, regs.sdctl_srst, false);
+    if (!settles(s, regs.sdctl_srst, false)) return false;
+    clearRaised(at);
+    return true;
+}
+
+/// What the descriptor at `at` raised cleared, by writing it back.
+pub fn clearRaised(at: usize) void {
+    regs.write8(at, regs.sdsts, regs.sdsts_bcis | regs.sdsts_fifoe | regs.sdsts_dese);
 }
 
 /// A bit of the control register waited on until it reads back as
@@ -177,16 +188,28 @@ fn settles(s: *Stream, bit: u8, set: bool) bool {
     return true;
 }
 
+/// Why a stream did not start.
+pub const Failed = enum {
+    /// The ring is somewhere the controller cannot reach.
+    unreachable_ring,
+    /// The descriptor did not come out of its reset.
+    reset,
+    /// Its run bit did not read back set: the controller did not start
+    /// it, within a limit.
+    run,
+};
+
 /// The stream started on the ring: the descriptor reset, pointed at the
 /// list, told how long the whole ring is and what shape its samples are,
-/// and set going with an interrupt at the end of each buffer. False
-/// where the descriptor does not reset, or where the ring is somewhere
-/// the controller cannot reach.
-pub fn up(s: *Stream, shape: u16) bool {
+/// and set going with an interrupt at the end of each buffer - its run
+/// bit waited for, within a limit, so that a start the controller does
+/// not take is said at once rather than waited on for ever. Null where it
+/// is going, else why not: `down` stops what was set.
+pub fn up(s: *Stream, shape: u16) ?Failed {
     const at = s.at();
     const list = @intFromPtr(s.list);
-    if (!s.hw.wide and (@as(u64, s.buffers) >> 32 != 0 or @as(u64, list) >> 32 != 0)) return false;
-    if (!reset(s)) return false;
+    if (!s.hw.wide and (@as(u64, s.buffers) >> 32 != 0 or @as(u64, list) >> 32 != 0)) return .unreachable_ring;
+    if (!reset(s)) return .reset;
     // The tag sits in the high nibble of the control register's third
     // byte, which is why it is written on its own.
     regs.write8(at, regs.sdctl + 2, @as(u8, s.tag) << 4);
@@ -197,24 +220,36 @@ pub fn up(s: *Stream, shape: u16) bool {
     regs.write32(at, regs.sdbdpubase, @truncate(@as(u64, list) >> 32));
     // Anything left standing cleared, so that the first interrupt is this
     // stream's first buffer and not what was there before it.
-    regs.write8(at, regs.sdsts, regs.sdsts_bcis | regs.sdsts_fifoe | regs.sdsts_dese);
-    const gate = regs.read32(s.hw.at, regs.intctl);
-    regs.write32(s.hw.at, regs.intctl, gate | regs.intctl_gie | s.gate());
+    clearRaised(at);
+    gate(s, true);
     regs.write8(at, regs.sdctl, regs.sdctl_run | regs.sdctl_ioce);
-    return true;
+    if (!settles(s, regs.sdctl_run, true)) return .run;
+    return null;
 }
 
-/// The stream stopped: the run bit off, its interrupt out of the
-/// controller's gate, what it raised cleared, and the list let go of so
-/// that the controller reads nothing of memory that is about to be
-/// freed.
+/// The stream's bit in the controller's interrupt gate set or cleared,
+/// with the global gate on; under the controller's lock, since every
+/// stream's bit is in the one register.
+fn gate(s: *Stream, on: bool) void {
+    const sys = s.hw.sys;
+    sys.ObtainSemaphore(&s.hw.lock);
+    defer sys.ReleaseSemaphore(&s.hw.lock);
+    const now = regs.read32(s.hw.at, regs.intctl);
+    regs.write32(s.hw.at, regs.intctl, if (on) now | regs.intctl_gie | s.gate() else now & ~s.gate());
+}
+
+/// The stream stopped: the run bit off - and where it does not read back
+/// off within a limit, the descriptor reset, which stops it, as
+/// snd_hdac_stream_reset goes on to the reset whatever the run bit
+/// says -, its interrupt out of the controller's
+/// gate, what it raised cleared, and the list let go of so that the
+/// controller reads nothing of memory that is about to be freed.
 pub fn down(s: *Stream) void {
     const at = s.at();
     regs.write8(at, regs.sdctl, 0);
-    _ = settles(s, regs.sdctl_run, false);
-    const gate = regs.read32(s.hw.at, regs.intctl);
-    regs.write32(s.hw.at, regs.intctl, gate & ~s.gate());
-    regs.write8(at, regs.sdsts, regs.sdsts_bcis | regs.sdsts_fifoe | regs.sdsts_dese);
+    if (!settles(s, regs.sdctl_run, false)) _ = reset(s);
+    gate(s, false);
+    clearRaised(at);
     regs.write32(at, regs.sdbdplbase, 0);
     regs.write32(at, regs.sdbdpubase, 0);
 }
@@ -224,35 +259,6 @@ pub fn down(s: *Stream) void {
 /// link position may lag what the controller has fetched.
 pub fn fifo(s: *Stream) u32 {
     return @as(u32, regs.read16(s.at(), regs.sdfifod)) + 1;
-}
-
-/// What a stream raised, as an interrupt sees it.
-pub const Raised = struct {
-    /// A buffer came to its end: played, or filled.
-    ended: bool = false,
-    /// The controller could not keep the stream fed, or could not read
-    /// its list.
-    trouble: bool = false,
-
-    /// Whether this stream raised the interrupt at all, which is what a
-    /// server on a shared line answers with.
-    pub fn any(r: Raised) bool {
-        return r.ended or r.trouble;
-    }
-};
-
-/// What the stream raised, answered by clearing it. Called from an
-/// interrupt: nothing here waits and nothing allocates.
-pub fn served(s: *Stream) Raised {
-    const at = s.at();
-    const status = regs.read8(at, regs.sdsts);
-    const raised = status & (regs.sdsts_bcis | regs.sdsts_fifoe | regs.sdsts_dese);
-    if (raised == 0) return .{};
-    regs.write8(at, regs.sdsts, raised);
-    return .{
-        .ended = raised & regs.sdsts_bcis != 0,
-        .trouble = raised & (regs.sdsts_fifoe | regs.sdsts_dese) != 0,
-    };
 }
 
 /// The tag input stream `which` carries: after every output stream's,

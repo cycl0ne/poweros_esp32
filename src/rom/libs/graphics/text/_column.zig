@@ -19,10 +19,11 @@
 //! and the stretches follow one another in the order the text is read.
 //! - `mixed` (CSS's `text-orientation: mixed`): by the cluster's first
 //!   character's Vertical_Orientation (UAX #50,
-//!   `CharOrientation`) - U and Tu upright, R turned, and Tr
-//!   upright where the font that draws it has a form of it for a column
-//!   (`vert`, or the forms Unicode has for one), else turned. Which font
-//!   has one is the caller's to answer (`columnForm`).
+//!   `CharOrientation`) - U, Tu and Tr upright, R turned, as Blink sets
+//!   it (`IsUprightInMixedVertical`): a Tr character stands in the form
+//!   its font has for a column (`vert`, or the one Unicode has), and
+//!   upright as it is where the font has none - a full-width colon in
+//!   Chinese (since 0.69; before, such a one was turned).
 //! - `upright`: every cluster upright.
 //! - `sideways`, `sideways_left`: every cluster turned.
 //!
@@ -83,70 +84,60 @@ pub const Stretch = struct {
 
 /// Whether `cluster`, which is not empty, stands upright in a text of
 /// `orientation`, by what `unicode_base` says of its first character.
-/// `context.columnForm(cluster)` is asked for a Tr cluster in a `mixed`
-/// text alone: whether the font that draws it has a form of it for a
-/// column.
-pub fn upright(unicode_base: *UnicodeBase, orientation: Orientation, cluster: []const u8, context: anytype) bool {
+pub fn upright(unicode_base: *UnicodeBase, orientation: Orientation, cluster: []const u8) bool {
     return switch (orientation) {
         .horizontal, .sideways, .sideways_left => false,
         .upright => true,
         .mixed => {
             const first = utf8.read(cluster).char;
-            return switch (unicode_base.CharOrientation(first)) {
-                .upright, .transformed_upright => true,
-                .rotated => false,
-                .transformed_rotated => context.columnForm(cluster),
-            };
+            return unicode_base.CharOrientation(first) != .rotated;
         },
     };
 }
 
 /// The stretches of `bytes` in a text of `orientation`, one after
 /// another (`Cut.next`), its clusters and how each stands told by
-/// `unicode_base`. `context` answers `columnForm` as `upright` asks it.
-pub fn cut(unicode_base: *UnicodeBase, bytes: []const u8, orientation: Orientation, context: anytype) Cut(@TypeOf(context)) {
-    return .{ .unicode_base = unicode_base, .bytes = bytes, .orientation = orientation, .context = context };
+/// `unicode_base`.
+pub fn cut(unicode_base: *UnicodeBase, bytes: []const u8, orientation: Orientation) Cut {
+    return .{ .unicode_base = unicode_base, .bytes = bytes, .orientation = orientation };
 }
 
 /// What `cut` answers.
-pub fn Cut(comptime Context: type) type {
-    return struct {
-        unicode_base: *UnicodeBase,
-        bytes: []const u8,
-        orientation: Orientation,
-        context: Context,
-        at: usize = 0,
-        /// How the cluster at `at` stands, where the last stretch looked
-        /// at it already.
-        next_upright: ?bool = null,
+pub const Cut = struct {
+    unicode_base: *UnicodeBase,
+    bytes: []const u8,
+    orientation: Orientation,
+    at: usize = 0,
+    /// How the cluster at `at` stands, where the last stretch looked
+    /// at it already.
+    next_upright: ?bool = null,
 
-        const Self = @This();
+    const Self = @This();
 
-        /// The next stretch, or null past the text's end.
-        pub fn next(self: *Self) ?Stretch {
-            if (self.at >= self.bytes.len) return null;
-            const start = self.at;
-            var end = clusterAfter(self.unicode_base, self.bytes, start);
-            const standing = self.next_upright orelse self.stands(start, end);
-            self.next_upright = null;
-            while (end < self.bytes.len) {
-                const after = clusterAfter(self.unicode_base, self.bytes, end);
-                const following = self.stands(end, after);
-                if (following != standing) {
-                    self.next_upright = following;
-                    break;
-                }
-                end = after;
+    /// The next stretch, or null past the text's end.
+    pub fn next(self: *Self) ?Stretch {
+        if (self.at >= self.bytes.len) return null;
+        const start = self.at;
+        var end = clusterAfter(self.unicode_base, self.bytes, start);
+        const standing = self.next_upright orelse self.stands(start, end);
+        self.next_upright = null;
+        while (end < self.bytes.len) {
+            const after = clusterAfter(self.unicode_base, self.bytes, end);
+            const following = self.stands(end, after);
+            if (following != standing) {
+                self.next_upright = following;
+                break;
             }
-            self.at = end;
-            return .{ .start = start, .end = end, .upright = standing };
+            end = after;
         }
+        self.at = end;
+        return .{ .start = start, .end = end, .upright = standing };
+    }
 
-        fn stands(self: *Self, from: usize, to: usize) bool {
-            return upright(self.unicode_base, self.orientation, self.bytes[from..to], self.context);
-        }
-    };
-}
+    fn stands(self: *Self, from: usize, to: usize) bool {
+        return upright(self.unicode_base, self.orientation, self.bytes[from..to]);
+    }
+};
 
 /// Where the cluster that starts at `at` ends: at least a byte on.
 fn clusterAfter(unicode_base: *UnicodeBase, bytes: []const u8, at: usize) usize {

@@ -110,7 +110,12 @@
 //! recording is closed the task stops the way in. A way in that goes while
 //! it records - a USB microphone pulled out - is stopped, which gives it
 //! back, and the reads waiting are answered AUDIOERR_NOINPUT with what
-//! they hold; the next read starts the next way in on the list.
+//! they hold; the next read starts the next way in on the list. So is one
+//! that fills nothing for a second or two (`Watch`) - a codec's input
+//! that never starts, a link whose interrupts stopped coming -, said in
+//! the log: a recording from it ends rather than waits for ever. An
+//! output that plays nothing for as long while something waits to play
+//! is started again, up to `watch_restarts` times in a row.
 //!
 //! A way in and an output of one part - on one line, or of one driver -
 //! run at one rate: the way in is started at the rate the output runs at,
@@ -148,9 +153,10 @@
 //! Nothing is touched until the first OpenDevice. That starts the task,
 //! which starts the sink - its driver brings the part up - and from then
 //! on the sink raises the task's signal every time a buffer has been
-//! played, and the task mixes the next one into it - so the output is fed
-//! ahead of itself and nothing waits on a bus at the moment a sample is
-//! due.
+//! played, and the task mixes every buffer the sink hands it, the oldest
+//! first - more than one where the task came late, until the sink has
+//! none - so the output is fed ahead of itself and nothing waits on a bus
+//! at the moment a sample is due. A way in's buffers are taken so too.
 //!
 //! One with no source has no way in: an open of unit 1 fails. Only the
 //! ROM tags of a board that has sound - its own part, an output USB
@@ -172,8 +178,8 @@ const recorder = @import("recorder.zig");
 
 pub const DEVICE_NAME = audio.AUDIONAME;
 const DEVICE_VERSION = 2;
-const DEVICE_REVISION = 21;
-const BUILD_DATE = "13.12.2026";
+const DEVICE_REVISION = 22;
+const BUILD_DATE = "15.12.2026";
 const DEVICE_VERSION_STRING =
     "\x00$VER: " ++ DEVICE_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ DEVICE_VERSION, DEVICE_REVISION }) ++
@@ -326,6 +332,46 @@ const Standin = extern struct {
     handed: u64 = 0,
 };
 
+/// The most buffers the task takes from a sink or a way in at one wake:
+/// more than any ring holds, so that a driver that always hands one
+/// cannot keep the task from the rest of its work.
+const most_a_wake: u32 = 16;
+
+/// How often the watch wakes the task, how many of its wakes in a row a
+/// way in or an output may hand nothing before it is taken as stuck -
+/// between one and two seconds -, and how many times in a row an output
+/// is started again.
+const watch_us: u64 = 1_000_000;
+const watch_quiet: u32 = 2;
+const watch_restarts: u32 = 3;
+
+/// The watch over the way in and the output (`followWatch`): timer.device
+/// asked to wake the task every `watch_us` while a way in records or an
+/// output is played through. A way in that has filled nothing over
+/// `watch_quiet` of its wakes is stopped and its reads answered
+/// AUDIOERR_NOINPUT; an output that has played nothing while something
+/// waits to play is started again. Without timer.device it does not run.
+const Watch = extern struct {
+    /// The port the request comes back to, raising the task's own signal,
+    /// and the request.
+    port: exec.MsgPort = .{},
+    timer_io: timer.TimeRequest = .{},
+    /// timer.device is open and the request with it.
+    running: u8 = 0,
+    pad: [3]u8 = .{ 0, 0, 0 },
+    /// The buffers the way in filled and the output played, counted as
+    /// the task takes them, and as the last wake saw them.
+    heard: u32 = 0,
+    played: u32 = 0,
+    heard_seen: u32 = 0,
+    played_seen: u32 = 0,
+    /// The wakes in a row each has handed nothing at, and the times in a
+    /// row the output was started again.
+    heard_quiet: u32 = 0,
+    played_quiet: u32 = 0,
+    restarts: u32 = 0,
+};
+
 const AudioBase = extern struct {
     dev: exec.Device,
     sys_base: *ExecBase,
@@ -418,6 +464,10 @@ const AudioBase = extern struct {
     /// the task's signal its request raises.
     standin: Standin = .{},
     standin_mask: u32 = 0,
+    /// The watch over the way in and the output, and the task's signal
+    /// its request raises.
+    watch: Watch = .{},
+    watch_mask: u32 = 0,
     /// The output's count of buffers played again (`underruns`) at the
     /// last mix: the ones since are the readers' silence.
     underruns_seen: u32 = 0,
@@ -965,24 +1015,32 @@ fn remode(ab: *AudioBase) void {
 
 // --- the mix --------------------------------------------------------------
 
-/// The buffer the output has just played mixed again, and whatever that
+/// Every buffer the output has played and hands back mixed again, the
+/// oldest first, until it hands none (SinkBuffer) - one for each that
+/// ended since the last wake, so a task that came late fills them all
+/// rather than leave them to be played again - and whatever that
 /// finished replied. A wake with no buffer played - the output's signal
 /// raised for something else - mixes nothing; one for an output deleted
 /// under the device moves it to the next. The buffers the output played
-/// again because the task came late are the readers of the mix's silence,
-/// before the buffer mixed now, so a recording keeps the output's clock.
-/// Now and then, a look for the preferred output.
+/// again because the task came later still are the readers of the mix's
+/// silence, before the buffer mixed after them, so a recording keeps the
+/// output's clock. Now and then, a look for the preferred output; one
+/// that moves to another output ends the round. Under the device's lock.
 fn mixBuffer(ab: *AudioBase) void {
     const sink = ab.sink orelse return;
     if (sink.flags & rta.sinks.AUDIOSF_GONE != 0) return lostSink(ab);
     const rb = ab.rta_base;
-    const frames = rb.SinkBuffer(sink) orelse return;
-    const missed = sink.underruns -% ab.underruns_seen;
-    ab.underruns_seen = sink.underruns;
-    if (missed != 0) readSilence(ab, @as(u64, missed) * sink.buffer_frames);
-    mixInto(ab, frames[0 .. sink.buffer_frames * 2]);
-    _ = rb.PlaySinkBuffer(sink, frames);
-    lookForPreferred(ab);
+    var taken: u32 = 0;
+    while (taken < most_a_wake and ab.sink == sink) : (taken += 1) {
+        const frames = rb.SinkBuffer(sink) orelse return;
+        ab.watch.played +%= 1;
+        const missed = sink.underruns -% ab.underruns_seen;
+        ab.underruns_seen = sink.underruns;
+        if (missed != 0) readSilence(ab, @as(u64, missed) * sink.buffer_frames);
+        mixInto(ab, frames[0 .. sink.buffer_frames * 2]);
+        _ = rb.PlaySinkBuffer(sink, frames);
+        lookForPreferred(ab);
+    }
 }
 
 /// `out` mixed from the streams, handed to the readers of the mix, and the
@@ -1275,6 +1333,10 @@ fn startRecording(ab: *AudioBase) void {
     }
     const mode = source.mode.?;
     ab.source = source;
+    // The watch counts from its start: a way in is given its full time
+    // to fill its first buffer.
+    ab.watch.heard_seen = ab.watch.heard;
+    ab.watch.heard_quiet = 0;
     const conversion = &ab.record.recorder;
     conversion.step = mixer.stepFor(mode.rate, ab.record.rate);
     conversion.heard = sidesOf(mode);
@@ -1294,20 +1356,26 @@ fn stopRecording(ab: *AudioBase) void {
     ab.source = null;
 }
 
-/// The buffer the way in has just filled recorded into the recording's
-/// reads (`recordHeard`); let go by while the recording is closed. A wake
-/// with no buffer filled records nothing. Under the device's lock.
+/// Every buffer the way in has filled and hands out recorded into the
+/// recording's reads (`recordHeard`), the oldest first, until it hands
+/// none (SourceBuffer) - so a task that came late loses nothing the way
+/// in still holds; let go by while the recording is closed. A wake with
+/// no buffer filled records nothing. Under the device's lock.
 fn recordBuffer(ab: *AudioBase) void {
     const source = ab.source orelse return;
     if (source.flags & rta.sources.AUDIOSRCF_GONE != 0) return lostSource(ab);
-    const filled = ab.rta_base.SourceBuffer(source) orelse return;
-    const heard = filled[0 .. source.buffer_frames * 2];
     const record = &ab.record;
-    if (record.in_use == 0) {
-        recorder.skip(&record.recorder, heard);
-        return;
+    var taken: u32 = 0;
+    while (taken < most_a_wake) : (taken += 1) {
+        const filled = ab.rta_base.SourceBuffer(source) orelse return;
+        ab.watch.heard +%= 1;
+        const heard = filled[0 .. source.buffer_frames * 2];
+        if (record.in_use == 0) {
+            recorder.skip(&record.recorder, heard);
+        } else {
+            recordHeard(ab, record, heard);
+        }
     }
-    recordHeard(ab, record, heard);
 }
 
 /// `heard` - a buffer of stereo frames - recorded into `record`'s reads,
@@ -1581,6 +1649,95 @@ fn readSilence(ab: *AudioBase, frames: u64) void {
     }
 }
 
+// --- the watch ------------------------------------------------------------
+
+/// On the task: the watch started while a way in records or an output
+/// is played through, and stopped once neither - a wake a second. Under
+/// the device's lock.
+fn followWatch(ab: *AudioBase) void {
+    const wanted = ab.source != null or ab.sink != null;
+    if (wanted and ab.watch.running == 0) watchStart(ab);
+    if (!wanted and ab.watch.running != 0) watchStop(ab);
+}
+
+/// The watch started on timer.device, counting from now, its first wake
+/// asked for.
+fn watchStart(ab: *AudioBase) void {
+    const watch = &ab.watch;
+    watch.timer_io = .{};
+    watch.timer_io.node.message.reply_port = &watch.port;
+    watch.timer_io.node.message.length = @sizeOf(timer.TimeRequest);
+    if (ab.sys_base.OpenDevice(timer.TIMERNAME, timer.UNIT_MICROHZ, &watch.timer_io.node, 0) != 0) return;
+    watch.heard_seen = watch.heard;
+    watch.played_seen = watch.played;
+    watch.heard_quiet = 0;
+    watch.played_quiet = 0;
+    watch.running = 1;
+    watchArm(ab);
+}
+
+/// The watch's request taken back and timer.device closed.
+fn watchStop(ab: *AudioBase) void {
+    const sys = ab.sys_base;
+    const watch = &ab.watch;
+    if (watch.running == 0) return;
+    _ = sys.AbortIO(&watch.timer_io.node);
+    _ = sys.WaitIO(&watch.timer_io.node);
+    sys.CloseDevice(&watch.timer_io.node);
+    watch.running = 0;
+}
+
+fn watchArm(ab: *AudioBase) void {
+    const watch = &ab.watch;
+    watch.timer_io.time = timer.TimeVal.fromMicros(watch_us);
+    watch.timer_io.node.command = timer.TR_ADDREQUEST;
+    ab.sys_base.SendIO(&watch.timer_io.node);
+}
+
+/// The watch's wake: a look (`watchLook`), and the next wake asked for.
+/// Under the device's lock.
+fn watchTick(ab: *AudioBase) void {
+    const watch = &ab.watch;
+    if (watch.running == 0) return;
+    if (ab.sys_base.GetMsg(&watch.port) == null) return;
+    watchLook(ab);
+    watchArm(ab);
+}
+
+/// What the way in and the output handed since the last look. A way in
+/// that has filled nothing over `watch_quiet` looks in a row is stopped,
+/// and the reads waiting answered AUDIOERR_NOINPUT with what they hold -
+/// a recording from it ends, and says so, rather than wait for ever. An
+/// output that has played nothing as long while something waits to play
+/// is started again where it is, every stream going on, up to
+/// `watch_restarts` times in a row; a buffer played since counts them
+/// from nothing again. Under the device's lock.
+fn watchLook(ab: *AudioBase) void {
+    const sys = ab.sys_base;
+    const watch = &ab.watch;
+    watch.heard_quiet = if (ab.source != null and watch.heard == watch.heard_seen) watch.heard_quiet + 1 else 0;
+    watch.heard_seen = watch.heard;
+    if (watch.heard_quiet >= watch_quiet) {
+        watch.heard_quiet = 0;
+        const source = ab.source.?;
+        exec.kprintf(sys, "%s: %s fills nothing - stopped\n", .{ DEVICE_NAME, source.node.name orelse "?" });
+        stopRecording(ab);
+        endReads(ab, &ab.record, audio.AUDIOERR_NOINPUT);
+    }
+
+    if (watch.played != watch.played_seen) watch.restarts = 0;
+    watch.played_quiet = if (ab.sink != null and !quiet(ab) and watch.played == watch.played_seen) watch.played_quiet + 1 else 0;
+    watch.played_seen = watch.played;
+    if (watch.played_quiet >= watch_quiet and watch.restarts < watch_restarts) {
+        watch.played_quiet = 0;
+        watch.restarts += 1;
+        const sink = ab.sink.?;
+        exec.kprintf(sys, "%s: %s plays nothing - started again\n", .{ DEVICE_NAME, sink.node.name orelse "?" });
+        detachSink(ab);
+        if (!attachSink(ab, sink)) _ = attachFirstChoice(ab);
+    }
+}
+
 fn firstWrite(stream: *Stream) ?*IOAudio {
     return ioOf(stream.writes.first() orelse return null);
 }
@@ -1615,7 +1772,8 @@ fn audioTask(sys: *ExecBase) callconv(.c) void {
     const carry = sys.AllocSignal(-1);
     const heard = sys.AllocSignal(-1);
     const tick = sys.AllocSignal(-1);
-    const ok = signal >= 0 and quit >= 0 and carry >= 0 and heard >= 0 and tick >= 0;
+    const watched = sys.AllocSignal(-1);
+    const ok = signal >= 0 and quit >= 0 and carry >= 0 and heard >= 0 and tick >= 0 and watched >= 0;
     if (ok) {
         ab.feed_task = &ab.task;
         ab.feed_mask = @as(u32, 1) << @intCast(signal);
@@ -1626,11 +1784,16 @@ fn audioTask(sys: *ExecBase) callconv(.c) void {
         ab.standin_mask = @as(u32, 1) << @intCast(tick);
         ab.standin.port = .{ .flags = exec.PA_SIGNAL, .sig_bit = @intCast(tick), .sig_task = &ab.task };
         ab.standin.port.msg_list.init(.message);
+        // And the watch's on one that raises this.
+        ab.watch_mask = @as(u32, 1) << @intCast(watched);
+        ab.watch.port = .{ .flags = exec.PA_SIGNAL, .sig_bit = @intCast(watched), .sig_task = &ab.task };
+        ab.watch.port.msg_list.init(.message);
         // With no output yet, or one that will not start yet, the first
         // write looks for one. The task runs either way: one that ended
         // here would be started again by the next open on the stack it
         // is still ending on.
         _ = attachFirstChoice(ab);
+        followWatch(ab);
         // Told when the boards change: a display's link may carry sound
         // from then on.
         if (ab.rtg_base == null) ab.rtg_base = @ptrCast(sys.OpenLibrary(sdk.rtg.RTGNAME, sdk.rtg.RTG_VERSION));
@@ -1651,7 +1814,7 @@ fn audioTask(sys: *ExecBase) callconv(.c) void {
     if (!ok) return;
 
     while (true) {
-        const got = sys.Wait(ab.feed_mask | ab.quit_mask | ab.command_mask | ab.record_mask | ab.boards_mask | ab.standin_mask);
+        const got = sys.Wait(ab.feed_mask | ab.quit_mask | ab.command_mask | ab.record_mask | ab.boards_mask | ab.standin_mask | ab.watch_mask);
         if (got & ab.quit_mask != 0) break;
         if (got & ab.boards_mask != 0) {
             sys.ObtainSemaphore(&ab.lock);
@@ -1660,13 +1823,15 @@ fn audioTask(sys: *ExecBase) callconv(.c) void {
             sys.ReleaseSemaphore(&ab.lock);
         }
         if (got & ab.command_mask != 0) serveCommands(ab);
-        if (got & (ab.feed_mask | ab.record_mask | ab.standin_mask) != 0) {
+        if (got & (ab.feed_mask | ab.record_mask | ab.standin_mask | ab.watch_mask) != 0) {
             sys.ObtainSemaphore(&ab.lock);
             if (got & ab.feed_mask != 0) mixBuffer(ab);
             if (got & ab.record_mask != 0) recordBuffer(ab);
             if (got & ab.standin_mask != 0) standinTick(ab);
+            if (got & ab.watch_mask != 0) watchTick(ab);
             // An output gone, with none to take its place, or one come.
             followStandin(ab);
+            followWatch(ab);
             sys.ReleaseSemaphore(&ab.lock);
         }
     }
@@ -1676,6 +1841,7 @@ fn audioTask(sys: *ExecBase) callconv(.c) void {
     ab.boards_notify = null;
     ab.boards_mask = 0;
     standinStop(ab);
+    watchStop(ab);
     stopRecording(ab);
     detachSink(ab);
 }
@@ -4215,6 +4381,164 @@ test "a buffer the output played again, the task late, is a reader's silence: it
     mixBuffer(ab);
     try testing.expectEqual(@as(u32, 2), sink.underruns);
     try testing.expectEqual(sink.underruns, ab.underruns_seen);
+
+    _ = close(&ab.dev, &io.std.req);
+    while (replied(port)) |_| {}
+    try testDeviceGone(ab, &.{port});
+}
+
+test "a sink that hands its buffers in turn: a task woken late mixes every one, the oldest first, none played again" {
+    const ab = try testDevice();
+    defer kexec.deinit();
+    const sys = kexec.SysBase.iface();
+    const port = sys.CreateMsgPort().?;
+    var io = requestFor(ab, port);
+    try testing.expectEqual(@as(i32, 0), openStream(ab, &io));
+    const sink = ab.sink.?;
+    capture.inTurn(sink, true);
+
+    var samples: [capture.buffer_frames * 3]i16 = undefined;
+    for (&samples, 0..) |*sample, i| sample.* = @intCast(i + 1);
+    var write = requestFor(ab, port);
+    sendWrite(&write, &io, std.mem.sliceAsBytes(&samples), 1);
+    // Three buffers played while the task was away: one wake fills all
+    // three, the write's frames one after the other.
+    capture.played(sink);
+    capture.played(sink);
+    capture.played(sink);
+    mixBuffer(ab);
+    const heard = capture.capturedOf(sink);
+    try testing.expectEqual(@as(usize, capture.buffer_frames * 2 * 3), heard.len);
+    for (0..capture.buffer_frames * 3) |frame| try testing.expectEqual(samples[frame], heard[frame * 2]);
+    try testing.expectEqual(@as(u32, 0), sink.underruns);
+    try testing.expectEqual(@as(u32, 3), ab.watch.played);
+
+    capture.played(sink);
+    mixBuffer(ab);
+    try testing.expect(replied(port) == &write.std.req.message);
+    _ = close(&ab.dev, &io.std.req);
+    try testDeviceGone(ab, &.{port});
+}
+
+test "a way in that hands its buffers in turn: a task woken late records every one, in order" {
+    const ab = try testDevice();
+    defer kexec.deinit();
+    const sys = kexec.SysBase.iface();
+    const port = sys.CreateMsgPort().?;
+    const source = try testSource(ab, false);
+    capture.sourceInTurn(source, true);
+
+    var rec = requestFor(ab, port);
+    rec.channels = 2;
+    try testing.expectEqual(@as(i32, 0), openRecording(ab, &rec));
+    var a: [capture.buffer_frames * 2 * 4]u8 = undefined;
+    var read = requestFor(ab, port);
+    sendRead(&read, &rec, &a);
+    serveCommands(ab);
+    try testing.expectEqual(source, ab.source.?);
+    // Two filled before the task came: both recorded, the older first.
+    capture.recorded(source, &heardFrom(1));
+    capture.recorded(source, &heardFrom(1 + capture.buffer_frames));
+    recordBuffer(ab);
+    try testing.expect(replied(port) == &read.std.req.message);
+    const got = samples16(capture.buffer_frames * 4, &a);
+    for (0..capture.buffer_frames * 2) |k| try testing.expectEqual(@as(i16, @intCast(k + 1)), got[k * 2]);
+    try testing.expectEqual(@as(u32, 0), source.overruns);
+    try testing.expectEqual(@as(u32, 2), ab.watch.heard);
+
+    _ = close(&ab.dev, &rec.std.req);
+    serveCommands(ab);
+    try testDeviceGone(ab, &.{port});
+}
+
+test "a way in that fills nothing is stopped at the watch's second look, its reads answered AUDIOERR_NOINPUT; one that fills is left" {
+    const ab = try testDevice();
+    defer kexec.deinit();
+    const sys = kexec.SysBase.iface();
+    const port = sys.CreateMsgPort().?;
+    const source = try testSource(ab, false);
+    const log = &capture.stateOf(source.driver.?).log;
+
+    var rec = requestFor(ab, port);
+    rec.channels = 2;
+    try testing.expectEqual(@as(i32, 0), openRecording(ab, &rec));
+    var a: [12 * 4]u8 = undefined;
+    var read = requestFor(ab, port);
+    sendRead(&read, &rec, &a);
+    serveCommands(ab);
+    try testing.expectEqual(source, ab.source.?);
+
+    // A buffer between two looks: it fills, and is left.
+    watchLook(ab);
+    capture.recorded(source, &heardFrom(1));
+    recordBuffer(ab);
+    watchLook(ab);
+    watchLook(ab);
+    try testing.expectEqual(source, ab.source.?);
+    try testing.expect(replied(port) == null);
+
+    // Nothing over two looks: stopped, the read answered with what it
+    // holds.
+    watchLook(ab);
+    try testing.expect(ab.source == null);
+    try testing.expectEqual(@as(u32, 1), log.sources_stopped);
+    try testing.expect(replied(port) == &read.std.req.message);
+    try testing.expectEqual(audio.AUDIOERR_NOINPUT, read.std.req.err);
+    try testing.expectEqual(@as(u64, capture.buffer_frames * 4), read.std.actual);
+
+    // The next read starts it again, and gives it its time again.
+    sendRead(&read, &rec, &a);
+    serveCommands(ab);
+    try testing.expectEqual(source, ab.source.?);
+    watchLook(ab);
+    try testing.expectEqual(source, ab.source.?);
+
+    _ = close(&ab.dev, &rec.std.req);
+    serveCommands(ab);
+    while (replied(port)) |_| {}
+    try testDeviceGone(ab, &.{port});
+}
+
+test "an output that plays nothing while a write waits is started again at the watch's second look, three times in a row at most; one quiet is left" {
+    const ab = try testDevice();
+    defer kexec.deinit();
+    const sys = kexec.SysBase.iface();
+    const port = sys.CreateMsgPort().?;
+    const sink = ab.sink.?;
+    const log = &capture.stateOf(sink.driver.?).log;
+
+    // Nothing to play: an output that plays nothing is not looked at.
+    watchLook(ab);
+    watchLook(ab);
+    watchLook(ab);
+    try testing.expectEqual(@as(u32, 0), log.stopped);
+
+    var io = requestFor(ab, port);
+    try testing.expectEqual(@as(i32, 0), openStream(ab, &io));
+    var samples: [capture.buffer_frames * 2]i16 = @splat(1);
+    var write = requestFor(ab, port);
+    sendWrite(&write, &io, std.mem.sliceAsBytes(&samples), 1);
+    watchLook(ab);
+    try testing.expectEqual(@as(u32, 0), log.stopped);
+    watchLook(ab);
+    try testing.expectEqual(@as(u32, 1), log.stopped);
+    try testing.expectEqual(sink, ab.sink.?);
+    watchLook(ab);
+    watchLook(ab);
+    watchLook(ab);
+    watchLook(ab);
+    try testing.expectEqual(@as(u32, 3), log.stopped);
+    // No more while it stays stuck.
+    watchLook(ab);
+    watchLook(ab);
+    try testing.expectEqual(@as(u32, 3), log.stopped);
+    // A buffer played counts from nothing again.
+    capture.played(sink);
+    mixBuffer(ab);
+    watchLook(ab);
+    watchLook(ab);
+    watchLook(ab);
+    try testing.expectEqual(@as(u32, 4), log.stopped);
 
     _ = close(&ab.dev, &io.std.req);
     while (replied(port)) |_| {}

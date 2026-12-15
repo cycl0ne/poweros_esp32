@@ -42,6 +42,8 @@ pub const wakeen: usize = 0x0c;
 /// Which codecs answered after a reset: a bit per serial data in line.
 /// Write the bits back to clear them. 16 bits.
 pub const statests: usize = 0x0e;
+/// Every line's bit: the fifteen the register has.
+pub const statests_all: u16 = 0x7fff;
 
 /// Interrupt control: the global gate, the controller's own causes, and
 /// a bit per stream. 32 bits.
@@ -52,6 +54,8 @@ pub const intctl_cie: u32 = 1 << 30;
 pub const intsts: usize = 0x24;
 pub const intsts_gis: u32 = 1 << 31;
 pub const intsts_cis: u32 = 1 << 30;
+/// A bit per stream descriptor: the thirty below the two above.
+pub const intsts_streams: u32 = (1 << 30) - 1;
 
 /// The wall clock, which counts at the link's rate. 32 bits.
 pub const walclk: usize = 0x30;
@@ -155,28 +159,57 @@ pub const sdsts_dese: u8 = 1 << 4;
 pub const sdsts_fifordy: u8 = 1 << 5;
 
 pub fn read8(at: usize, offset: usize) u8 {
+    if (builtin.is_test) {
+        if (bench) |b| return @truncate(b.read(b, at + offset, 1));
+    }
     return @as(*volatile u8, @ptrFromInt(at + offset)).*;
 }
 
 pub fn write8(at: usize, offset: usize, value: u8) void {
+    if (builtin.is_test) {
+        if (bench) |b| return b.write(b, at + offset, 1, value);
+    }
     @as(*volatile u8, @ptrFromInt(at + offset)).* = value;
 }
 
 pub fn read16(at: usize, offset: usize) u16 {
+    if (builtin.is_test) {
+        if (bench) |b| return @truncate(b.read(b, at + offset, 2));
+    }
     return @as(*volatile u16, @ptrFromInt(at + offset)).*;
 }
 
 pub fn write16(at: usize, offset: usize, value: u16) void {
+    if (builtin.is_test) {
+        if (bench) |b| return b.write(b, at + offset, 2, value);
+    }
     @as(*volatile u16, @ptrFromInt(at + offset)).* = value;
 }
 
 pub fn read32(at: usize, offset: usize) u32 {
+    if (builtin.is_test) {
+        if (bench) |b| return b.read(b, at + offset, 4);
+    }
     return @as(*volatile u32, @ptrFromInt(at + offset)).*;
 }
 
 pub fn write32(at: usize, offset: usize, value: u32) void {
+    if (builtin.is_test) {
+        if (bench) |b| return b.write(b, at + offset, 4, value);
+    }
     @as(*volatile u32, @ptrFromInt(at + offset)).* = value;
 }
+
+/// What answers the registers in a host test, in place of a controller:
+/// every read and write at its address and width. Nothing on a machine.
+pub const Bench = struct {
+    read: *const fn (bench: *Bench, address: usize, width: u8) u32,
+    write: *const fn (bench: *Bench, address: usize, width: u8, value: u32) void,
+};
+
+pub var bench: if (builtin.is_test) ?*Bench else void = if (builtin.is_test) null else {};
+
+const builtin = @import("builtin");
 
 /// A stream descriptor's own address, which the registers above are
 /// reached from.

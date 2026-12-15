@@ -985,6 +985,9 @@ pub const RubyOverhang = enum(u8) { auto, none, spaces };
 /// start of every line; `space_all` nowhere. Since 1.37.
 pub const TextSpacingTrim = enum(u8) { normal, space_all, space_first, trim_start };
 
+/// `text-justify` (CSS Text 3 §7.4), as Chrome 159 reads it: where a justified line widens - `auto` after its spaces and about its CJK characters, `none` nowhere, `inter_word` after its spaces only, `inter_character` between characters (`distribute` read as it). Inherited. Since 1.39.
+pub const TextJustify = enum(u8) { auto, none, inter_word, inter_character };
+
 /// `text-emphasis-style`'s shape (CSS Text Decoration 3 §3.1); `string`
 /// for marks of a string's. Since 1.21.
 pub const EmphasisShape = enum(u8) { none, dot, circle, double_circle, triangle, sesame, string };
@@ -1082,6 +1085,10 @@ pub const Text = extern struct {
     /// padding: before it, a value past the enum's is to be read as
     /// `normal`.
     text_spacing_trim: TextSpacingTrim = .normal,
+    /// `text-justify`. Since 1.39, in the struct's last byte of
+    /// padding: before it, 0 there - `auto` - or what was left in it;
+    /// a reader checks the library's revision.
+    text_justify: TextJustify = .auto,
 };
 
 /// `math-style`: a formula set as in a display, or `compact` - as in a

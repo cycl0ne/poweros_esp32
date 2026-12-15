@@ -1,43 +1,138 @@
 // SPDX-License-Identifier: MIT
 //! Where a justified line widens (`text-align: justify`, CSS Text 3's
-//! 7.3), as Chrome 159 widens it for `text-justify: auto` (Blink's
-//! `JustificationContext`, since 1.67): after each space - a space, a
-//! tab, a no-break space -, and before and after each CJK ideograph or
-//! symbol (Blink's `IsCjkIdeographOrSymbol`: the Han ideographs, kana,
-//! bopomofo, CJK punctuation and the fullwidth forms, the ideographic
-//! space among them; not Hangul, whose words spaces part), but not
-//! before one right after another opportunity, nor before the line's
-//! first character. Anything else - a letter, an inline block - has
-//! none, and a character no text shows (default ignorable) is passed
-//! over. `line.zig` gives each the same share of the room, the last
-//! what is left, and takes off the one after the line's last
-//! character.
+//! 7.3), as Chrome 159 widens it (Blink's `JustificationContext`), by
+//! the `text-justify` of each text on the line (since 1.68; before, as
+//! `auto` alone, since 1.67):
+//!
+//! - `auto`: after each space - a space, a tab, a no-break space -, and
+//!   before and after each CJK ideograph or symbol (Blink's
+//!   `IsCjkIdeographOrSymbol`: the Han ideographs, kana, bopomofo, CJK
+//!   punctuation and the fullwidth forms, the ideographic space among
+//!   them; not Hangul, whose words spaces part);
+//! - `inter-word`: after each space alone;
+//! - `inter-character`: before and after each typographic character
+//!   unit - a cluster, a space among them -, but not about a letter of
+//!   a cursive script (`isCursive`), which would come apart, nor after
+//!   an inline block; before the first of a run of either where what
+//!   is before it is of another kind and ends without one;
+//! - `none`: nowhere.
+//!
+//! None goes before a character right after another opportunity, nor
+//! before the line's first character; anything else - a letter, an
+//! inline block - has none, and a character no text shows (default
+//! ignorable) is passed over. Each unit is a cluster, its first
+//! character checked (Blink's `CharacterBreakIterator`, since 1.68):
+//! an emoji sequence or a letter with its marks is not set apart.
+//! `line.zig` counts them in the order of the line's text - from its
+//! end where it reads from right to left - and takes off the one after
+//! the last, as Blink's `SetupJustificationOpportunity` counts them;
+//! then gives each the same share of the room, the last what is left,
+//! as it meets them in the order of the line's texts, a text read from
+//! right to left from its end, as it is drawn (Blink's
+//! `JustifyResults`): one met past the count gets none. A line with
+//! none is set at its start.
 
 const std = @import("std");
+const css = @import("sdk").css;
 
 /// The opportunities walked so far: whether the last was after the
-/// character before, so that none goes before the next.
+/// character before, so that none goes before the next, and what that
+/// character was (Blink's `JustificationContext`).
 pub const Context = struct {
     /// At the start of a line nothing widens before its first
     /// character (Blink's `allows_leading_expansion` false).
     after: bool = true,
+    /// The kind of the last character checked, whatever its text's
+    /// `text-justify`.
+    previous: Kind = .normal,
 
-    /// The opportunities before and after `char`, the walk on past it.
-    pub fn check(ctx: *Context, char: u32) Sides {
+    /// Blink's `JustificationContext::Type`.
+    pub const Kind = enum { normal, object, cursive };
+
+    /// The opportunities before and after `char` in a text of
+    /// `text-justify: value`, the walk on past it. `char` is the first
+    /// of a typographic character unit, whose others are not checked,
+    /// and `cursive` whether it is a letter of a cursive script.
+    pub fn check(ctx: *Context, char: u32, value: css.TextJustify, cursive: bool) Sides {
         if (ignorable(char)) return .{};
-        if (isSpace(char)) {
-            ctx.after = true;
-            return .{ .after = true };
+        const kind: Kind = if (char == object) .object else if (cursive) .cursive else .normal;
+        const previous = ctx.previous;
+        ctx.previous = kind;
+        switch (value) {
+            .none => {},
+            .auto, .inter_word => {
+                if (isSpace(char)) {
+                    ctx.after = true;
+                    return .{ .after = true };
+                }
+                if (value == .auto and isCjk(char)) return ctx.both();
+            },
+            .inter_character => {
+                if (kind == .normal) return ctx.both();
+                // None after an inline block or a cursive letter: what
+                // follows may be of its kind.
+                const before = !ctx.after and previous != kind;
+                ctx.after = false;
+                return .{ .before = before };
+            },
         }
-        if (!isCjk(char)) {
-            ctx.after = false;
-            return .{};
-        }
+        ctx.after = false;
+        return .{};
+    }
+
+    /// The opportunity before the character checked last given its
+    /// share (Blink's `NextExpansion`): none goes before the next - so
+    /// after a cursive letter or an inline block too, when the line is
+    /// widened, not counted.
+    pub fn took(ctx: *Context) void {
+        ctx.after = true;
+    }
+
+    /// Before - unless right after another - and after.
+    fn both(ctx: *Context) Sides {
         const before = !ctx.after;
         ctx.after = true;
         return .{ .before = before, .after = true };
     }
 };
+
+/// `text-justify` of `style`, where its css.library keeps it (`read`:
+/// 1.39 and later); `auto` else, and for a value a later one adds.
+pub fn valueOf(style: *const css.Style, read: bool) css.TextJustify {
+    if (!read) return .auto;
+    const raw: u8 = @as(*const u8, @ptrCast(&style.text.text_justify)).*;
+    return if (raw > @intFromEnum(css.TextJustify.inter_character)) .auto else @enumFromInt(raw);
+}
+
+/// Whether a script, by its four letters of ISO 15924 as unicode.library's
+/// `CharScript` gives them, is one of CSS Text's cursive scripts, whose
+/// letters `inter-character` does not set apart: Arabic, Hanifi
+/// Rohingya, Mandaic, Mongolian, N'Ko, Phags-pa and Syriac - those, and
+/// no others, as Chrome 159 keeps them together (measured: not
+/// Manichaean, Psalter Pahlavi, Sogdian, Old Uyghur, Adlam, Chorasmian,
+/// Yezidi nor Garay). What all scripts use - digits, punctuation, the
+/// tatweel - is no script's.
+pub fn isCursive(script: u32) bool {
+    return switch (script) {
+        tag("Arab"), tag("Rohg"), tag("Mand"), tag("Mong"), tag("Nkoo"), tag("Phag"), tag("Syrc") => true,
+        else => false,
+    };
+}
+
+/// Whether `char` is in a block where a cursive script (`isCursive`)
+/// has letters - Arabic's, Syriac's, N'Ko's, Mandaic's, Mongolian's,
+/// Phags-pa's, Hanifi Rohingya's -: none other is asked its script, so
+/// a line of CJK or Latin text asks none.
+pub fn mayBeCursive(char: u32) bool {
+    return switch (char) {
+        0x600...0x8FF, 0x1800...0x18AF, 0xA840...0xA87F, 0xFB50...0xFDFF, 0xFE70...0xFEFF, 0x10D00...0x10D3F, 0x10E60...0x10E7F, 0x10EC0...0x10EFF, 0x11660...0x1167F, 0x1EE00...0x1EEFF => true,
+        else => false,
+    };
+}
+
+fn tag(comptime four: *const [4]u8) u32 {
+    return @as(u32, four[0]) << 24 | @as(u32, four[1]) << 16 | @as(u32, four[2]) << 8 | four[3];
+}
 
 pub const Sides = struct { before: bool = false, after: bool = false };
 
@@ -59,7 +154,7 @@ pub fn isSpace(char: u32) bool {
 
 /// A character no text shows, passed over (Unicode's
 /// Default_Ignorable_Code_Point, the ranges Blink meets in text).
-fn ignorable(char: u32) bool {
+pub fn ignorable(char: u32) bool {
     return switch (char) {
         0xAD, 0x34F, 0x61C, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x180B...0x180F, 0x200B...0x200F, 0x202A...0x202E, 0x2060...0x206F, 0x3164, 0xFE00...0xFE0F, 0xFEFF, 0xFFA0, 0xFFF0...0xFFF8, 0x1BCA0...0x1BCA3, 0x1D173...0x1D17A, 0xE0000...0xE0FFF => true,
         else => false,
@@ -84,6 +179,7 @@ pub fn isCjk(char: u32) bool {
     return false;
 }
 
+// zig fmt: off
 const singles = [_]u32{
     0x2C7,   0x2CA,   0x2CB,   0x2D9,   0x2020,  0x2021,  0x2030,  0x203B,  0x203C,  0x2042,  0x2047,  0x2048,
     0x2049,  0x2051,  0x20DD,  0x20DE,  0x2100,  0x2103,  0x2105,  0x2109,  0x210A,  0x2113,  0x2116,  0x2121,
@@ -142,20 +238,70 @@ const ranges = [_]u32{
     // as Chrome 159 has them.
     0x1F191, 0x1F19A, 0x1F200, 0x1F2FF,
 };
+// zig fmt: on
 
 test "the opportunities of CJK text, of Latin text, and between them, as Blink's text-justify: auto has them" {
     var ctx = Context{};
     // The first character has none before it.
-    try std.testing.expectEqual(Sides{ .after = true }, ctx.check(0x6F22));
-    try std.testing.expectEqual(Sides{ .after = true }, ctx.check(0x5B57));
+    try std.testing.expectEqual(Sides{ .after = true }, ctx.check(0x6F22, .auto, false));
+    try std.testing.expectEqual(Sides{ .after = true }, ctx.check(0x5B57, .auto, false));
     // A letter after it none; a CJK character after the letter both.
-    try std.testing.expectEqual(Sides{}, ctx.check('a'));
-    try std.testing.expectEqual(Sides{ .before = true, .after = true }, ctx.check(0x5B57));
-    try std.testing.expectEqual(Sides{ .after = true }, ctx.check(' '));
-    try std.testing.expectEqual(Sides{ .after = true }, ctx.check(0xA0));
+    try std.testing.expectEqual(Sides{}, ctx.check('a', .auto, false));
+    try std.testing.expectEqual(Sides{ .before = true, .after = true }, ctx.check(0x5B57, .auto, false));
+    try std.testing.expectEqual(Sides{ .after = true }, ctx.check(' ', .auto, false));
+    try std.testing.expectEqual(Sides{ .after = true }, ctx.check(0xA0, .auto, false));
     // A soft hyphen is passed over; Hangul is no CJK character here.
-    try std.testing.expectEqual(Sides{}, ctx.check(0xAD));
-    try std.testing.expectEqual(Sides{}, ctx.check(0xD55C));
+    try std.testing.expectEqual(Sides{}, ctx.check(0xAD, .auto, false));
+    try std.testing.expectEqual(Sides{}, ctx.check(0xD55C, .auto, false));
     try std.testing.expect(isCjk(0x3000) and isCjk(0x3001) and isCjk(0xFF01) and isCjk(0x30A2));
     try std.testing.expect(!isCjk(0x302E) and !isCjk(0xAC00) and !isCjk('A') and !isCjk(object));
+}
+
+test "the opportunities of each text-justify, as Chrome 159 widens a line by them" {
+    var ctx = Context{};
+    // inter-word: after spaces alone, a CJK character none.
+    try std.testing.expectEqual(Sides{}, ctx.check(0x65E5, .inter_word, false));
+    try std.testing.expectEqual(Sides{ .after = true }, ctx.check(' ', .inter_word, false));
+    try std.testing.expectEqual(Sides{}, ctx.check(0x672C, .inter_word, false));
+    // inter-character: a letter as a CJK character is, a space too -
+    // both sides, none before one right after another.
+    try std.testing.expectEqual(Sides{ .before = true, .after = true }, ctx.check('a', .inter_character, false));
+    try std.testing.expectEqual(Sides{ .after = true }, ctx.check(' ', .inter_character, false));
+    // A cursive letter and an inline block none, and the next has one
+    // before it.
+    try std.testing.expectEqual(Sides{}, ctx.check(0x0645, .inter_character, true));
+    try std.testing.expectEqual(Sides{ .before = true, .after = true }, ctx.check(' ', .inter_character, false));
+    try std.testing.expectEqual(Sides{}, ctx.check(object, .inter_character, false));
+    // none: nothing, a space and a CJK character neither; what follows
+    // has one before it again.
+    try std.testing.expectEqual(Sides{}, ctx.check(' ', .none, false));
+    try std.testing.expectEqual(Sides{}, ctx.check(0x65E5, .none, false));
+    try std.testing.expectEqual(Sides{ .before = true, .after = true }, ctx.check(0x65E5, .auto, false));
+    // A zero-width space is passed over in each.
+    try std.testing.expectEqual(Sides{}, ctx.check(0x200B, .inter_character, false));
+    try std.testing.expectEqual(Sides{ .after = true }, ctx.check('b', .inter_character, false));
+    try std.testing.expect(isCursive(tag("Arab")) and isCursive(tag("Mong")) and isCursive(tag("Rohg")));
+    try std.testing.expect(!isCursive(tag("Hebr")) and !isCursive(tag("Adlm")) and !isCursive(tag("Zyyy")) and !isCursive(tag("Latn")));
+}
+
+test "inter-character before a run of cursive letters or inline blocks, as Blink's JustificationContext: where what is before it is another kind and ends none" {
+    var ctx = Context{};
+    // After a text of `none`: one before the cursive letter, none
+    // before the next of its run, none after it.
+    try std.testing.expectEqual(Sides{}, ctx.check('a', .none, false));
+    try std.testing.expectEqual(Sides{ .before = true }, ctx.check(0x0645, .inter_character, true));
+    try std.testing.expectEqual(Sides{}, ctx.check(0x0631, .inter_character, true));
+    // An inline block after it: another kind, one before it.
+    try std.testing.expectEqual(Sides{ .before = true }, ctx.check(object, .inter_character, false));
+    // Given its share, none before what follows (`took`); counted, one.
+    var widened = ctx;
+    widened.took();
+    try std.testing.expectEqual(Sides{ .after = true }, widened.check('x', .inter_character, false));
+    try std.testing.expectEqual(Sides{ .before = true, .after = true }, ctx.check('x', .inter_character, false));
+    // A cursive letter right after an opportunity none; the kind of a
+    // character of `auto` is kept too.
+    try std.testing.expectEqual(Sides{}, ctx.check(0x0645, .inter_character, true));
+    try std.testing.expectEqual(Sides{}, ctx.check(0x0645, .auto, true));
+    try std.testing.expectEqual(Sides{}, ctx.check(0x0631, .inter_character, true));
+    try std.testing.expect(mayBeCursive(0x0645) and mayBeCursive(0x1820) and mayBeCursive(0xFEFB) and !mayBeCursive(0x6F22) and !mayBeCursive('a'));
 }

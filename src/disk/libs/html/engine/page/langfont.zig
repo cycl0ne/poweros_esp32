@@ -6,8 +6,10 @@
 //! Settings`) - the standard one, CSS's initial value, `sans-serif`,
 //! `cursive` and `fantasy` Noto Sans CJK of the language's region,
 //! `monospace` in Japanese Noto Sans Mono CJK JP, `serif` Noto Serif
-//! CJK, which the system has not, so still the serif -, and a list none
-//! of whose families the system has ends in the standard one. So a page in `lang=ja` is drawn in Noto
+//! CJK of the region (since 1.68, which the 64-bit disks have; Hong
+//! Kong's and Macao's the traditional one, Taiwan's, as fontconfig
+//! gives Chrome) -, and a list none of whose families the system has
+//! ends in the standard one. So a page in `lang=ja` is drawn in Noto
 //! Sans CJK JP, its Latin letters too, and its lines are as high as that
 //! font makes them.
 //!
@@ -70,6 +72,18 @@ pub const Script = enum(u8) {
     pub fn mono(s: Script) ?[:0]const u8 {
         return if (s == .japanese) "Noto Sans Mono CJK JP" else null;
     }
+
+    /// Its `serif` family, as Chrome 159 on Linux takes it (fontconfig's
+    /// `serif:lang=ja` and the rest; since 1.68).
+    pub fn serif(s: Script) [:0]const u8 {
+        return switch (s) {
+            .none => "",
+            .japanese => "Noto Serif CJK JP",
+            .korean => "Noto Serif CJK KR",
+            .simplified => "Noto Serif CJK SC",
+            .traditional => "Noto Serif CJK TC",
+        };
+    }
 };
 
 /// The name css.library gives CSS's initial `font-family`, Chrome's
@@ -123,9 +137,10 @@ fn isStandard(f: css.Family) bool {
 }
 
 /// The families Chrome tries for `families` in a language of `script`:
-/// the script's own before the standard and `sans-serif` families -
-/// and `monospace` where it has one -, the standard one's after the
-/// last. Into `out`, which holds `families.len * 2 + 1`: how many.
+/// the script's own before the standard, `sans-serif` and `serif`
+/// families - and `monospace` where it has one -, the standard one's
+/// after the last. Into `out`, which holds `families.len * 2 + 1`: how
+/// many.
 pub fn familiesFor(families: []const css.Family, script: Script, out: []css.Family) usize {
     const sans = css.Family{ .name = script.sans().ptr };
     var n: usize = 0;
@@ -143,6 +158,9 @@ pub fn familiesFor(families: []const css.Family, script: Script, out: []css.Fami
                 out[n] = .{ .name = name.ptr };
                 n += 1;
             }
+        } else if (f.generic == .serif) {
+            out[n] = .{ .name = script.serif().ptr };
+            n += 1;
         }
         out[n] = f;
         n += 1;
@@ -414,11 +432,16 @@ test "the families Chrome tries in Japanese" {
     try t.expectEqual(@as(usize, 2), n);
     try t.expectEqualStrings("Noto Sans CJK JP", mem.span(out[0].name));
     try t.expectEqual(css.Generic.serif, out[1].generic);
+    // `serif` Noto Serif CJK of the region first (since 1.68).
     const serif = [_]css.Family{.{ .name = "serif", .generic = .serif }};
     n = familiesFor(&serif, .japanese, &out);
-    try t.expectEqual(@as(usize, 2), n);
-    try t.expectEqual(css.Generic.serif, out[0].generic);
-    try t.expectEqualStrings("Noto Sans CJK JP", mem.span(out[1].name));
+    try t.expectEqual(@as(usize, 3), n);
+    try t.expectEqualStrings("Noto Serif CJK JP", mem.span(out[0].name));
+    try t.expectEqual(css.Generic.serif, out[1].generic);
+    try t.expectEqualStrings("Noto Sans CJK JP", mem.span(out[2].name));
+    n = familiesFor(&serif, .traditional, &out);
+    try t.expectEqualStrings("Noto Serif CJK TC", mem.span(out[0].name));
+    try t.expectEqualStrings("Noto Sans CJK TC", mem.span(out[2].name));
     const mono = [_]css.Family{ .{ .name = "Foo" }, .{ .name = "monospace", .generic = .monospace } };
     n = familiesFor(&mono, .japanese, &out);
     try t.expectEqual(@as(usize, 4), n);

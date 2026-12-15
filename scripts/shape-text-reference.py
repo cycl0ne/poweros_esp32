@@ -20,8 +20,12 @@ scripts, the same ones each time this runs.
 
 The two are asked the same thing: positions in the font's own units, a
 cluster for each character (HarfBuzz's cluster level 1), and the characters
-a text does not show taken out. HarfBuzz gets the script and the direction
-said; ShapeText finds the script itself, so a text here is of one script.
+a text does not show taken out - in a text read from right to left as
+ShapeText takes them out (`taken_out`), in the order the text is read: the
+bytes of one go with the glyph before it in the text, the clusters of the
+glyphs around it as HarfBuzz keeps them when it draws one invisible.
+HarfBuzz gets the script and the direction said; ShapeText finds the
+script itself, so a text here is of one script.
 
 A variable font is shaped at its default and at other places on its axes. A
 case names its place (`axes`); HarfBuzz is given it as the font's
@@ -85,6 +89,7 @@ import hashlib
 import os
 import re
 import sys
+import unicodedata
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FONTS_DIR = os.path.join(ROOT, "toolchain", "fonts")
@@ -95,6 +100,9 @@ RIGHT_TO_LEFT = 5
 TOP_TO_BOTTOM = 6
 MONOTONE_CHARACTERS = 1
 REMOVE_DEFAULT_IGNORABLES = 0x08
+# The glyph HarfBuzz draws a character a text does not show as, which no
+# font has (`taken_out`).
+HIDDEN = 0x7FFFFFFF
 WHOLE = 0xFFFFFFFF
 
 
@@ -173,6 +181,7 @@ def library():
         "hb_buffer_set_language": (None, [pointer, pointer]),
         "hb_buffer_set_cluster_level": (None, [pointer, ctypes.c_int]),
         "hb_buffer_set_flags": (None, [pointer, ctypes.c_int]),
+        "hb_buffer_set_invisible_glyph": (None, [pointer, ctypes.c_uint32]),
         "hb_shape": (None, [pointer, pointer, ctypes.POINTER(HbFeature), ctypes.c_uint]),
         "hb_buffer_get_glyph_infos": (ctypes.POINTER(HbInfo), [pointer, ctypes.POINTER(ctypes.c_uint)]),
         "hb_buffer_get_glyph_positions": (ctypes.POINTER(HbPosition), [pointer, ctypes.POINTER(ctypes.c_uint)]),
@@ -237,7 +246,22 @@ class Font:
 
     def shape(self, case):
         """The text of `case` shaped: (glyph, cluster, advance, right, up)
-        for each glyph, as they are drawn."""
+        for each glyph, as they are drawn. Read from right to left, the
+        characters a text does not show are taken out as ShapeText takes
+        them out (`taken_out`): the glyphs HarfBuzz takes them out from,
+        with the clusters it gives the glyphs when it draws them
+        invisible."""
+        shaped = self.shape_with(case, True)
+        if not case.backward or getattr(case, "down", False):
+            return shaped
+        kept = taken_out(self.shape_with(case, False), True, case.data)
+        if len(kept) != len(shaped) or any(mine[0] not in (theirs[0], HIDDEN) for mine, theirs in zip(kept, shaped)):
+            sys.exit("shape-text-reference: %s: %s: the invisible glyphs are not those taken out" % (self.file, case.name))
+        return [glyph[:1] + kept_glyph[1:2] + glyph[2:] for glyph, kept_glyph in zip(shaped, kept)]
+
+    def shape_with(self, case, remove):
+        """`shape`, the characters a text does not show taken out by
+        HarfBuzz where `remove`, else drawn as `HIDDEN`."""
         hb = self.hb
         axes = getattr(case, "axes", ())
         variations = (HbVariation * max(len(axes), 1))()
@@ -253,7 +277,10 @@ class Font:
             private = "x-hbot" + case.language.strip()
             hb.hb_buffer_set_language(buffer, hb.hb_language_from_string(private.encode("ascii"), -1))
         hb.hb_buffer_set_cluster_level(buffer, MONOTONE_CHARACTERS)
-        hb.hb_buffer_set_flags(buffer, REMOVE_DEFAULT_IGNORABLES)
+        if remove:
+            hb.hb_buffer_set_flags(buffer, REMOVE_DEFAULT_IGNORABLES)
+        else:
+            hb.hb_buffer_set_invisible_glyph(buffer, HIDDEN)
         features = (HbFeature * max(len(case.features), 1))()
         for place, (tag, value, first, last) in enumerate(case.features):
             features[place] = HbFeature(tag_of(tag), value, first, WHOLE if last == WHOLE else last + 1)
@@ -281,6 +308,44 @@ class Font:
             )
         hb.hb_buffer_destroy(buffer)
         return shaped
+
+
+def taken_out(shaped, backward, text):
+    """`shaped` without the glyphs of the characters a text does not show
+    (`HIDDEN`), taken out as ShapeText takes them out (truetypeshaping
+    1.17's `removeIgnorables`), in the order the text is read: where no
+    neighbour has the cluster of one, its bytes go with the glyph before
+    it in the text - which keeps its cluster, a lower one -, or where it
+    is the first, the glyph behind it and those of its cluster take its
+    cluster. HarfBuzz's own `REMOVE_DEFAULT_IGNORABLES` gives them to the
+    glyph drawn before, which in a text read from right to left is the
+    next in it, its cluster lowered. A space the font lacks HarfBuzz
+    draws invisible too: it stays."""
+    items = [list(glyph) for glyph in (reversed(shaped) if backward else shaped)]
+    kept = []
+    for index, item in enumerate(items):
+        if item[0] != HIDDEN or unicodedata.category(text[item[1]:].decode("utf-8", "replace")[:1] or "x") == "Zs":
+            kept.append(item)
+            continue
+        if index + 1 < len(items) and items[index + 1][1] == item[1]:
+            continue
+        if kept:
+            before = kept[-1][1]
+            if item[1] >= before:
+                continue
+            back = len(kept)
+            while back > 0 and kept[back - 1][1] == before:
+                back -= 1
+                kept[back][1] = item[1]
+            continue
+        if index + 1 < len(items) and items[index + 1][1] > item[1]:
+            behind = items[index + 1][1]
+            ahead = index + 1
+            while ahead < len(items) and items[ahead][1] == behind:
+                items[ahead][1] = item[1]
+                ahead += 1
+    out = [tuple(item) for item in kept]
+    return list(reversed(out)) if backward else out
 
 
 class MadeCase(Case):
@@ -370,6 +435,7 @@ class MadeFont:
         hb.hb_font_set_scale(self.font, case.em, case.em)
 
     shape = Font.shape
+    shape_with = Font.shape_with
 
 
 class Lot:

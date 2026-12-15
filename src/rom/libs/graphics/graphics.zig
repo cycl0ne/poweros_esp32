@@ -5683,7 +5683,7 @@ test "revision 65: RPTAG_TextOrientation - set, read, made with; another value n
     try tearDown(gb);
 }
 
-test "revision 65: a text in a column - upright by the font's hook, turned with the line, a Tr character by the font's forms; measured, fitted and told along it" {
+test "revision 65: a text in a column - upright by the font's hook, turned with the line, a Tr character upright in the font's form or its own; measured, fitted and told along it" {
     const gb = try setUp();
     defer kexec.deinit();
 
@@ -5759,14 +5759,15 @@ test "revision 65: a text in a column - upright by the font's hook, turned with 
     try testing.expectEqual(graphics.TextGlyph{ .font = &line, .which = 'b', .flags = graphics.GLYPHREQ_TURNED_RIGHT, .cluster = 4, .x = 18, .y = -2 }, glyphs[2]);
 
     // The long vowel mark (Tr) has a form in the font: upright, as glyph
-    // 41. The angle bracket (Tr) has none: turned. The comma (Tu) is
-    // upright whatever the font has.
+    // 41. The angle bracket (Tr) has none: upright as it is, as Blink
+    // sets it (0.69; turned before). The comma (Tu) is upright whatever
+    // the font has.
     const marks = "\u{30FC}\u{3008}\u{3001}";
     try testing.expectEqual(@as(u32, 3), base(gb).TextGlyphs(rp, marks, marks.len, &glyphs, glyphs.len));
     try testing.expectEqual(graphics.TextGlyph{ .font = &line, .which = 41, .flags = graphics.GLYPHREQ_NUMBER, .cluster = 0, .x = 7, .y = -4 }, glyphs[0]);
-    try testing.expectEqual(graphics.TextGlyph{ .font = &line, .which = 0x3008, .flags = graphics.GLYPHREQ_TURNED_RIGHT, .cluster = 3, .x = 10, .y = -2 }, glyphs[1]);
-    try testing.expectEqual(graphics.TextGlyph{ .font = &line, .which = 40, .flags = graphics.GLYPHREQ_NUMBER, .cluster = 6, .x = 25, .y = -4 }, glyphs[2]);
-    try testing.expectEqual(@as(i32, 28), base(gb).TextLength(rp, marks, marks.len));
+    try testing.expectEqual(graphics.TextGlyph{ .font = &line, .which = 0x3008, .flags = 0, .cluster = 3, .x = 17, .y = -4 }, glyphs[1]);
+    try testing.expectEqual(graphics.TextGlyph{ .font = &line, .which = 40, .flags = graphics.GLYPHREQ_NUMBER, .cluster = 6, .x = 27, .y = -4 }, glyphs[2]);
+    try testing.expectEqual(@as(i32, 30), base(gb).TextLength(rp, marks, marks.len));
 
     // Bold widens a turned glyph along the column, an upright one across.
     base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_TextStyle, .data = graphics.FSF_BOLD }, .{} });
@@ -7692,50 +7693,37 @@ fn nearestPixel(at: i64) i32 {
 /// unicode.library as the machine asks it.
 const _column = @import("text/_column.zig");
 
-/// A font that has a form for a column of the corner bracket alone.
-const ColumnForms = struct {
-    asked: *u32,
-
-    pub fn columnForm(forms: ColumnForms, cluster: []const u8) bool {
-        forms.asked.* += 1;
-        return sdk.utility.utf8.read(cluster).char == 0x300C;
-    }
-};
-
-test "a text in a column, cut: a mixed text's ideographs and kana upright, Latin turned, a Tr character by the font's forms" {
+test "a text in a column, cut: a mixed text's ideographs, kana and Tr characters upright, Latin turned" {
     const ub = try kunicode.setUpForTests();
     defer kexec.deinit();
-    var asked: u32 = 0;
-    const forms = ColumnForms{ .asked = &asked };
-    // 漢字 (U), "ab" (R), ー (Tr, no form), 「 (Tr, a form), 。 (Tu).
-    const text = "\u{6F22}\u{5B57}ab\u{30FC}\u{300C}\u{3002}";
-    var stretches = _column.cut(ub, text, .mixed, forms);
+    // 漢字 (U), "ab" (R), ー and 「 (Tr), 。 (Tu), ： (Tr - in Chinese a
+    // font has no form of it for a column, and it stands as it is, as
+    // Blink sets it), "c" (R).
+    const text = "\u{6F22}\u{5B57}ab\u{30FC}\u{300C}\u{3002}\u{FF1A}c";
+    var stretches = _column.cut(ub, text, .mixed);
     try testing.expectEqual(_column.Stretch{ .start = 0, .end = 6, .upright = true }, stretches.next().?);
-    try testing.expectEqual(_column.Stretch{ .start = 6, .end = 11, .upright = false }, stretches.next().?);
-    try testing.expectEqual(_column.Stretch{ .start = 11, .end = 17, .upright = true }, stretches.next().?);
+    try testing.expectEqual(_column.Stretch{ .start = 6, .end = 8, .upright = false }, stretches.next().?);
+    try testing.expectEqual(_column.Stretch{ .start = 8, .end = 20, .upright = true }, stretches.next().?);
+    try testing.expectEqual(_column.Stretch{ .start = 20, .end = 21, .upright = false }, stretches.next().?);
     try testing.expect(stretches.next() == null);
-    // Each Tr character asked once.
-    try testing.expectEqual(@as(u32, 2), asked);
 
     // A mark stands with its letter: é turned whole, a Latin letter
     // with a mark that is itself U is still turned.
-    stretches = _column.cut(ub, "e\u{301}\u{6F22}", .mixed, forms);
+    stretches = _column.cut(ub, "e\u{301}\u{6F22}", .mixed);
     try testing.expectEqual(_column.Stretch{ .start = 0, .end = 3, .upright = false }, stretches.next().?);
     try testing.expectEqual(_column.Stretch{ .start = 3, .end = 6, .upright = true }, stretches.next().?);
 
-    // Upright and sideways: one stretch, and nothing asked.
-    asked = 0;
-    stretches = _column.cut(ub, text, .upright, forms);
+    // Upright and sideways: one stretch.
+    stretches = _column.cut(ub, text, .upright);
     try testing.expectEqual(_column.Stretch{ .start = 0, .end = text.len, .upright = true }, stretches.next().?);
     try testing.expect(stretches.next() == null);
-    stretches = _column.cut(ub, text, .sideways_left, forms);
+    stretches = _column.cut(ub, text, .sideways_left);
     try testing.expectEqual(_column.Stretch{ .start = 0, .end = text.len, .upright = false }, stretches.next().?);
-    try testing.expectEqual(@as(u32, 0), asked);
     // Nothing for no text, and a byte that is no UTF-8 stands as U+FFFD
     // does: upright.
-    stretches = _column.cut(ub, "", .mixed, forms);
+    stretches = _column.cut(ub, "", .mixed);
     try testing.expect(stretches.next() == null);
-    stretches = _column.cut(ub, "a\xFF", .mixed, forms);
+    stretches = _column.cut(ub, "a\xFF", .mixed);
     try testing.expectEqual(_column.Stretch{ .start = 0, .end = 1, .upright = false }, stretches.next().?);
     try testing.expectEqual(_column.Stretch{ .start = 1, .end = 2, .upright = true }, stretches.next().?);
 }

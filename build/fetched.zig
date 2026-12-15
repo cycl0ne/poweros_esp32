@@ -63,20 +63,25 @@ pub const FontPlace = struct {
 /// What scripts/fetch-fonts.sh fetches, as far as a tree may have one
 /// part and not another: `base` is what every fetch brought, the others
 /// came later and a tree fetched before them lacks them.
-const FontSet = enum { base, liberation, devanagari, arabic, cjk, emoji, math };
+const FontSet = enum { base, liberation, devanagari, arabic, cjk, cjk_serif, emoji, math };
 
 /// Noto Sans CJK Regular as scripts/fetch-fonts.sh names it, in
-/// `devanagari_dir`: one file of ten fonts.
+/// `devanagari_dir`: one file of ten fonts - Noto Sans CJK's five
+/// regions, then Noto Sans Mono CJK's.
 pub const cjk_file = "NotoSansCJK-Regular.ttc";
 
-/// The family of the collection's font `face`, which draws the
-/// characters Japanese, Chinese and Korean share in one region's forms.
-/// The first has the file in its directory; the others name it there.
-fn cjkFamily(comptime name: []const u8, comptime face: []const u8) DiskFont {
-    const first = "cjk-jp";
-    const source: []const []const u8 = &.{devanagari_dir ++ "/" ++ cjk_file};
-    if (comptime std.mem.eql(u8, name, first)) return .{ .name = name, .sources = source, .outlines = &.{cjk_file}, .wide = true, .set = .cjk };
-    return .{ .name = name, .options = &.{ "--face", face, "--in", first }, .sources = source, .wide = true, .set = .cjk, .in = first };
+/// Noto Serif CJK Regular as scripts/fetch-fonts.sh names it, in
+/// `devanagari_dir`: one file of five fonts, a region's each.
+pub const cjk_serif_file = "NotoSerifCJK-Regular.ttc";
+
+/// The family of font `face` of a collection of CJK fonts, which draws
+/// the characters Japanese, Chinese and Korean share in one region's
+/// forms. The first, `first`, has the file in its directory; the others
+/// name it there.
+fn cjkFamily(comptime name: []const u8, comptime face: []const u8, comptime first: []const u8, comptime file: []const u8, comptime set: FontSet) DiskFont {
+    const source: []const []const u8 = &.{devanagari_dir ++ "/" ++ file};
+    if (comptime std.mem.eql(u8, name, first)) return .{ .name = name, .sources = source, .outlines = &.{file}, .wide = true, .set = set };
+    return .{ .name = name, .options = &.{ "--face", face, "--in", first }, .sources = source, .wide = true, .set = set, .in = first };
 }
 
 /// Noto Color Emoji as scripts/fetch-fonts.sh names it, in
@@ -119,7 +124,11 @@ fn liberationFamily(comptime name: []const u8, comptime file: []const u8) [4]Dis
 /// and bold, which `font.prefs` names as the fonts a text falls back to
 /// for their scripts,
 /// Noto Sans CJK - Japanese, Chinese and Korean - as five families of the one file, a region's forms each:
-/// Japan's, Korea's, China's, Taiwan's and Hong Kong's -, Noto Color
+/// Japan's, Korea's, China's, Taiwan's and Hong Kong's -, and Noto Sans
+/// Mono CJK as five more of it, which a web page's `monospace` in
+/// Japanese is drawn in; Noto Serif CJK as five families of a file of
+/// its own, 26 MB, a web page's `serif` in Japanese, Korean and
+/// Chinese, as Chrome on Linux draws it; Noto Color
 /// Emoji, 10.7 MB of glyphs in their own colours, which `font.prefs`
 /// names last among the fonts a text falls back to, and STIX Two Math,
 /// the generic family `math` (diskfont.library's `GENERIC_MATH`), whose
@@ -141,11 +150,21 @@ pub const disk_fonts = liberationFamily("sans", "Sans") ++ liberationFamily("ser
     .{ .name = "devanagari-bold", .sources = &.{devanagari_dir ++ "/NotoSansDevanagari-Bold.ttf"}, .outlines = &.{"NotoSansDevanagari-Bold.ttf"}, .wide = true, .set = .devanagari },
     .{ .name = "arabic", .sources = &.{devanagari_dir ++ "/NotoSansArabic-Regular.ttf"}, .outlines = &.{"NotoSansArabic-Regular.ttf"}, .wide = true, .set = .arabic },
     .{ .name = "arabic-bold", .sources = &.{devanagari_dir ++ "/NotoSansArabic-Bold.ttf"}, .outlines = &.{"NotoSansArabic-Bold.ttf"}, .wide = true, .set = .arabic },
-    cjkFamily("cjk-jp", "0"),
-    cjkFamily("cjk-kr", "1"),
-    cjkFamily("cjk-sc", "2"),
-    cjkFamily("cjk-tc", "3"),
-    cjkFamily("cjk-hk", "4"),
+    cjkFamily("cjk-jp", "0", "cjk-jp", cjk_file, .cjk),
+    cjkFamily("cjk-kr", "1", "cjk-jp", cjk_file, .cjk),
+    cjkFamily("cjk-sc", "2", "cjk-jp", cjk_file, .cjk),
+    cjkFamily("cjk-tc", "3", "cjk-jp", cjk_file, .cjk),
+    cjkFamily("cjk-hk", "4", "cjk-jp", cjk_file, .cjk),
+    cjkFamily("cjk-mono-jp", "5", "cjk-jp", cjk_file, .cjk),
+    cjkFamily("cjk-mono-kr", "6", "cjk-jp", cjk_file, .cjk),
+    cjkFamily("cjk-mono-sc", "7", "cjk-jp", cjk_file, .cjk),
+    cjkFamily("cjk-mono-tc", "8", "cjk-jp", cjk_file, .cjk),
+    cjkFamily("cjk-mono-hk", "9", "cjk-jp", cjk_file, .cjk),
+    cjkFamily("cjk-serif-jp", "0", "cjk-serif-jp", cjk_serif_file, .cjk_serif),
+    cjkFamily("cjk-serif-kr", "1", "cjk-serif-jp", cjk_serif_file, .cjk_serif),
+    cjkFamily("cjk-serif-sc", "2", "cjk-serif-jp", cjk_serif_file, .cjk_serif),
+    cjkFamily("cjk-serif-tc", "3", "cjk-serif-jp", cjk_serif_file, .cjk_serif),
+    cjkFamily("cjk-serif-hk", "4", "cjk-serif-jp", cjk_serif_file, .cjk_serif),
     .{ .name = "emoji", .sources = &.{devanagari_dir ++ "/" ++ emoji_file}, .outlines = &.{emoji_file}, .wide = true, .set = .emoji },
     .{ .name = "math", .sources = &.{math_dir ++ "/" ++ math_file}, .outlines = &.{math_file}, .wide = true, .set = .math },
 };

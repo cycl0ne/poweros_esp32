@@ -20,13 +20,15 @@ const _transport = @import("_transport.zig");
 /// - `io` - a line whose way in is started.
 ///
 /// RESULT:
-/// The buffer filled last, `buffer_frames` stereo frames of 16-bit
-/// samples, or null when none has been filled since the last one was
-/// taken, or the way in is not started.
+/// A buffer the way in has filled whole, `buffer_frames` stereo frames
+/// of 16-bit samples, or null when the caller has had every one filled
+/// since, or the way in is not started.
 ///
 /// BEHAVIOR:
-/// As `SourceBuffer`, for a source's driver: the buffers lost because the
-/// caller came late are counted in the line's `overruns`. Where the data
+/// As `SourceBuffer`, for a source's driver: called until null, the
+/// oldest first - or the one filled last, where the line keeps no more -
+/// and the buffers lost because the caller came late are counted in the
+/// line's `overruns`. Where the data
 /// cache covers the ring, the buffer comes back read from memory.
 ///
 /// CONTEXT:

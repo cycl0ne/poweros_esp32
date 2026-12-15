@@ -138,6 +138,10 @@ pub const SCRIPT_REVISION = 37;
 /// element's language (`css.Font.script`, 1.38), the language their
 /// text is shaped in; one before leaves its struct's padding there.
 pub const FONT_SCRIPT_REVISION = 38;
+/// The first css.library whose styles keep `text-justify`
+/// (`css.Text.text_justify`, 1.39); one before leaves its struct's
+/// padding there, and every justified line widens as `auto` has it.
+pub const TEXT_JUSTIFY_REVISION = 39;
 /// The first exec that tells how many cores it runs on (`CoreCount`).
 pub const EXEC_CORES_REVISION = 33;
 pub const DISKFONT_REVISION = 19;
@@ -1448,6 +1452,13 @@ fn openCapsFace(h: *Held, font: *const css.Font, metrics: *seam.Metrics) ?*Face 
 /// The list of the serif alone, a formula's where the disk has no
 /// mathematics font.
 const serif_family = [_]css.Family{.{ .name = "serif", .generic = .serif }};
+
+/// Whether the styles of `h`'s css.library keep `text-justify`
+/// (`TEXT_JUSTIFY_REVISION`).
+pub fn textJustify(h: *const Held) bool {
+    const cb = h.cb.lib();
+    return !(cb.version == css.CSS_VERSION and cb.revision < TEXT_JUSTIFY_REVISION);
+}
 
 /// The script of the language `font`'s text is shaped in
 /// (`css.Font.script`), as css.library 1.38 and later keep it; none

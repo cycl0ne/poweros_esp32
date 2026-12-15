@@ -180,12 +180,14 @@ pub const LIBRARY_VERSION = 0;
 /// Mandaic, Phags Pa, Hanifi Rohingya), as CSS Text 3 asks and Chrome
 /// draws. A font that shapes nothing sets its text with the context
 /// exactly as without it.
+/// 69: a Tr character in a mixed column stands upright whether or not
+/// the font has a vertical form, as Blink sets it.
 /// The version stays 0 until there is something to demand of it.
-pub const LIBRARY_REVISION = 68;
+pub const LIBRARY_REVISION = 69;
 
 /// dd.mm.yyyy, the form every module's `$VER:` string uses so that
 /// `Version` reads them all the same way.
-const BUILD_DATE = "11.12.2026";
+const BUILD_DATE = "15.12.2026";
 
 /// The `$VER:` string, NUL first so that a scan of the image finds it and
 /// `id_string` can start one byte in as a plain C string.

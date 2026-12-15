@@ -115,7 +115,10 @@
 //! and stops at the close. A way in that goes while it records - a USB
 //! microphone pulled out - answers the reads waiting AUDIOERR_NOINPUT,
 //! each with the bytes it holds (since 2.19); a read after them starts
-//! the next way in, if there is one. The memory is the program's again once the
+//! the next way in, if there is one. So does one that fills nothing for a
+//! second or two - a codec's input that never starts - which the device
+//! stops and says so in the log (since 2.22): a recording does not wait
+//! on it for ever. The memory is the program's again once the
 //! read is replied. On the recording:
 //!
 //!   CMD_STOP, CMD_START   hold the recording - what is heard meanwhile
@@ -301,7 +304,8 @@ pub const AUDIOERR_BADFORMAT: i8 = -10;
 /// every reader of the mix is.
 pub const AUDIOERR_NOSTREAM: i8 = -11;
 /// There is no way in on this board, or it would not start, or it went
-/// while it recorded (since 2.19).
+/// while it recorded (since 2.19), or it filled nothing for a second or
+/// two (since 2.22).
 pub const AUDIOERR_NOINPUT: i8 = -12;
 /// No output of that number, none after it, or one that would not start;
 /// for a write or a trigger, none at all: the last went (since 5.1).

@@ -48,15 +48,29 @@
 //! **The ring is the controller's own.** A started sink is a buffer
 //! descriptor list the controller walks round for ever, with an
 //! interrupt at the end of every buffer: the interrupt signals the task
-//! that started the sink, and the task fills the buffer just played.
-//! Nothing is ever started again. Which buffer that is, the interrupts
+//! that started the sink, and the task fills the buffers played since it
+//! was last here, the oldest first, one a call until there is none.
+//! Nothing is ever started again. Which buffers those are, the interrupts
 //! counted say and the controller's position has the last word on
 //! (`position.zig`): two buffer ends before the interrupt is served are
 //! one interrupt - in QEMU whenever its audio timer comes late - and a
 //! count left behind by three would have the task fill the buffer being
 //! played, a sliver of the sound of a ring ago at the start of every
-//! buffer. Ends the count did not see are buffers missed, as a task
-//! woken late misses them.
+//! buffer. A task woken late loses nothing while the ring still holds
+//! what it has not had; only buffers it is later than that for are
+//! played again, and counted.
+//!
+//! **Every interrupt is served until none is left.** A machine's
+//! controller sends its interrupt as a message (MSI), once, as its
+//! interrupt goes from nothing raised to something raised; a stream that
+//! ends a buffer while the server clears another keeps it raised, and no
+//! message comes again - every stream stops for good, a recording waits
+//! for ever and so does every write. The server (`interrupt.zig`) reads
+//! the controller's status again after each round and clears every
+//! stream it names, as Linux does, until it reads nothing. The
+//! controller is reset clean at the start whatever a firmware left
+//! running, and a stream whose run bit does not read back is said at
+//! once (`controller.zig`, `stream.zig`).
 //!
 //! **A source is a way in, and an input stream.** Every pin the codec
 //! has wired as a microphone, a line in or an aux input, with the input
@@ -75,10 +89,12 @@
 //! controller writes the converter's samples into it and raises the same
 //! interrupt at the end of each buffer, which signals the task that
 //! started the source; the count is held to the position as a sink's
-//! is. The buffer handed out is the one before the one
-//! just finished - a buffer's time later than it could be, which is
-//! room for a controller that raises its interrupt as the last bytes are
-//! still on their way to memory. Input streams carry tags of their own,
+//! is. The buffers are handed out in turn, the oldest first, each once a
+//! buffer after it has finished too - a buffer's time later than it could
+//! be, which is room for a controller that raises its interrupt as the
+//! last bytes are still on their way to memory - and while the
+//! controller has not come round to write it again: a task late by up to
+//! six buffers loses nothing. Input streams carry tags of their own,
 //! after the outputs', so that no tag is two streams' on the link. A
 //! source and the sinks run side by side: the descriptors of the two
 //! kinds are separate, and so are their converters.
@@ -107,6 +123,7 @@ const stream_file = @import("stream.zig");
 const display = @import("display.zig");
 const position = @import("position.zig");
 const input_file = @import("input.zig");
+const interrupt = @import("interrupt.zig");
 const verbs = @import("verbs.zig");
 const err = rta.errors;
 
@@ -124,7 +141,22 @@ const VERSION = 1;
 /// link lagging the fetch (as snd-hda-intel's position check), one that
 /// does not move not believed; ends the count did not see are buffers
 /// missed. The same for a way in's ring.
-const REVISION = 12;
+/// 13: the interrupt served until nothing is raised - the status read
+/// again after each round, ten at most, every stream's raised bits
+/// cleared as snd-hda-intel does: a way in and a way out ending together
+/// left one raised, and a controller that sends its message only as the
+/// interrupt rises sent none again - every stream stopped, a recording
+/// never ended (the NUC); the controller reset clean - streams and rings
+/// stopped before, what they raised cleared after, no codec may wake it;
+/// a stream whose run bit does not read back is said at once, one that
+/// will not stop is reset; buffers handed in turn, oldest first, until
+/// none - a task late by up to a ring less two buffers loses nothing;
+/// which codecs answered before the reset cleared before it, as
+/// snd_hdac_bus_reset_link does, so a codec gone since is not read as
+/// there; a ring whose position is not followed keeps one more buffer
+/// back; a stream that does not start has its way out or in switched
+/// off again.
+const REVISION = 13;
 const BUILD_DATE = "15.12.2026";
 const VERSION_STRING =
     "\x00$VER: " ++ MODULE_NAME ++ " " ++
@@ -336,7 +368,7 @@ const Instance = struct {
     task: ?*exec.Task = null,
     signal_mask: u32 = 0,
     ended: u32 = 0,
-    track: position.Ring = position.Ring.init(buffers, buffer_bytes, 0),
+    track: position.Ring = position.Ring.init(buffers, buffer_bytes, 0, .out),
 };
 
 fn instanceOf(sink: *rta.AudioSink) *Instance {
@@ -1038,7 +1070,7 @@ fn streamUp(instance: *Instance, asked: *const rta.AudioMode, shape: u16) i32 {
         .list = @ptrFromInt(ring + ring_bytes),
     };
     instance.ended = 0;
-    instance.track = position.Ring.init(buffers, buffer_bytes, 0);
+    instance.track = position.Ring.init(buffers, buffer_bytes, 0, .out);
     stream_file.describe(&instance.out);
     card.hw.toDevice(ring, ring_bytes);
     // The controller's server finds this sink by the descriptor that was
@@ -1057,16 +1089,14 @@ fn streamUp(instance: *Instance, asked: *const rta.AudioMode, shape: u16) i32 {
     // the two has to find a sink that will answer for it, or an INTx
     // line stays raised with nobody to clear it.
     instance.up = true;
-    if (!stream_file.up(&instance.out, shape)) {
+    if (stream_file.up(&instance.out, shape)) |failed| {
         instance.up = false;
-        sdk.exec.kprintf(sys, "%s: stream %d does not come out of reset\n", .{
-            MODULE_NAME, instance.out.descriptor,
-        });
+        sdk.exec.kprintf(sys, "%s: stream %d %s\n", .{ MODULE_NAME, instance.out.descriptor, failedText(failed) });
         return err.RTAERR_NO_OUTPUT;
     }
     // The FIFO's size, which the controller says once the stream has its
     // shape: how far its position may lag a buffer it has finished.
-    instance.track = position.Ring.init(buffers, buffer_bytes, stream_file.fifo(&instance.out));
+    instance.track = position.Ring.init(buffers, buffer_bytes, stream_file.fifo(&instance.out), .out);
     // What the converter and the pin were left holding, read back from
     // the codec rather than assumed: the shape of the samples, which
     // stream and channel they are taken from, whether a converter that
@@ -1075,6 +1105,15 @@ fn streamUp(instance: *Instance, asked: *const rta.AudioMode, shape: u16) i32 {
     // these answering something other than what it was told.
     tellRoute(instance);
     return err.RTAERR_OK;
+}
+
+/// Why a stream did not start, as the log says it.
+fn failedText(failed: stream_file.Failed) [*:0]const u8 {
+    return switch (failed) {
+        .unreachable_ring => "has its ring where the controller cannot reach it",
+        .reset => "does not come out of reset",
+        .run => "does not start: its run bit does not read back",
+    };
 }
 
 /// A line of what the codec answers for the way out a stream was just
@@ -1106,7 +1145,10 @@ fn streamDown(instance: *Instance) void {
     const sys = instance.sys;
     const card = instance.card;
     if (instance.held) stream_file.down(&instance.out);
-    if (instance.up) codec_file.routeOff(&card.hw, instance.codec, instance.output);
+    // The way out was switched on as soon as the descriptor was held, so
+    // a start that failed after it - a stream that did not come out of
+    // its reset or would not run - has it switched off too.
+    if (instance.held) codec_file.routeOff(&card.hw, instance.codec, instance.output);
     instance.up = false;
     if (instance.held) {
         @atomicStore(?*Instance, &card.playing[instance.out.descriptor], null, .release);
@@ -1143,45 +1185,43 @@ fn giveStream(card: *Card, which: u32) void {
 /// them raised it is a bit in the controller's own register, and the
 /// sink playing on that one is signalled - a buffer has been played, so
 /// its task has one to fill - or the source recording on it - a buffer
-/// has been filled, so its task has one to take.
-///
-/// What a stream raised is cleared here, and that is also the answer to
-/// whether the interrupt was this controller's at all, which an INTx
-/// line shared with other functions needs.
+/// has been filled, so its task has one to take. What a stream raised is
+/// cleared, and the status read again until nothing is (`interrupt.zig`):
+/// a stream that raises its bit while another's is cleared would hold the
+/// controller's message back for good. Whether anything was raised is
+/// also the answer to whether the interrupt was this controller's at
+/// all, which an INTx line shared with other functions needs.
 fn server(is_data: ?*anyopaque, int_number: u32) callconv(.c) i32 {
     _ = int_number;
     const card: *Card = @ptrCast(@alignCast(is_data.?));
-    const raised = regs.read32(card.hw.at, regs.intsts);
-    if (raised == 0) return 0;
-    var answered: i32 = 0;
-    var which: u32 = 0;
-    while (which < max_descriptors) : (which += 1) {
-        if (raised & (@as(u32, 1) << @intCast(which)) == 0) continue;
-        if (@atomicLoad(?*SourceInstance, &card.recording[which], .acquire)) |source| {
-            const heard = stream_file.served(&source.in);
-            if (heard.ended) {
-                _ = @atomicRmw(u32, &source.filled, .Add, 1, .release);
-                if (source.task) |task| source.sys.Signal(task, source.signal_mask);
-            }
-            if (heard.any()) answered = 1;
-            continue;
-        }
-        const instance = @atomicLoad(?*Instance, &card.playing[which], .acquire) orelse continue;
-        const what = stream_file.served(&instance.out);
-        if (what.ended) {
-            _ = @atomicRmw(u32, &instance.ended, .Add, 1, .release);
-            if (instance.task) |task| instance.sys.Signal(task, instance.signal_mask);
-        }
-        if (what.any()) answered = 1;
-    }
-    return answered;
+    return @intFromBool(interrupt.serve(card.hw.at, Ends{ .card = card }));
 }
 
-/// The buffer the controller finished last, which is the one to fill: it
-/// will not be played again until the ring has been round the others.
-/// Null if none has ended since the last ask, and more than one counted
-/// as a buffer played again. The position is read before the count, so
-/// that an end the position shows has had the longest to be counted.
+/// A buffer's end on one of a controller's streams told to the source
+/// recording on it, or the sink playing on it: counted, and its task
+/// signalled.
+const Ends = struct {
+    card: *Card,
+
+    pub fn ended(e: Ends, which: u32) void {
+        if (which >= max_descriptors) return;
+        if (@atomicLoad(?*SourceInstance, &e.card.recording[which], .acquire)) |source| {
+            _ = @atomicRmw(u32, &source.filled, .Add, 1, .release);
+            if (source.task) |task| source.sys.Signal(task, source.signal_mask);
+            return;
+        }
+        const instance = @atomicLoad(?*Instance, &e.card.playing[which], .acquire) orelse return;
+        _ = @atomicRmw(u32, &instance.ended, .Add, 1, .release);
+        if (instance.task) |task| instance.sys.Signal(task, instance.signal_mask);
+    }
+};
+
+/// The oldest buffer the controller has played that has not been handed
+/// out to fill, while it is not being played - or fetched - again. Null
+/// when there is none. Buffers the controller came round to before they
+/// were handed are counted as played again. The position is read before
+/// the count, so that an end the position shows has had the longest to
+/// be counted.
 fn buffer(sink: *rta.AudioSink) callconv(.c) ?[*]i16 {
     const instance = instanceOf(sink);
     if (!instance.up) return null;
@@ -1313,7 +1353,7 @@ const SourceInstance = struct {
     task: ?*exec.Task = null,
     signal_mask: u32 = 0,
     filled: u32 = 0,
-    track: position.Ring = position.Ring.init(in_buffers, buffer_bytes, 0),
+    track: position.Ring = position.Ring.init(in_buffers, buffer_bytes, 0, .in),
     /// The source this is the instance of, for the watch to move.
     source: ?*rta.AudioSource = null,
     /// Whether its jack can tell what is plugged in, which the watch then
@@ -1462,7 +1502,7 @@ fn inputUp(instance: *SourceInstance, shape: u16) i32 {
         .list = @ptrFromInt(ring + in_ring_bytes),
     };
     instance.filled = 0;
-    instance.track = position.Ring.init(in_buffers, buffer_bytes, 0);
+    instance.track = position.Ring.init(in_buffers, buffer_bytes, 0, .in);
     stream_file.describe(&instance.in);
     // Written back before the controller writes into it, so that no line
     // the caches still hold of the memory lands on what it wrote.
@@ -1477,12 +1517,12 @@ fn inputUp(instance: *SourceInstance, shape: u16) i32 {
     // Running before it is started, as a sink's: an interrupt between the
     // two finds a source that answers for it.
     instance.up = true;
-    if (!stream_file.up(&instance.in, shape)) {
+    if (stream_file.up(&instance.in, shape)) |failed| {
         instance.up = false;
-        sdk.exec.kprintf(sys, "%s: input stream %d does not come out of reset\n", .{ MODULE_NAME, which });
+        sdk.exec.kprintf(sys, "%s: input stream %d %s\n", .{ MODULE_NAME, which, failedText(failed) });
         return err.RTAERR_NO_INPUT;
     }
-    instance.track = position.Ring.init(in_buffers, buffer_bytes, stream_file.fifo(&instance.in));
+    instance.track = position.Ring.init(in_buffers, buffer_bytes, stream_file.fifo(&instance.in), .in);
     tellInput(instance);
     return err.RTAERR_OK;
 }
@@ -1515,7 +1555,8 @@ fn inputDown(instance: *SourceInstance) void {
     const sys = instance.sys;
     const card = instance.card;
     if (instance.held) stream_file.down(&instance.in);
-    if (instance.up) input_file.routeOff(&card.hw, instance.codec, instance.input);
+    // Switched on as soon as the descriptor was held, as a sink's way out.
+    if (instance.held) input_file.routeOff(&card.hw, instance.codec, instance.input);
     instance.up = false;
     if (instance.held) {
         @atomicStore(?*SourceInstance, &card.recording[instance.in.descriptor], null, .release);
@@ -1545,13 +1586,13 @@ fn giveInputStream(card: *Card, which: u32) void {
     _ = @atomicRmw(u32, &card.busy_in, .And, ~(@as(u32, 1) << @intCast(which)), .acq_rel);
 }
 
-/// The buffer before the one the controller filled last, read past the
-/// processors' caches: it was whole a buffer's time ago, however early the
-/// controller raised the interrupt for the one after it. Null if none has
-/// been filled since the last ask - or only the first, which has no
-/// buffer before it - and more than one counted as buffers lost. Which
-/// buffer was filled last, the position has the last word on, as a sink's
-/// has.
+/// The oldest buffer the controller has filled that has not been handed
+/// out, read past the processors' caches: whole a buffer's time before,
+/// however early the controller raised the interrupt for the one after it
+/// - the one filled last is held back -, and not yet being written again.
+/// Null when there is none. Buffers the controller came round to before
+/// they were handed are counted as lost. Which buffer was filled last,
+/// the position has the last word on, as a sink's has (`position.zig`).
 fn sourceBuffer(source: *rta.AudioSource) callconv(.c) ?[*]const i16 {
     const instance = sourceInstanceOf(source);
     if (!instance.up) return null;
@@ -1559,9 +1600,7 @@ fn sourceBuffer(source: *rta.AudioSource) callconv(.c) ?[*]const i16 {
     const count = @atomicLoad(u32, &instance.filled, .acquire);
     const took = instance.track.take(count, link) orelse return null;
     source.overruns +%= took.missed;
-    if (took.finished < 2) return null;
-    const which = (took.which + in_buffers - 1) % in_buffers;
-    const at = instance.ring + which * buffer_bytes;
+    const at = instance.ring + took.which * buffer_bytes;
     instance.card.hw.fromDevice(at, buffer_bytes);
     return @ptrFromInt(at);
 }

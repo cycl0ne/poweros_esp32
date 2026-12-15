@@ -287,6 +287,8 @@ pub fn CreatePageTagList(hb: *HTMLBase, document: *html.Document, tags: ?[*]cons
         .seconds = _page.seconds(h),
         .media = _media.media(h),
         .media_hooks = _media.hooks(h),
+        // `text-justify` where css.library keeps it (since 1.68).
+        .text_justify = _page.textJustify(h),
     }) catch {
         undo(h);
         return null;

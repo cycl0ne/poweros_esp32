@@ -220,19 +220,21 @@ pub fn shapedAround(gb: *sdk.interface.graphics.GraphicsBase, face: *const Face)
 }
 
 /// The run a text in `face` is shaped in with the text `before` and
-/// `after` it (`shapedAround`): its face's one font; or, since 1.67, in
-/// a page's own font, for a text of fullwidth punctuation alone
-/// (`seam.Fonts.scriptless`), the one part that draws it and the text
-/// around it whole, not in colour: a fullwidth colon `text-spacing-trim`
+/// `after` it (`shapedAround`): its face's one font; or, in a page's own
+/// font, the one part that draws it and the text around it whole, not
+/// in colour - since 1.67 for a text of fullwidth punctuation alone
+/// (`seam.Fonts.scriptless`): a fullwidth colon `text-spacing-trim`
 /// sets apart shaped as Han beside its ideographs, in the language's
-/// forms, as Blink shapes it. Null where it is shaped without them; the
-/// run's `text` is empty.
+/// forms, as Blink shapes it; since 1.68 any text, its letters joined,
+/// kerned and ligated across the cut as in a system font (truetypeshaping
+/// 1.17 keeps a text's own glyphs where a zero width joiner stands at
+/// the cut read from right to left). Null where it is shaped without
+/// them; the run's `text` is empty.
 pub fn aroundRun(h: *Held, face: *const Face, before: []const u8, text: []const u8, after: []const u8, drawing: bool) ?Run {
     if (face.none or face.colour or face.caps != null) return null;
     const gfx = h.gb.lib();
     if (gfx.version == graphics.GRAPHICS_VERSION and gfx.revision < GRAPHICS_CONTEXT_REVISION) return null;
     if (!split(face)) return .{ .font = face.font, .text = "", .soft = face.soft };
-    if (!seam.Fonts.scriptless(text)) return null;
     var found: ?Run = null;
     for ([_][]const u8{ before, text, after }) |piece| {
         if (piece.len == 0) continue;
