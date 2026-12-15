@@ -157,6 +157,11 @@ pub extern fn sqlite3_libversion() [*:0]const u8;
 
 pub extern fn sqlite3_open_v2(name: [*:0]const u8, db: *?*sqlite3, flags: c_int, vfs: ?[*:0]const u8) c_int;
 pub extern fn sqlite3_close(db: ?*sqlite3) c_int;
+pub extern fn sqlite3_close_v2(db: ?*sqlite3) c_int;
+pub extern fn sqlite3_get_clientdata(db: *sqlite3, name: [*:0]const u8) ?*anyopaque;
+pub extern fn sqlite3_set_clientdata(db: *sqlite3, name: [*:0]const u8, data: ?*anyopaque, destructor: ?*const fn (?*anyopaque) callconv(.c) void) c_int;
+pub extern fn sqlite3_db_handle(statement: *sqlite3_stmt) ?*sqlite3;
+pub extern fn sqlite3_next_stmt(db: ?*sqlite3, statement: ?*sqlite3_stmt) ?*sqlite3_stmt;
 pub extern fn sqlite3_errcode(db: ?*sqlite3) c_int;
 pub extern fn sqlite3_errmsg(db: ?*sqlite3) [*:0]const u8;
 pub extern fn sqlite3_errstr(code: c_int) [*:0]const u8;
@@ -175,6 +180,10 @@ pub extern fn sqlite3_bind_double(statement: ?*sqlite3_stmt, index: c_int, value
 pub extern fn sqlite3_bind_text(statement: ?*sqlite3_stmt, index: c_int, text: [*]const u8, length: c_int, destructor: ?*const anyopaque) c_int;
 pub extern fn sqlite3_bind_blob(statement: ?*sqlite3_stmt, index: c_int, data: ?*const anyopaque, length: c_int, destructor: ?*const anyopaque) c_int;
 pub extern fn sqlite3_bind_zeroblob(statement: ?*sqlite3_stmt, index: c_int, length: c_int) c_int;
+/// The two result calls that take SQLITE_TRANSIENT, with the destructor
+/// as a pointer of no type: -1 is no function's address.
+pub extern fn sqlite3_result_text(context: ?*anyopaque, text: [*]const u8, length: c_int, destructor: ?*const anyopaque) void;
+pub extern fn sqlite3_result_blob(context: ?*anyopaque, data: *const anyopaque, length: c_int, destructor: ?*const anyopaque) void;
 pub extern fn sqlite3_bind_null(statement: ?*sqlite3_stmt, index: c_int) c_int;
 pub extern fn sqlite3_bind_parameter_index(statement: ?*sqlite3_stmt, name: [*:0]const u8) c_int;
 pub extern fn sqlite3_bind_parameter_count(statement: ?*sqlite3_stmt) c_int;

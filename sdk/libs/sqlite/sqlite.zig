@@ -32,13 +32,85 @@
 //! `T:`.
 //!
 //! **Text** is UTF-8 throughout, NUL-terminated where it is answered.
+//!
+//! **SQLite's own names** (1.1): every function of SQLite's C API the
+//! library has is a call under its C name too - `sqlite3_open_v2`,
+//! `sqlite3_create_function_v2` -, taking the same handles as the calls
+//! above: a `Database` is SQLite's `sqlite3`, a `Statement` its
+//! `sqlite3_stmt`. A C program reaches them through `sqlite3.h`, as SQLite
+//! documents them.
 
 pub const SQLITENAME = "sqlite.library";
+
+/// The revision of sqlite.library 1 whose table this SDK has: what the
+/// C names of a C program (`sdk/libc/sqlite3.zig`) are made for, and the
+/// least such a program runs on.
+pub const REVISION: u16 = 1;
 
 /// A database connection, as `OpenSQLDatabase` answers it.
 pub const Database = opaque {};
 /// A compiled statement, as `PrepareSQL` answers it.
 pub const Statement = opaque {};
+/// A value an SQL function is handed (`sqlite3_value`).
+pub const Value = opaque {};
+/// What an SQL function answers through (`sqlite3_context`).
+pub const Context = opaque {};
+/// A blob opened to be read and written in place (`sqlite3_blob`).
+pub const Blob = opaque {};
+/// A copy of one database into another, under way (`sqlite3_backup`).
+pub const Backup = opaque {};
+/// A string SQLite builds (`sqlite3_str`).
+pub const Str = opaque {};
+/// One of SQLite's mutexes (`sqlite3_mutex`).
+pub const Mutex = opaque {};
+/// A file as SQLite's VFS has it open (`sqlite3_file`).
+pub const File = opaque {};
+/// A VFS (`sqlite3_vfs`).
+pub const Vfs = opaque {};
+
+/// What a function's hook (`CreateSQLFunction`) is handed as its message;
+/// its object is the `Context` the result is set through.
+pub const FunctionMessage = extern struct {
+    /// `SQL_CALL` for a function called once a row, `SQL_STEP` for each
+    /// row of an aggregate, `SQL_FINAL` when the aggregate is done.
+    phase: u32,
+    /// How many values: the arguments the function was called with; 0 at
+    /// `SQL_FINAL`.
+    count: i32,
+    /// The arguments, read with the `GetSQLValue...` calls.
+    values: [*]const *Value,
+};
+
+/// What a collation's hook (`CreateSQLCollation`) is handed as its
+/// message: two texts, UTF-8, not NUL-terminated. The hook answers below
+/// 0, 0 or above 0, as an `isize` in the `usize`, as the first sorts
+/// before, with or after the second.
+pub const CollationMessage = extern struct {
+    first: [*]const u8,
+    first_length: i32,
+    second: [*]const u8,
+    second_length: i32,
+};
+
+/// `FunctionMessage.phase`.
+pub const SQL_CALL: u32 = 0;
+pub const SQL_STEP: u32 = 1;
+pub const SQL_FINAL: u32 = 2;
+
+/// `CreateSQLFunction`'s flags: an aggregate, called with `SQL_STEP` and
+/// `SQL_FINAL` rather than `SQL_CALL`.
+pub const SQL_AGGREGATE: u32 = 0x0000_0001;
+/// The same arguments always give the same answer: SQLite may use the
+/// function in an index.
+pub const SQLITE_DETERMINISTIC: u32 = 0x0000_0800;
+/// Only from SQL at the top level, not from a trigger, view or the
+/// schema.
+pub const SQLITE_DIRECTONLY: u32 = 0x0008_0000;
+/// Harmless wherever it is used.
+pub const SQLITE_INNOCUOUS: u32 = 0x0020_0000;
+
+/// `OpenSQLBlob`'s flags: the blob may be written.
+pub const SQL_BLOB_WRITE: u32 = 0x0000_0001;
 
 // --- opening -----------------------------------------------------------------
 

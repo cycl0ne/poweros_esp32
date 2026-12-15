@@ -43,6 +43,6 @@ const c = @import("../_c.zig");
 /// `PrepareSQL`, `CloseSQLDatabase`
 pub fn DisposeSQLStatement(base: *SQLiteBase, statement: ?*sqlite.Statement) void {
     _ = base;
-    const stmt = _database.stmtOf(statement) orelse return;
-    _database.run(stmt.db, _database.dispose, .{stmt});
+    const stmt = _database.rawStatement(statement) orelse return;
+    _ = _database.runStatement(stmt, c.sqlite3_finalize, .{stmt});
 }

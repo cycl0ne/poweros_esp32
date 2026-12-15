@@ -43,11 +43,11 @@ const c = @import("../_c.zig");
 /// `StepSQL`, `ExecuteSQL`
 pub fn SetSQLBusyTime(base: *SQLiteBase, database: ?*sqlite.Database, milliseconds: u32) i32 {
     _ = base;
-    const db = _database.dbOf(database) orelse return sqlite.SQLITE_MISUSE;
+    const db = _database.raw(database) orelse return sqlite.SQLITE_MISUSE;
     const capped: c_int = @intCast(@min(milliseconds, std.math.maxInt(c_int)));
     return _database.run(db, busyOnStack, .{ db, capped });
 }
 
-fn busyOnStack(db: *_database.Db, milliseconds: c_int) i32 {
-    return c.sqlite3_busy_timeout(db.handle, milliseconds);
+fn busyOnStack(db: *c.sqlite3, milliseconds: c_int) i32 {
+    return c.sqlite3_busy_timeout(db, milliseconds);
 }

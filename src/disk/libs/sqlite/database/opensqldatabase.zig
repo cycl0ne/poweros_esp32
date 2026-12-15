@@ -70,30 +70,16 @@ const c = @import("../_c.zig");
 pub fn OpenSQLDatabase(base: *SQLiteBase, name: [*:0]const u8, flags: u32, code: ?*i32) ?*sqlite.Database {
     _ = base;
     const wanted: u32 = if (flags == 0) sqlite.SQLITE_OPEN_READWRITE | sqlite.SQLITE_OPEN_CREATE else flags & public_flags;
-    const db = _database.make() orelse {
-        if (code) |out| out.* = sqlite.SQLITE_NOMEM;
-        return null;
-    };
-    const answer = _database.run(db, openOnStack, .{ db, name, wanted });
+    var handle: ?*c.sqlite3 = null;
+    const answer = _database.open(&handle, c.sqlite3_open_v2, .{ name, &handle, @bitCast(wanted), null });
     if (code) |out| out.* = answer;
     if (answer != c.SQLITE_OK) {
-        _database.unmake(db);
+        if (handle) |failed| _ = _database.run(failed, c.sqlite3_close, .{failed});
         return null;
     }
-    return _database.handleOf(db);
+    return @ptrCast(handle);
 }
 
 /// The flags a caller may give.
 const public_flags: u32 = sqlite.SQLITE_OPEN_READONLY | sqlite.SQLITE_OPEN_READWRITE | sqlite.SQLITE_OPEN_CREATE |
     sqlite.SQLITE_OPEN_URI | sqlite.SQLITE_OPEN_MEMORY | sqlite.SQLITE_OPEN_EXRESCODE;
-
-fn openOnStack(db: *_database.Db, name: [*:0]const u8, flags: u32) c_int {
-    var handle: ?*c.sqlite3 = null;
-    const answer = c.sqlite3_open_v2(name, &handle, @bitCast(flags), null);
-    if (answer != c.SQLITE_OK) {
-        _ = c.sqlite3_close(handle);
-        return answer;
-    }
-    db.handle = handle;
-    return c.SQLITE_OK;
-}

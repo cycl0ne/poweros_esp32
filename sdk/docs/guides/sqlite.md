@@ -8,10 +8,13 @@ libc.library, which SQLite's few C calls go to.
 
 Every call is in the library's [autodoc](../autodocs/sqlite.md); each
 is the function of SQLite's C API its contract names, and SQLite's own
-documentation of that function holds for it. This guide says how a
-database is opened and asked, what the library does that SQLite leaves
-to its system - files, locks, memory, its stack -, and the `SQL`
-command.
+documentation of that function holds for it. Since 1.1 every function
+of SQLite's C API the library has is a call under its own name too -
+`sqlite3_open_v2`, `sqlite3_create_function_v2` -, and a C program
+reaches them through `sqlite3.h`. This guide says how a database is
+opened and asked, the caller's functions and collations, copies and
+blobs, what the library does that SQLite leaves to its system - files,
+locks, memory, its stack -, C programs, and the `SQL` command.
 
 ## Opening a database and asking it
 
@@ -54,10 +57,66 @@ every statement of a text in turn, and calls a hook - `object` the
 statement, its columns read as from `StepSQL` - with each row; a hook
 answering nonzero stops it with `SQLITE_ABORT`.
 
+The handles are SQLite's own: a `sqlite.Database` is SQLite's
+`sqlite3`, a `sqlite.Statement` its `sqlite3_stmt`, so the library's
+calls and those under SQLite's names take the same ones -
+`sl.sqlite3_trace_v2(db, ...)` on a database `OpenSQLDatabase` opened,
+`GetSQLText` on a statement of `sqlite3_prepare_v3`'s.
+
 A database and its statements belong to no task: one task may open it
 and another use it, and two tasks may call on the same database at
 once - the second waits for the first's call. `CloseSQLDatabase`
 disposes of the statements still there.
+
+## Functions and collations of the caller's
+
+`CreateSQLFunction` makes an SQL function for one database, its body a
+hook: called with a `sqlite.Context` as its object and a
+`sqlite.FunctionMessage` - the arguments, `values[0]` and on - as its
+message. It reads them with `GetSQLValueInteger`, `GetSQLValueNumber`,
+`GetSQLValueText`, `GetSQLValueBlob` and `GetSQLValueType`, and answers
+with one of the `SetSQLResult...` calls: `SetSQLResultError` makes the
+statement stop with the message and code given.
+
+```zig
+fn half(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) callconv(.c) usize {
+    const sl: *SQLiteBase = @ptrCast(@alignCast(hook.data.?));
+    const call: *sqlite.FunctionMessage = @ptrCast(@alignCast(message.?));
+    sl.SetSQLResultNumber(@ptrCast(object), sl.GetSQLValueNumber(call.values[0]) / 2);
+    return 0;
+}
+
+var hook: utility.Hook = .{ .entry = &half, .data = sl };
+_ = sl.CreateSQLFunction(db, "half", 1, sqlite.SQLITE_DETERMINISTIC, &hook);
+// SELECT half(price) FROM items
+```
+
+With `SQL_AGGREGATE` the function is an aggregate, as `sum` is: the hook
+is called with `phase` `SQL_STEP` for each row of a group and
+`SQL_FINAL` at its end, and keeps what it adds up in
+`GetSQLAggregate(context, bytes)` - memory zeroed at the group's first
+row, the same at each call after. `CreateSQLCollation` makes an order
+for `ORDER BY ... COLLATE name` and for indexes: its hook gets two texts
+in a `sqlite.CollationMessage` and answers below, at or above 0. A hook
+runs on the database's stack inside the step that called it, and may
+call the library again with the same database; it stays the caller's
+until the function is replaced, taken away (a null hook) or the
+database closed.
+
+## Copies and blobs
+
+`BackupSQLDatabase(db, null, source, null)` copies one database whole
+into another, page for page, in one transaction of the destination's: a
+database in memory written to a file, a file read into memory. A copy
+in steps - a few pages at a time while others use the source - is
+SQLite's `sqlite3_backup_init`, `sqlite3_backup_step` and
+`sqlite3_backup_finish`.
+
+`OpenSQLBlob` opens one value of a row - a blob or text - to be read and
+written where it is in the file, a part at a time: `ReadSQLBlob`,
+`WriteSQLBlob` (with `SQL_BLOB_WRITE`), `GetSQLBlobSize`, `MoveSQLBlob`
+to the same column of another row, `CloseSQLBlob`. Its size stays what
+it was; `zeroblob(n)` in an `INSERT` makes room to write into.
 
 ## Files and locks
 
@@ -125,7 +184,47 @@ The shell takes `*` as its escape character, inside quotes too: write
 
 ## C programs
 
-This version has no `sqlite3.h`: SQLite's C API is not in the SDK, and
-a C program that wants SQLite has none of the library's calls from C.
-The plan (`docs/sqlite-todo.md`) brings a `sqlite3.h` whose calls are
-the library's in 1.1, so that ported C code carries no copy of SQLite.
+A C program includes `<sqlite3.h>` and calls SQLite as SQLite documents
+it, with nothing of SQLite in the program: the SDK's start links a stub
+for each function, which jumps into sqlite.library. The library is
+opened at the program's first call of one and closed when it ends; a
+program that calls none never opens it. Where the library cannot be
+opened - or is older than 1.1 - the program ends at that call, with a
+line on its error stream and 20.
+
+```c
+#include <stdio.h>
+#include <sqlite3.h>
+
+int main(void)
+{
+    sqlite3 *db;
+    sqlite3_stmt *statement;
+
+    if (sqlite3_open("Work:notes.db", &db) != SQLITE_OK) return 10;
+    sqlite3_prepare_v2(db, "SELECT day, body FROM notes ORDER BY day", -1, &statement, NULL);
+    while (sqlite3_step(statement) == SQLITE_ROW)
+        printf("%s %s\n", sqlite3_column_text(statement, 0), sqlite3_column_text(statement, 1));
+    sqlite3_finalize(statement);
+    return sqlite3_close(db);
+}
+```
+
+`sqlite3.h` is SQLite 3.49.1's own header, its comments taken out and
+the functions the library does not have left out - its first comment
+names them: the extension loading and the VFS list,
+`sqlite3_test_control`, and the parts the amalgamation compiles only on
+request (`sqlite3_unlock_notify`, the snapshot and pre-update calls,
+column metadata). The calls of the write-ahead log are there, and do
+nothing: a database stays in its rollback journal's mode. `sqlite3_config` answers `SQLITE_MISUSE`:
+SQLite is one for every program, configured by the library, and so are
+the heap limits and the shared cache - a program that sets one sets it
+for all. `sqlite3_shutdown` answers `SQLITE_OK` and does nothing.
+`sqlite3_mprintf`, `sqlite3_db_config` and the other calls of `...` are
+in the SDK's `sqlite3.c`, which hands the library their `va_list`.
+
+Callbacks - `sqlite3_exec`'s, a function's `xFunc`, a collation, the
+hooks, a virtual table's module - are the program's code, called on the
+database's stack, a megabyte, whatever stack `main` has. A program that
+compiles the amalgamation into itself keeps its own SQLite: the stubs
+are weak, and give way to it.

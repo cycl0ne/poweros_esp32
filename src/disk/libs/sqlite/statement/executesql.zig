@@ -69,25 +69,24 @@ const c = @import("../_c.zig");
 /// `PrepareSQL`, `StepSQL`, `SQLError`
 pub fn ExecuteSQL(base: *SQLiteBase, database: ?*sqlite.Database, text: [*:0]const u8, hook: ?*utility.Hook) i32 {
     _ = base;
-    const db = _database.dbOf(database) orelse return sqlite.SQLITE_MISUSE;
+    const db = _database.raw(database) orelse return sqlite.SQLITE_MISUSE;
     return _database.run(db, executeOnStack, .{ db, text, hook });
 }
 
-fn executeOnStack(db: *_database.Db, text: [*:0]const u8, hook: ?*utility.Hook) i32 {
+fn executeOnStack(db: *c.sqlite3, text: [*:0]const u8, hook: ?*utility.Hook) i32 {
     var rest: [*:0]const u8 = text;
     while (rest[0] != 0) {
         var handle: ?*c.sqlite3_stmt = null;
         var tail: ?[*]const u8 = null;
-        const answer = c.sqlite3_prepare_v2(db.handle, rest, -1, &handle, &tail);
+        const answer = c.sqlite3_prepare_v2(db, rest, -1, &handle, &tail);
         if (answer != c.SQLITE_OK) return answer;
         rest = @ptrCast(tail orelse return c.SQLITE_OK);
         const made = handle orelse continue;
-        var stmt: _database.Stmt = .{ .handle = made, .db = db };
         while (true) {
             const step = c.sqlite3_step(made);
             if (step == c.SQLITE_ROW) {
                 const entry = (hook orelse continue).entry orelse continue;
-                if (entry(hook.?, _database.statementOf(&stmt), null) != 0) {
+                if (entry(hook.?, made, null) != 0) {
                     _ = c.sqlite3_finalize(made);
                     return c.SQLITE_ABORT;
                 }

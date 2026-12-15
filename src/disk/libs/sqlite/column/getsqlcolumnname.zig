@@ -44,6 +44,6 @@ const c = @import("../_c.zig");
 /// `CountSQLColumns`
 pub fn GetSQLColumnName(base: *SQLiteBase, statement: ?*sqlite.Statement, column: i32) ?[*:0]const u8 {
     _ = base;
-    const stmt = _database.stmtOf(statement) orelse return null;
-    return _database.run(stmt.db, c.sqlite3_column_name, .{ stmt.handle, column });
+    const stmt = _database.rawStatement(statement) orelse return null;
+    return _database.runStatement(stmt, c.sqlite3_column_name, .{ stmt, column });
 }

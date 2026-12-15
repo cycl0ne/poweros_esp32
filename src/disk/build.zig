@@ -410,6 +410,8 @@ pub const c_programs = [_]CProgram{
     .{ .disk = "c/test/cusage", .sources = &.{"c/test/cusage/cusage.c"}, .name = "cusage" },
     // What a review of libc.library 1.1 to 1.3 found, on a machine.
     .{ .disk = "c/test/creview", .sources = &.{"c/test/creview/creview.c"}, .name = "creview" },
+    // sqlite.library 1.1 from C: sqlite3.h through the SDK's stubs.
+    .{ .disk = "c/test/csqlite", .sources = &.{"c/test/csqlite/csqlite.c"}, .name = "csqlite" },
 };
 
 const inner_tests = [_]Program{
@@ -1386,7 +1388,7 @@ pub fn build(b: *std.Build) void {
                 .root = b.path(sqlite_library.source),
                 .optimize = optimize,
                 .chip = chip,
-                .c_sources = b.allocator.dupe(std.Build.LazyPath, &.{source}) catch @panic("OOM"),
+                .c_sources = b.allocator.dupe(std.Build.LazyPath, &.{ source, b.path("libs/sqlite/_va.c") }) catch @panic("OOM"),
                 .c_flags = &sqlite_flags,
             });
             b.addNamedLazyPath(sqlite_library.disk, seg);

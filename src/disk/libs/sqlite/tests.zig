@@ -10,4 +10,5 @@ test {
     _ = @import("sqlite_lvo.zig");
     _ = @import("tests/calls.zig");
     _ = @import("tests/files.zig");
+    _ = @import("tests/more.zig");
 }

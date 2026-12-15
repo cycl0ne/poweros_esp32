@@ -44,6 +44,282 @@ pub const LVO = struct {
     pub const GetSQLBlob = libraries.lvo(28);
     pub const ExecuteSQL = libraries.lvo(29);
     pub const GetSQLiteVersion = libraries.lvo(30);
+    pub const CreateSQLFunction = libraries.lvo(31);
+    pub const GetSQLAggregate = libraries.lvo(32);
+    pub const GetSQLValueType = libraries.lvo(33);
+    pub const GetSQLValueInteger = libraries.lvo(34);
+    pub const GetSQLValueNumber = libraries.lvo(35);
+    pub const GetSQLValueText = libraries.lvo(36);
+    pub const GetSQLValueBlob = libraries.lvo(37);
+    pub const SetSQLResultInteger = libraries.lvo(38);
+    pub const SetSQLResultNumber = libraries.lvo(39);
+    pub const SetSQLResultText = libraries.lvo(40);
+    pub const SetSQLResultBlob = libraries.lvo(41);
+    pub const SetSQLResultNull = libraries.lvo(42);
+    pub const SetSQLResultError = libraries.lvo(43);
+    pub const CreateSQLCollation = libraries.lvo(44);
+    pub const BackupSQLDatabase = libraries.lvo(45);
+    pub const OpenSQLBlob = libraries.lvo(46);
+    pub const ReadSQLBlob = libraries.lvo(47);
+    pub const WriteSQLBlob = libraries.lvo(48);
+    pub const GetSQLBlobSize = libraries.lvo(49);
+    pub const MoveSQLBlob = libraries.lvo(50);
+    pub const CloseSQLBlob = libraries.lvo(51);
+    pub const sqlite3_libversion = libraries.lvo(52);
+    pub const sqlite3_sourceid = libraries.lvo(53);
+    pub const sqlite3_libversion_number = libraries.lvo(54);
+    pub const sqlite3_compileoption_used = libraries.lvo(55);
+    pub const sqlite3_compileoption_get = libraries.lvo(56);
+    pub const sqlite3_threadsafe = libraries.lvo(57);
+    pub const sqlite3_close = libraries.lvo(58);
+    pub const sqlite3_close_v2 = libraries.lvo(59);
+    pub const sqlite3_exec = libraries.lvo(60);
+    pub const sqlite3_initialize = libraries.lvo(61);
+    pub const sqlite3_shutdown = libraries.lvo(62);
+    pub const sqlite3_extended_result_codes = libraries.lvo(63);
+    pub const sqlite3_last_insert_rowid = libraries.lvo(64);
+    pub const sqlite3_set_last_insert_rowid = libraries.lvo(65);
+    pub const sqlite3_changes = libraries.lvo(66);
+    pub const sqlite3_changes64 = libraries.lvo(67);
+    pub const sqlite3_total_changes = libraries.lvo(68);
+    pub const sqlite3_total_changes64 = libraries.lvo(69);
+    pub const sqlite3_interrupt = libraries.lvo(70);
+    pub const sqlite3_is_interrupted = libraries.lvo(71);
+    pub const sqlite3_complete = libraries.lvo(72);
+    pub const sqlite3_complete16 = libraries.lvo(73);
+    pub const sqlite3_busy_handler = libraries.lvo(74);
+    pub const sqlite3_busy_timeout = libraries.lvo(75);
+    pub const sqlite3_get_table = libraries.lvo(76);
+    pub const sqlite3_free_table = libraries.lvo(77);
+    pub const sqlite3_malloc = libraries.lvo(78);
+    pub const sqlite3_malloc64 = libraries.lvo(79);
+    pub const sqlite3_realloc = libraries.lvo(80);
+    pub const sqlite3_realloc64 = libraries.lvo(81);
+    pub const sqlite3_free = libraries.lvo(82);
+    pub const sqlite3_msize = libraries.lvo(83);
+    pub const sqlite3_memory_used = libraries.lvo(84);
+    pub const sqlite3_memory_highwater = libraries.lvo(85);
+    pub const sqlite3_randomness = libraries.lvo(86);
+    pub const sqlite3_set_authorizer = libraries.lvo(87);
+    pub const sqlite3_trace = libraries.lvo(88);
+    pub const sqlite3_profile = libraries.lvo(89);
+    pub const sqlite3_trace_v2 = libraries.lvo(90);
+    pub const sqlite3_progress_handler = libraries.lvo(91);
+    pub const sqlite3_open = libraries.lvo(92);
+    pub const sqlite3_open16 = libraries.lvo(93);
+    pub const sqlite3_open_v2 = libraries.lvo(94);
+    pub const sqlite3_uri_parameter = libraries.lvo(95);
+    pub const sqlite3_uri_boolean = libraries.lvo(96);
+    pub const sqlite3_uri_int64 = libraries.lvo(97);
+    pub const sqlite3_uri_key = libraries.lvo(98);
+    pub const sqlite3_filename_database = libraries.lvo(99);
+    pub const sqlite3_filename_journal = libraries.lvo(100);
+    pub const sqlite3_filename_wal = libraries.lvo(101);
+    pub const sqlite3_database_file_object = libraries.lvo(102);
+    pub const sqlite3_create_filename = libraries.lvo(103);
+    pub const sqlite3_free_filename = libraries.lvo(104);
+    pub const sqlite3_errcode = libraries.lvo(105);
+    pub const sqlite3_extended_errcode = libraries.lvo(106);
+    pub const sqlite3_errmsg = libraries.lvo(107);
+    pub const sqlite3_errmsg16 = libraries.lvo(108);
+    pub const sqlite3_errstr = libraries.lvo(109);
+    pub const sqlite3_error_offset = libraries.lvo(110);
+    pub const sqlite3_limit = libraries.lvo(111);
+    pub const sqlite3_prepare = libraries.lvo(112);
+    pub const sqlite3_prepare_v2 = libraries.lvo(113);
+    pub const sqlite3_prepare_v3 = libraries.lvo(114);
+    pub const sqlite3_prepare16 = libraries.lvo(115);
+    pub const sqlite3_prepare16_v2 = libraries.lvo(116);
+    pub const sqlite3_prepare16_v3 = libraries.lvo(117);
+    pub const sqlite3_sql = libraries.lvo(118);
+    pub const sqlite3_expanded_sql = libraries.lvo(119);
+    pub const sqlite3_stmt_readonly = libraries.lvo(120);
+    pub const sqlite3_stmt_isexplain = libraries.lvo(121);
+    pub const sqlite3_stmt_explain = libraries.lvo(122);
+    pub const sqlite3_stmt_busy = libraries.lvo(123);
+    pub const sqlite3_bind_blob = libraries.lvo(124);
+    pub const sqlite3_bind_blob64 = libraries.lvo(125);
+    pub const sqlite3_bind_double = libraries.lvo(126);
+    pub const sqlite3_bind_int = libraries.lvo(127);
+    pub const sqlite3_bind_int64 = libraries.lvo(128);
+    pub const sqlite3_bind_null = libraries.lvo(129);
+    pub const sqlite3_bind_text = libraries.lvo(130);
+    pub const sqlite3_bind_text16 = libraries.lvo(131);
+    pub const sqlite3_bind_text64 = libraries.lvo(132);
+    pub const sqlite3_bind_value = libraries.lvo(133);
+    pub const sqlite3_bind_pointer = libraries.lvo(134);
+    pub const sqlite3_bind_zeroblob = libraries.lvo(135);
+    pub const sqlite3_bind_zeroblob64 = libraries.lvo(136);
+    pub const sqlite3_bind_parameter_count = libraries.lvo(137);
+    pub const sqlite3_bind_parameter_name = libraries.lvo(138);
+    pub const sqlite3_bind_parameter_index = libraries.lvo(139);
+    pub const sqlite3_clear_bindings = libraries.lvo(140);
+    pub const sqlite3_column_count = libraries.lvo(141);
+    pub const sqlite3_column_name = libraries.lvo(142);
+    pub const sqlite3_column_name16 = libraries.lvo(143);
+    pub const sqlite3_column_decltype = libraries.lvo(144);
+    pub const sqlite3_column_decltype16 = libraries.lvo(145);
+    pub const sqlite3_step = libraries.lvo(146);
+    pub const sqlite3_data_count = libraries.lvo(147);
+    pub const sqlite3_column_blob = libraries.lvo(148);
+    pub const sqlite3_column_double = libraries.lvo(149);
+    pub const sqlite3_column_int = libraries.lvo(150);
+    pub const sqlite3_column_int64 = libraries.lvo(151);
+    pub const sqlite3_column_text = libraries.lvo(152);
+    pub const sqlite3_column_text16 = libraries.lvo(153);
+    pub const sqlite3_column_value = libraries.lvo(154);
+    pub const sqlite3_column_bytes = libraries.lvo(155);
+    pub const sqlite3_column_bytes16 = libraries.lvo(156);
+    pub const sqlite3_column_type = libraries.lvo(157);
+    pub const sqlite3_finalize = libraries.lvo(158);
+    pub const sqlite3_reset = libraries.lvo(159);
+    pub const sqlite3_create_function = libraries.lvo(160);
+    pub const sqlite3_create_function16 = libraries.lvo(161);
+    pub const sqlite3_create_function_v2 = libraries.lvo(162);
+    pub const sqlite3_create_window_function = libraries.lvo(163);
+    pub const sqlite3_aggregate_count = libraries.lvo(164);
+    pub const sqlite3_expired = libraries.lvo(165);
+    pub const sqlite3_transfer_bindings = libraries.lvo(166);
+    pub const sqlite3_global_recover = libraries.lvo(167);
+    pub const sqlite3_thread_cleanup = libraries.lvo(168);
+    pub const sqlite3_memory_alarm = libraries.lvo(169);
+    pub const sqlite3_value_blob = libraries.lvo(170);
+    pub const sqlite3_value_double = libraries.lvo(171);
+    pub const sqlite3_value_int = libraries.lvo(172);
+    pub const sqlite3_value_int64 = libraries.lvo(173);
+    pub const sqlite3_value_pointer = libraries.lvo(174);
+    pub const sqlite3_value_text = libraries.lvo(175);
+    pub const sqlite3_value_text16 = libraries.lvo(176);
+    pub const sqlite3_value_text16le = libraries.lvo(177);
+    pub const sqlite3_value_text16be = libraries.lvo(178);
+    pub const sqlite3_value_bytes = libraries.lvo(179);
+    pub const sqlite3_value_bytes16 = libraries.lvo(180);
+    pub const sqlite3_value_type = libraries.lvo(181);
+    pub const sqlite3_value_numeric_type = libraries.lvo(182);
+    pub const sqlite3_value_nochange = libraries.lvo(183);
+    pub const sqlite3_value_frombind = libraries.lvo(184);
+    pub const sqlite3_value_encoding = libraries.lvo(185);
+    pub const sqlite3_value_subtype = libraries.lvo(186);
+    pub const sqlite3_value_dup = libraries.lvo(187);
+    pub const sqlite3_value_free = libraries.lvo(188);
+    pub const sqlite3_aggregate_context = libraries.lvo(189);
+    pub const sqlite3_user_data = libraries.lvo(190);
+    pub const sqlite3_context_db_handle = libraries.lvo(191);
+    pub const sqlite3_get_auxdata = libraries.lvo(192);
+    pub const sqlite3_set_auxdata = libraries.lvo(193);
+    pub const sqlite3_get_clientdata = libraries.lvo(194);
+    pub const sqlite3_set_clientdata = libraries.lvo(195);
+    pub const sqlite3_result_blob = libraries.lvo(196);
+    pub const sqlite3_result_blob64 = libraries.lvo(197);
+    pub const sqlite3_result_double = libraries.lvo(198);
+    pub const sqlite3_result_error = libraries.lvo(199);
+    pub const sqlite3_result_error16 = libraries.lvo(200);
+    pub const sqlite3_result_error_toobig = libraries.lvo(201);
+    pub const sqlite3_result_error_nomem = libraries.lvo(202);
+    pub const sqlite3_result_error_code = libraries.lvo(203);
+    pub const sqlite3_result_int = libraries.lvo(204);
+    pub const sqlite3_result_int64 = libraries.lvo(205);
+    pub const sqlite3_result_null = libraries.lvo(206);
+    pub const sqlite3_result_text = libraries.lvo(207);
+    pub const sqlite3_result_text64 = libraries.lvo(208);
+    pub const sqlite3_result_text16 = libraries.lvo(209);
+    pub const sqlite3_result_text16le = libraries.lvo(210);
+    pub const sqlite3_result_text16be = libraries.lvo(211);
+    pub const sqlite3_result_value = libraries.lvo(212);
+    pub const sqlite3_result_pointer = libraries.lvo(213);
+    pub const sqlite3_result_zeroblob = libraries.lvo(214);
+    pub const sqlite3_result_zeroblob64 = libraries.lvo(215);
+    pub const sqlite3_result_subtype = libraries.lvo(216);
+    pub const sqlite3_create_collation = libraries.lvo(217);
+    pub const sqlite3_create_collation_v2 = libraries.lvo(218);
+    pub const sqlite3_create_collation16 = libraries.lvo(219);
+    pub const sqlite3_collation_needed = libraries.lvo(220);
+    pub const sqlite3_collation_needed16 = libraries.lvo(221);
+    pub const sqlite3_sleep = libraries.lvo(222);
+    pub const sqlite3_get_autocommit = libraries.lvo(223);
+    pub const sqlite3_db_handle = libraries.lvo(224);
+    pub const sqlite3_db_name = libraries.lvo(225);
+    pub const sqlite3_db_filename = libraries.lvo(226);
+    pub const sqlite3_db_readonly = libraries.lvo(227);
+    pub const sqlite3_txn_state = libraries.lvo(228);
+    pub const sqlite3_next_stmt = libraries.lvo(229);
+    pub const sqlite3_commit_hook = libraries.lvo(230);
+    pub const sqlite3_rollback_hook = libraries.lvo(231);
+    pub const sqlite3_autovacuum_pages = libraries.lvo(232);
+    pub const sqlite3_update_hook = libraries.lvo(233);
+    pub const sqlite3_enable_shared_cache = libraries.lvo(234);
+    pub const sqlite3_release_memory = libraries.lvo(235);
+    pub const sqlite3_db_release_memory = libraries.lvo(236);
+    pub const sqlite3_soft_heap_limit64 = libraries.lvo(237);
+    pub const sqlite3_hard_heap_limit64 = libraries.lvo(238);
+    pub const sqlite3_soft_heap_limit = libraries.lvo(239);
+    pub const sqlite3_table_column_metadata = libraries.lvo(240);
+    pub const sqlite3_create_module = libraries.lvo(241);
+    pub const sqlite3_create_module_v2 = libraries.lvo(242);
+    pub const sqlite3_drop_modules = libraries.lvo(243);
+    pub const sqlite3_declare_vtab = libraries.lvo(244);
+    pub const sqlite3_overload_function = libraries.lvo(245);
+    pub const sqlite3_blob_open = libraries.lvo(246);
+    pub const sqlite3_blob_reopen = libraries.lvo(247);
+    pub const sqlite3_blob_close = libraries.lvo(248);
+    pub const sqlite3_blob_bytes = libraries.lvo(249);
+    pub const sqlite3_blob_read = libraries.lvo(250);
+    pub const sqlite3_blob_write = libraries.lvo(251);
+    pub const sqlite3_mutex_alloc = libraries.lvo(252);
+    pub const sqlite3_mutex_free = libraries.lvo(253);
+    pub const sqlite3_mutex_enter = libraries.lvo(254);
+    pub const sqlite3_mutex_try = libraries.lvo(255);
+    pub const sqlite3_mutex_leave = libraries.lvo(256);
+    pub const sqlite3_db_mutex = libraries.lvo(257);
+    pub const sqlite3_file_control = libraries.lvo(258);
+    pub const sqlite3_keyword_count = libraries.lvo(259);
+    pub const sqlite3_keyword_name = libraries.lvo(260);
+    pub const sqlite3_keyword_check = libraries.lvo(261);
+    pub const sqlite3_str_new = libraries.lvo(262);
+    pub const sqlite3_str_finish = libraries.lvo(263);
+    pub const sqlite3_str_append = libraries.lvo(264);
+    pub const sqlite3_str_appendall = libraries.lvo(265);
+    pub const sqlite3_str_appendchar = libraries.lvo(266);
+    pub const sqlite3_str_reset = libraries.lvo(267);
+    pub const sqlite3_str_errcode = libraries.lvo(268);
+    pub const sqlite3_str_length = libraries.lvo(269);
+    pub const sqlite3_str_value = libraries.lvo(270);
+    pub const sqlite3_status = libraries.lvo(271);
+    pub const sqlite3_status64 = libraries.lvo(272);
+    pub const sqlite3_db_status = libraries.lvo(273);
+    pub const sqlite3_stmt_status = libraries.lvo(274);
+    pub const sqlite3_backup_init = libraries.lvo(275);
+    pub const sqlite3_backup_step = libraries.lvo(276);
+    pub const sqlite3_backup_finish = libraries.lvo(277);
+    pub const sqlite3_backup_remaining = libraries.lvo(278);
+    pub const sqlite3_backup_pagecount = libraries.lvo(279);
+    pub const sqlite3_stricmp = libraries.lvo(280);
+    pub const sqlite3_strnicmp = libraries.lvo(281);
+    pub const sqlite3_strglob = libraries.lvo(282);
+    pub const sqlite3_strlike = libraries.lvo(283);
+    pub const sqlite3_wal_hook = libraries.lvo(284);
+    pub const sqlite3_wal_autocheckpoint = libraries.lvo(285);
+    pub const sqlite3_wal_checkpoint = libraries.lvo(286);
+    pub const sqlite3_wal_checkpoint_v2 = libraries.lvo(287);
+    pub const sqlite3_vtab_on_conflict = libraries.lvo(288);
+    pub const sqlite3_vtab_nochange = libraries.lvo(289);
+    pub const sqlite3_vtab_collation = libraries.lvo(290);
+    pub const sqlite3_vtab_distinct = libraries.lvo(291);
+    pub const sqlite3_vtab_in = libraries.lvo(292);
+    pub const sqlite3_vtab_in_first = libraries.lvo(293);
+    pub const sqlite3_vtab_in_next = libraries.lvo(294);
+    pub const sqlite3_vtab_rhs_value = libraries.lvo(295);
+    pub const sqlite3_db_cacheflush = libraries.lvo(296);
+    pub const sqlite3_system_errno = libraries.lvo(297);
+    pub const sqlite3_serialize = libraries.lvo(298);
+    pub const sqlite3_deserialize = libraries.lvo(299);
+    pub const sqlite_vmprintf = libraries.lvo(300);
+    pub const sqlite_vsnprintf = libraries.lvo(301);
+    pub const sqlite_str_vappendf = libraries.lvo(302);
+    pub const sqlite_vlog = libraries.lvo(303);
+    pub const sqlite_db_vconfig = libraries.lvo(304);
+    pub const sqlite_vtab_vconfig = libraries.lvo(305);
+    pub const sqlite_config = libraries.lvo(306);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -76,6 +352,282 @@ pub const Fn = struct {
     pub const GetSQLBlob = *const fn (*SQLiteBase, ?*sqlite.Statement, i32, ?*i32) callconv(.c) ?*const anyopaque;
     pub const ExecuteSQL = *const fn (*SQLiteBase, ?*sqlite.Database, [*:0]const u8, ?*utility.Hook) callconv(.c) i32;
     pub const GetSQLiteVersion = *const fn (*SQLiteBase) callconv(.c) [*:0]const u8;
+    pub const CreateSQLFunction = *const fn (*SQLiteBase, ?*sqlite.Database, [*:0]const u8, i32, u32, ?*utility.Hook) callconv(.c) i32;
+    pub const GetSQLAggregate = *const fn (*SQLiteBase, ?*sqlite.Context, i32) callconv(.c) ?*anyopaque;
+    pub const GetSQLValueType = *const fn (*SQLiteBase, ?*sqlite.Value) callconv(.c) i32;
+    pub const GetSQLValueInteger = *const fn (*SQLiteBase, ?*sqlite.Value) callconv(.c) i64;
+    pub const GetSQLValueNumber = *const fn (*SQLiteBase, ?*sqlite.Value) callconv(.c) f64;
+    pub const GetSQLValueText = *const fn (*SQLiteBase, ?*sqlite.Value, ?*i32) callconv(.c) ?[*:0]const u8;
+    pub const GetSQLValueBlob = *const fn (*SQLiteBase, ?*sqlite.Value, ?*i32) callconv(.c) ?*const anyopaque;
+    pub const SetSQLResultInteger = *const fn (*SQLiteBase, ?*sqlite.Context, i64) callconv(.c) void;
+    pub const SetSQLResultNumber = *const fn (*SQLiteBase, ?*sqlite.Context, f64) callconv(.c) void;
+    pub const SetSQLResultText = *const fn (*SQLiteBase, ?*sqlite.Context, [*]const u8, i32) callconv(.c) void;
+    pub const SetSQLResultBlob = *const fn (*SQLiteBase, ?*sqlite.Context, ?*const anyopaque, i32) callconv(.c) void;
+    pub const SetSQLResultNull = *const fn (*SQLiteBase, ?*sqlite.Context) callconv(.c) void;
+    pub const SetSQLResultError = *const fn (*SQLiteBase, ?*sqlite.Context, [*:0]const u8, i32) callconv(.c) void;
+    pub const CreateSQLCollation = *const fn (*SQLiteBase, ?*sqlite.Database, [*:0]const u8, ?*utility.Hook) callconv(.c) i32;
+    pub const BackupSQLDatabase = *const fn (*SQLiteBase, ?*sqlite.Database, ?[*:0]const u8, ?*sqlite.Database, ?[*:0]const u8) callconv(.c) i32;
+    pub const OpenSQLBlob = *const fn (*SQLiteBase, ?*sqlite.Database, ?[*:0]const u8, [*:0]const u8, [*:0]const u8, i64, u32, *?*sqlite.Blob) callconv(.c) i32;
+    pub const ReadSQLBlob = *const fn (*SQLiteBase, ?*sqlite.Blob, *anyopaque, i32, i32) callconv(.c) i32;
+    pub const WriteSQLBlob = *const fn (*SQLiteBase, ?*sqlite.Blob, *const anyopaque, i32, i32) callconv(.c) i32;
+    pub const GetSQLBlobSize = *const fn (*SQLiteBase, ?*sqlite.Blob) callconv(.c) i32;
+    pub const MoveSQLBlob = *const fn (*SQLiteBase, ?*sqlite.Blob, i64) callconv(.c) i32;
+    pub const CloseSQLBlob = *const fn (*SQLiteBase, ?*sqlite.Blob) callconv(.c) i32;
+    pub const sqlite3_libversion = *const fn (*SQLiteBase) callconv(.c) [*c]const u8;
+    pub const sqlite3_sourceid = *const fn (*SQLiteBase) callconv(.c) [*c]const u8;
+    pub const sqlite3_libversion_number = *const fn (*SQLiteBase) callconv(.c) c_int;
+    pub const sqlite3_compileoption_used = *const fn (*SQLiteBase, [*c]const u8) callconv(.c) c_int;
+    pub const sqlite3_compileoption_get = *const fn (*SQLiteBase, c_int) callconv(.c) [*c]const u8;
+    pub const sqlite3_threadsafe = *const fn (*SQLiteBase) callconv(.c) c_int;
+    pub const sqlite3_close = *const fn (*SQLiteBase, ?*sqlite.Database) callconv(.c) c_int;
+    pub const sqlite3_close_v2 = *const fn (*SQLiteBase, ?*sqlite.Database) callconv(.c) c_int;
+    pub const sqlite3_exec = *const fn (*SQLiteBase, ?*sqlite.Database, [*c]const u8, ?*const fn (?*anyopaque, c_int, [*c][*c]u8, [*c][*c]u8) callconv(.c) c_int, ?*anyopaque, [*c][*c]u8) callconv(.c) c_int;
+    pub const sqlite3_initialize = *const fn (*SQLiteBase) callconv(.c) c_int;
+    pub const sqlite3_shutdown = *const fn (*SQLiteBase) callconv(.c) c_int;
+    pub const sqlite3_extended_result_codes = *const fn (*SQLiteBase, ?*sqlite.Database, c_int) callconv(.c) c_int;
+    pub const sqlite3_last_insert_rowid = *const fn (*SQLiteBase, ?*sqlite.Database) callconv(.c) i64;
+    pub const sqlite3_set_last_insert_rowid = *const fn (*SQLiteBase, ?*sqlite.Database, i64) callconv(.c) void;
+    pub const sqlite3_changes = *const fn (*SQLiteBase, ?*sqlite.Database) callconv(.c) c_int;
+    pub const sqlite3_changes64 = *const fn (*SQLiteBase, ?*sqlite.Database) callconv(.c) i64;
+    pub const sqlite3_total_changes = *const fn (*SQLiteBase, ?*sqlite.Database) callconv(.c) c_int;
+    pub const sqlite3_total_changes64 = *const fn (*SQLiteBase, ?*sqlite.Database) callconv(.c) i64;
+    pub const sqlite3_interrupt = *const fn (*SQLiteBase, ?*sqlite.Database) callconv(.c) void;
+    pub const sqlite3_is_interrupted = *const fn (*SQLiteBase, ?*sqlite.Database) callconv(.c) c_int;
+    pub const sqlite3_complete = *const fn (*SQLiteBase, [*c]const u8) callconv(.c) c_int;
+    pub const sqlite3_complete16 = *const fn (*SQLiteBase, ?*const anyopaque) callconv(.c) c_int;
+    pub const sqlite3_busy_handler = *const fn (*SQLiteBase, ?*sqlite.Database, ?*const fn (?*anyopaque, c_int) callconv(.c) c_int, ?*anyopaque) callconv(.c) c_int;
+    pub const sqlite3_busy_timeout = *const fn (*SQLiteBase, ?*sqlite.Database, c_int) callconv(.c) c_int;
+    pub const sqlite3_get_table = *const fn (*SQLiteBase, ?*sqlite.Database, [*c]const u8, [*c][*c][*c]u8, [*c]c_int, [*c]c_int, [*c][*c]u8) callconv(.c) c_int;
+    pub const sqlite3_free_table = *const fn (*SQLiteBase, [*c][*c]u8) callconv(.c) void;
+    pub const sqlite3_malloc = *const fn (*SQLiteBase, c_int) callconv(.c) ?*anyopaque;
+    pub const sqlite3_malloc64 = *const fn (*SQLiteBase, u64) callconv(.c) ?*anyopaque;
+    pub const sqlite3_realloc = *const fn (*SQLiteBase, ?*anyopaque, c_int) callconv(.c) ?*anyopaque;
+    pub const sqlite3_realloc64 = *const fn (*SQLiteBase, ?*anyopaque, u64) callconv(.c) ?*anyopaque;
+    pub const sqlite3_free = *const fn (*SQLiteBase, ?*anyopaque) callconv(.c) void;
+    pub const sqlite3_msize = *const fn (*SQLiteBase, ?*anyopaque) callconv(.c) u64;
+    pub const sqlite3_memory_used = *const fn (*SQLiteBase) callconv(.c) i64;
+    pub const sqlite3_memory_highwater = *const fn (*SQLiteBase, c_int) callconv(.c) i64;
+    pub const sqlite3_randomness = *const fn (*SQLiteBase, c_int, ?*anyopaque) callconv(.c) void;
+    pub const sqlite3_set_authorizer = *const fn (*SQLiteBase, ?*sqlite.Database, ?*const fn (?*anyopaque, c_int, [*c]const u8, [*c]const u8, [*c]const u8, [*c]const u8) callconv(.c) c_int, ?*anyopaque) callconv(.c) c_int;
+    pub const sqlite3_trace = *const fn (*SQLiteBase, ?*sqlite.Database, ?*const fn (?*anyopaque, [*c]const u8) callconv(.c) void, ?*anyopaque) callconv(.c) ?*anyopaque;
+    pub const sqlite3_profile = *const fn (*SQLiteBase, ?*sqlite.Database, ?*const fn (?*anyopaque, [*c]const u8, u64) callconv(.c) void, ?*anyopaque) callconv(.c) ?*anyopaque;
+    pub const sqlite3_trace_v2 = *const fn (*SQLiteBase, ?*sqlite.Database, c_uint, ?*const fn (c_uint, ?*anyopaque, ?*anyopaque, ?*anyopaque) callconv(.c) c_int, ?*anyopaque) callconv(.c) c_int;
+    pub const sqlite3_progress_handler = *const fn (*SQLiteBase, ?*sqlite.Database, c_int, ?*const fn (?*anyopaque) callconv(.c) c_int, ?*anyopaque) callconv(.c) void;
+    pub const sqlite3_open = *const fn (*SQLiteBase, [*c]const u8, [*c]?*sqlite.Database) callconv(.c) c_int;
+    pub const sqlite3_open16 = *const fn (*SQLiteBase, ?*const anyopaque, [*c]?*sqlite.Database) callconv(.c) c_int;
+    pub const sqlite3_open_v2 = *const fn (*SQLiteBase, [*c]const u8, [*c]?*sqlite.Database, c_int, [*c]const u8) callconv(.c) c_int;
+    pub const sqlite3_uri_parameter = *const fn (*SQLiteBase, [*c]const u8, [*c]const u8) callconv(.c) [*c]const u8;
+    pub const sqlite3_uri_boolean = *const fn (*SQLiteBase, [*c]const u8, [*c]const u8, c_int) callconv(.c) c_int;
+    pub const sqlite3_uri_int64 = *const fn (*SQLiteBase, [*c]const u8, [*c]const u8, i64) callconv(.c) i64;
+    pub const sqlite3_uri_key = *const fn (*SQLiteBase, [*c]const u8, c_int) callconv(.c) [*c]const u8;
+    pub const sqlite3_filename_database = *const fn (*SQLiteBase, [*c]const u8) callconv(.c) [*c]const u8;
+    pub const sqlite3_filename_journal = *const fn (*SQLiteBase, [*c]const u8) callconv(.c) [*c]const u8;
+    pub const sqlite3_filename_wal = *const fn (*SQLiteBase, [*c]const u8) callconv(.c) [*c]const u8;
+    pub const sqlite3_database_file_object = *const fn (*SQLiteBase, [*c]const u8) callconv(.c) ?*sqlite.File;
+    pub const sqlite3_create_filename = *const fn (*SQLiteBase, [*c]const u8, [*c]const u8, [*c]const u8, c_int, [*c][*c]const u8) callconv(.c) [*c]const u8;
+    pub const sqlite3_free_filename = *const fn (*SQLiteBase, [*c]const u8) callconv(.c) void;
+    pub const sqlite3_errcode = *const fn (*SQLiteBase, ?*sqlite.Database) callconv(.c) c_int;
+    pub const sqlite3_extended_errcode = *const fn (*SQLiteBase, ?*sqlite.Database) callconv(.c) c_int;
+    pub const sqlite3_errmsg = *const fn (*SQLiteBase, ?*sqlite.Database) callconv(.c) [*c]const u8;
+    pub const sqlite3_errmsg16 = *const fn (*SQLiteBase, ?*sqlite.Database) callconv(.c) ?*const anyopaque;
+    pub const sqlite3_errstr = *const fn (*SQLiteBase, c_int) callconv(.c) [*c]const u8;
+    pub const sqlite3_error_offset = *const fn (*SQLiteBase, ?*sqlite.Database) callconv(.c) c_int;
+    pub const sqlite3_limit = *const fn (*SQLiteBase, ?*sqlite.Database, c_int, c_int) callconv(.c) c_int;
+    pub const sqlite3_prepare = *const fn (*SQLiteBase, ?*sqlite.Database, [*c]const u8, c_int, [*c]?*sqlite.Statement, [*c][*c]const u8) callconv(.c) c_int;
+    pub const sqlite3_prepare_v2 = *const fn (*SQLiteBase, ?*sqlite.Database, [*c]const u8, c_int, [*c]?*sqlite.Statement, [*c][*c]const u8) callconv(.c) c_int;
+    pub const sqlite3_prepare_v3 = *const fn (*SQLiteBase, ?*sqlite.Database, [*c]const u8, c_int, c_uint, [*c]?*sqlite.Statement, [*c][*c]const u8) callconv(.c) c_int;
+    pub const sqlite3_prepare16 = *const fn (*SQLiteBase, ?*sqlite.Database, ?*const anyopaque, c_int, [*c]?*sqlite.Statement, [*c]?*const anyopaque) callconv(.c) c_int;
+    pub const sqlite3_prepare16_v2 = *const fn (*SQLiteBase, ?*sqlite.Database, ?*const anyopaque, c_int, [*c]?*sqlite.Statement, [*c]?*const anyopaque) callconv(.c) c_int;
+    pub const sqlite3_prepare16_v3 = *const fn (*SQLiteBase, ?*sqlite.Database, ?*const anyopaque, c_int, c_uint, [*c]?*sqlite.Statement, [*c]?*const anyopaque) callconv(.c) c_int;
+    pub const sqlite3_sql = *const fn (*SQLiteBase, ?*sqlite.Statement) callconv(.c) [*c]const u8;
+    pub const sqlite3_expanded_sql = *const fn (*SQLiteBase, ?*sqlite.Statement) callconv(.c) [*c]u8;
+    pub const sqlite3_stmt_readonly = *const fn (*SQLiteBase, ?*sqlite.Statement) callconv(.c) c_int;
+    pub const sqlite3_stmt_isexplain = *const fn (*SQLiteBase, ?*sqlite.Statement) callconv(.c) c_int;
+    pub const sqlite3_stmt_explain = *const fn (*SQLiteBase, ?*sqlite.Statement, c_int) callconv(.c) c_int;
+    pub const sqlite3_stmt_busy = *const fn (*SQLiteBase, ?*sqlite.Statement) callconv(.c) c_int;
+    pub const sqlite3_bind_blob = *const fn (*SQLiteBase, ?*sqlite.Statement, c_int, ?*const anyopaque, c_int, ?*const fn (?*anyopaque) callconv(.c) void) callconv(.c) c_int;
+    pub const sqlite3_bind_blob64 = *const fn (*SQLiteBase, ?*sqlite.Statement, c_int, ?*const anyopaque, u64, ?*const fn (?*anyopaque) callconv(.c) void) callconv(.c) c_int;
+    pub const sqlite3_bind_double = *const fn (*SQLiteBase, ?*sqlite.Statement, c_int, f64) callconv(.c) c_int;
+    pub const sqlite3_bind_int = *const fn (*SQLiteBase, ?*sqlite.Statement, c_int, c_int) callconv(.c) c_int;
+    pub const sqlite3_bind_int64 = *const fn (*SQLiteBase, ?*sqlite.Statement, c_int, i64) callconv(.c) c_int;
+    pub const sqlite3_bind_null = *const fn (*SQLiteBase, ?*sqlite.Statement, c_int) callconv(.c) c_int;
+    pub const sqlite3_bind_text = *const fn (*SQLiteBase, ?*sqlite.Statement, c_int, [*c]const u8, c_int, ?*const fn (?*anyopaque) callconv(.c) void) callconv(.c) c_int;
+    pub const sqlite3_bind_text16 = *const fn (*SQLiteBase, ?*sqlite.Statement, c_int, ?*const anyopaque, c_int, ?*const fn (?*anyopaque) callconv(.c) void) callconv(.c) c_int;
+    pub const sqlite3_bind_text64 = *const fn (*SQLiteBase, ?*sqlite.Statement, c_int, [*c]const u8, u64, ?*const fn (?*anyopaque) callconv(.c) void, u8) callconv(.c) c_int;
+    pub const sqlite3_bind_value = *const fn (*SQLiteBase, ?*sqlite.Statement, c_int, ?*const sqlite.Value) callconv(.c) c_int;
+    pub const sqlite3_bind_pointer = *const fn (*SQLiteBase, ?*sqlite.Statement, c_int, ?*anyopaque, [*c]const u8, ?*const fn (?*anyopaque) callconv(.c) void) callconv(.c) c_int;
+    pub const sqlite3_bind_zeroblob = *const fn (*SQLiteBase, ?*sqlite.Statement, c_int, c_int) callconv(.c) c_int;
+    pub const sqlite3_bind_zeroblob64 = *const fn (*SQLiteBase, ?*sqlite.Statement, c_int, u64) callconv(.c) c_int;
+    pub const sqlite3_bind_parameter_count = *const fn (*SQLiteBase, ?*sqlite.Statement) callconv(.c) c_int;
+    pub const sqlite3_bind_parameter_name = *const fn (*SQLiteBase, ?*sqlite.Statement, c_int) callconv(.c) [*c]const u8;
+    pub const sqlite3_bind_parameter_index = *const fn (*SQLiteBase, ?*sqlite.Statement, [*c]const u8) callconv(.c) c_int;
+    pub const sqlite3_clear_bindings = *const fn (*SQLiteBase, ?*sqlite.Statement) callconv(.c) c_int;
+    pub const sqlite3_column_count = *const fn (*SQLiteBase, ?*sqlite.Statement) callconv(.c) c_int;
+    pub const sqlite3_column_name = *const fn (*SQLiteBase, ?*sqlite.Statement, c_int) callconv(.c) [*c]const u8;
+    pub const sqlite3_column_name16 = *const fn (*SQLiteBase, ?*sqlite.Statement, c_int) callconv(.c) ?*const anyopaque;
+    pub const sqlite3_column_decltype = *const fn (*SQLiteBase, ?*sqlite.Statement, c_int) callconv(.c) [*c]const u8;
+    pub const sqlite3_column_decltype16 = *const fn (*SQLiteBase, ?*sqlite.Statement, c_int) callconv(.c) ?*const anyopaque;
+    pub const sqlite3_step = *const fn (*SQLiteBase, ?*sqlite.Statement) callconv(.c) c_int;
+    pub const sqlite3_data_count = *const fn (*SQLiteBase, ?*sqlite.Statement) callconv(.c) c_int;
+    pub const sqlite3_column_blob = *const fn (*SQLiteBase, ?*sqlite.Statement, c_int) callconv(.c) ?*const anyopaque;
+    pub const sqlite3_column_double = *const fn (*SQLiteBase, ?*sqlite.Statement, c_int) callconv(.c) f64;
+    pub const sqlite3_column_int = *const fn (*SQLiteBase, ?*sqlite.Statement, c_int) callconv(.c) c_int;
+    pub const sqlite3_column_int64 = *const fn (*SQLiteBase, ?*sqlite.Statement, c_int) callconv(.c) i64;
+    pub const sqlite3_column_text = *const fn (*SQLiteBase, ?*sqlite.Statement, c_int) callconv(.c) [*c]const u8;
+    pub const sqlite3_column_text16 = *const fn (*SQLiteBase, ?*sqlite.Statement, c_int) callconv(.c) ?*const anyopaque;
+    pub const sqlite3_column_value = *const fn (*SQLiteBase, ?*sqlite.Statement, c_int) callconv(.c) ?*sqlite.Value;
+    pub const sqlite3_column_bytes = *const fn (*SQLiteBase, ?*sqlite.Statement, c_int) callconv(.c) c_int;
+    pub const sqlite3_column_bytes16 = *const fn (*SQLiteBase, ?*sqlite.Statement, c_int) callconv(.c) c_int;
+    pub const sqlite3_column_type = *const fn (*SQLiteBase, ?*sqlite.Statement, c_int) callconv(.c) c_int;
+    pub const sqlite3_finalize = *const fn (*SQLiteBase, ?*sqlite.Statement) callconv(.c) c_int;
+    pub const sqlite3_reset = *const fn (*SQLiteBase, ?*sqlite.Statement) callconv(.c) c_int;
+    pub const sqlite3_create_function = *const fn (*SQLiteBase, ?*sqlite.Database, [*c]const u8, c_int, c_int, ?*anyopaque, ?*const fn (?*sqlite.Context, c_int, [*c]?*sqlite.Value) callconv(.c) void, ?*const fn (?*sqlite.Context, c_int, [*c]?*sqlite.Value) callconv(.c) void, ?*const fn (?*sqlite.Context) callconv(.c) void) callconv(.c) c_int;
+    pub const sqlite3_create_function16 = *const fn (*SQLiteBase, ?*sqlite.Database, ?*const anyopaque, c_int, c_int, ?*anyopaque, ?*const fn (?*sqlite.Context, c_int, [*c]?*sqlite.Value) callconv(.c) void, ?*const fn (?*sqlite.Context, c_int, [*c]?*sqlite.Value) callconv(.c) void, ?*const fn (?*sqlite.Context) callconv(.c) void) callconv(.c) c_int;
+    pub const sqlite3_create_function_v2 = *const fn (*SQLiteBase, ?*sqlite.Database, [*c]const u8, c_int, c_int, ?*anyopaque, ?*const fn (?*sqlite.Context, c_int, [*c]?*sqlite.Value) callconv(.c) void, ?*const fn (?*sqlite.Context, c_int, [*c]?*sqlite.Value) callconv(.c) void, ?*const fn (?*sqlite.Context) callconv(.c) void, ?*const fn (?*anyopaque) callconv(.c) void) callconv(.c) c_int;
+    pub const sqlite3_create_window_function = *const fn (*SQLiteBase, ?*sqlite.Database, [*c]const u8, c_int, c_int, ?*anyopaque, ?*const fn (?*sqlite.Context, c_int, [*c]?*sqlite.Value) callconv(.c) void, ?*const fn (?*sqlite.Context) callconv(.c) void, ?*const fn (?*sqlite.Context) callconv(.c) void, ?*const fn (?*sqlite.Context, c_int, [*c]?*sqlite.Value) callconv(.c) void, ?*const fn (?*anyopaque) callconv(.c) void) callconv(.c) c_int;
+    pub const sqlite3_aggregate_count = *const fn (*SQLiteBase, ?*sqlite.Context) callconv(.c) c_int;
+    pub const sqlite3_expired = *const fn (*SQLiteBase, ?*sqlite.Statement) callconv(.c) c_int;
+    pub const sqlite3_transfer_bindings = *const fn (*SQLiteBase, ?*sqlite.Statement, ?*sqlite.Statement) callconv(.c) c_int;
+    pub const sqlite3_global_recover = *const fn (*SQLiteBase) callconv(.c) c_int;
+    pub const sqlite3_thread_cleanup = *const fn (*SQLiteBase) callconv(.c) void;
+    pub const sqlite3_memory_alarm = *const fn (*SQLiteBase, ?*const fn (?*anyopaque, i64, c_int) callconv(.c) void, ?*anyopaque, i64) callconv(.c) c_int;
+    pub const sqlite3_value_blob = *const fn (*SQLiteBase, ?*sqlite.Value) callconv(.c) ?*const anyopaque;
+    pub const sqlite3_value_double = *const fn (*SQLiteBase, ?*sqlite.Value) callconv(.c) f64;
+    pub const sqlite3_value_int = *const fn (*SQLiteBase, ?*sqlite.Value) callconv(.c) c_int;
+    pub const sqlite3_value_int64 = *const fn (*SQLiteBase, ?*sqlite.Value) callconv(.c) i64;
+    pub const sqlite3_value_pointer = *const fn (*SQLiteBase, ?*sqlite.Value, [*c]const u8) callconv(.c) ?*anyopaque;
+    pub const sqlite3_value_text = *const fn (*SQLiteBase, ?*sqlite.Value) callconv(.c) [*c]const u8;
+    pub const sqlite3_value_text16 = *const fn (*SQLiteBase, ?*sqlite.Value) callconv(.c) ?*const anyopaque;
+    pub const sqlite3_value_text16le = *const fn (*SQLiteBase, ?*sqlite.Value) callconv(.c) ?*const anyopaque;
+    pub const sqlite3_value_text16be = *const fn (*SQLiteBase, ?*sqlite.Value) callconv(.c) ?*const anyopaque;
+    pub const sqlite3_value_bytes = *const fn (*SQLiteBase, ?*sqlite.Value) callconv(.c) c_int;
+    pub const sqlite3_value_bytes16 = *const fn (*SQLiteBase, ?*sqlite.Value) callconv(.c) c_int;
+    pub const sqlite3_value_type = *const fn (*SQLiteBase, ?*sqlite.Value) callconv(.c) c_int;
+    pub const sqlite3_value_numeric_type = *const fn (*SQLiteBase, ?*sqlite.Value) callconv(.c) c_int;
+    pub const sqlite3_value_nochange = *const fn (*SQLiteBase, ?*sqlite.Value) callconv(.c) c_int;
+    pub const sqlite3_value_frombind = *const fn (*SQLiteBase, ?*sqlite.Value) callconv(.c) c_int;
+    pub const sqlite3_value_encoding = *const fn (*SQLiteBase, ?*sqlite.Value) callconv(.c) c_int;
+    pub const sqlite3_value_subtype = *const fn (*SQLiteBase, ?*sqlite.Value) callconv(.c) c_uint;
+    pub const sqlite3_value_dup = *const fn (*SQLiteBase, ?*const sqlite.Value) callconv(.c) ?*sqlite.Value;
+    pub const sqlite3_value_free = *const fn (*SQLiteBase, ?*sqlite.Value) callconv(.c) void;
+    pub const sqlite3_aggregate_context = *const fn (*SQLiteBase, ?*sqlite.Context, c_int) callconv(.c) ?*anyopaque;
+    pub const sqlite3_user_data = *const fn (*SQLiteBase, ?*sqlite.Context) callconv(.c) ?*anyopaque;
+    pub const sqlite3_context_db_handle = *const fn (*SQLiteBase, ?*sqlite.Context) callconv(.c) ?*sqlite.Database;
+    pub const sqlite3_get_auxdata = *const fn (*SQLiteBase, ?*sqlite.Context, c_int) callconv(.c) ?*anyopaque;
+    pub const sqlite3_set_auxdata = *const fn (*SQLiteBase, ?*sqlite.Context, c_int, ?*anyopaque, ?*const fn (?*anyopaque) callconv(.c) void) callconv(.c) void;
+    pub const sqlite3_get_clientdata = *const fn (*SQLiteBase, ?*sqlite.Database, [*c]const u8) callconv(.c) ?*anyopaque;
+    pub const sqlite3_set_clientdata = *const fn (*SQLiteBase, ?*sqlite.Database, [*c]const u8, ?*anyopaque, ?*const fn (?*anyopaque) callconv(.c) void) callconv(.c) c_int;
+    pub const sqlite3_result_blob = *const fn (*SQLiteBase, ?*sqlite.Context, ?*const anyopaque, c_int, ?*const fn (?*anyopaque) callconv(.c) void) callconv(.c) void;
+    pub const sqlite3_result_blob64 = *const fn (*SQLiteBase, ?*sqlite.Context, ?*const anyopaque, u64, ?*const fn (?*anyopaque) callconv(.c) void) callconv(.c) void;
+    pub const sqlite3_result_double = *const fn (*SQLiteBase, ?*sqlite.Context, f64) callconv(.c) void;
+    pub const sqlite3_result_error = *const fn (*SQLiteBase, ?*sqlite.Context, [*c]const u8, c_int) callconv(.c) void;
+    pub const sqlite3_result_error16 = *const fn (*SQLiteBase, ?*sqlite.Context, ?*const anyopaque, c_int) callconv(.c) void;
+    pub const sqlite3_result_error_toobig = *const fn (*SQLiteBase, ?*sqlite.Context) callconv(.c) void;
+    pub const sqlite3_result_error_nomem = *const fn (*SQLiteBase, ?*sqlite.Context) callconv(.c) void;
+    pub const sqlite3_result_error_code = *const fn (*SQLiteBase, ?*sqlite.Context, c_int) callconv(.c) void;
+    pub const sqlite3_result_int = *const fn (*SQLiteBase, ?*sqlite.Context, c_int) callconv(.c) void;
+    pub const sqlite3_result_int64 = *const fn (*SQLiteBase, ?*sqlite.Context, i64) callconv(.c) void;
+    pub const sqlite3_result_null = *const fn (*SQLiteBase, ?*sqlite.Context) callconv(.c) void;
+    pub const sqlite3_result_text = *const fn (*SQLiteBase, ?*sqlite.Context, [*c]const u8, c_int, ?*const fn (?*anyopaque) callconv(.c) void) callconv(.c) void;
+    pub const sqlite3_result_text64 = *const fn (*SQLiteBase, ?*sqlite.Context, [*c]const u8, u64, ?*const fn (?*anyopaque) callconv(.c) void, u8) callconv(.c) void;
+    pub const sqlite3_result_text16 = *const fn (*SQLiteBase, ?*sqlite.Context, ?*const anyopaque, c_int, ?*const fn (?*anyopaque) callconv(.c) void) callconv(.c) void;
+    pub const sqlite3_result_text16le = *const fn (*SQLiteBase, ?*sqlite.Context, ?*const anyopaque, c_int, ?*const fn (?*anyopaque) callconv(.c) void) callconv(.c) void;
+    pub const sqlite3_result_text16be = *const fn (*SQLiteBase, ?*sqlite.Context, ?*const anyopaque, c_int, ?*const fn (?*anyopaque) callconv(.c) void) callconv(.c) void;
+    pub const sqlite3_result_value = *const fn (*SQLiteBase, ?*sqlite.Context, ?*sqlite.Value) callconv(.c) void;
+    pub const sqlite3_result_pointer = *const fn (*SQLiteBase, ?*sqlite.Context, ?*anyopaque, [*c]const u8, ?*const fn (?*anyopaque) callconv(.c) void) callconv(.c) void;
+    pub const sqlite3_result_zeroblob = *const fn (*SQLiteBase, ?*sqlite.Context, c_int) callconv(.c) void;
+    pub const sqlite3_result_zeroblob64 = *const fn (*SQLiteBase, ?*sqlite.Context, u64) callconv(.c) c_int;
+    pub const sqlite3_result_subtype = *const fn (*SQLiteBase, ?*sqlite.Context, c_uint) callconv(.c) void;
+    pub const sqlite3_create_collation = *const fn (*SQLiteBase, ?*sqlite.Database, [*c]const u8, c_int, ?*anyopaque, ?*const fn (?*anyopaque, c_int, ?*const anyopaque, c_int, ?*const anyopaque) callconv(.c) c_int) callconv(.c) c_int;
+    pub const sqlite3_create_collation_v2 = *const fn (*SQLiteBase, ?*sqlite.Database, [*c]const u8, c_int, ?*anyopaque, ?*const fn (?*anyopaque, c_int, ?*const anyopaque, c_int, ?*const anyopaque) callconv(.c) c_int, ?*const fn (?*anyopaque) callconv(.c) void) callconv(.c) c_int;
+    pub const sqlite3_create_collation16 = *const fn (*SQLiteBase, ?*sqlite.Database, ?*const anyopaque, c_int, ?*anyopaque, ?*const fn (?*anyopaque, c_int, ?*const anyopaque, c_int, ?*const anyopaque) callconv(.c) c_int) callconv(.c) c_int;
+    pub const sqlite3_collation_needed = *const fn (*SQLiteBase, ?*sqlite.Database, ?*anyopaque, ?*const fn (?*anyopaque, ?*sqlite.Database, eTextRep: c_int, [*c]const u8) callconv(.c) void) callconv(.c) c_int;
+    pub const sqlite3_collation_needed16 = *const fn (*SQLiteBase, ?*sqlite.Database, ?*anyopaque, ?*const fn (?*anyopaque, ?*sqlite.Database, eTextRep: c_int, ?*const anyopaque) callconv(.c) void) callconv(.c) c_int;
+    pub const sqlite3_sleep = *const fn (*SQLiteBase, c_int) callconv(.c) c_int;
+    pub const sqlite3_get_autocommit = *const fn (*SQLiteBase, ?*sqlite.Database) callconv(.c) c_int;
+    pub const sqlite3_db_handle = *const fn (*SQLiteBase, ?*sqlite.Statement) callconv(.c) ?*sqlite.Database;
+    pub const sqlite3_db_name = *const fn (*SQLiteBase, ?*sqlite.Database, c_int) callconv(.c) [*c]const u8;
+    pub const sqlite3_db_filename = *const fn (*SQLiteBase, ?*sqlite.Database, [*c]const u8) callconv(.c) [*c]const u8;
+    pub const sqlite3_db_readonly = *const fn (*SQLiteBase, ?*sqlite.Database, [*c]const u8) callconv(.c) c_int;
+    pub const sqlite3_txn_state = *const fn (*SQLiteBase, ?*sqlite.Database, [*c]const u8) callconv(.c) c_int;
+    pub const sqlite3_next_stmt = *const fn (*SQLiteBase, ?*sqlite.Database, ?*sqlite.Statement) callconv(.c) ?*sqlite.Statement;
+    pub const sqlite3_commit_hook = *const fn (*SQLiteBase, ?*sqlite.Database, ?*const fn (?*anyopaque) callconv(.c) c_int, ?*anyopaque) callconv(.c) ?*anyopaque;
+    pub const sqlite3_rollback_hook = *const fn (*SQLiteBase, ?*sqlite.Database, ?*const fn (?*anyopaque) callconv(.c) void, ?*anyopaque) callconv(.c) ?*anyopaque;
+    pub const sqlite3_autovacuum_pages = *const fn (*SQLiteBase, ?*sqlite.Database, ?*const fn (?*anyopaque, [*c]const u8, c_uint, c_uint, c_uint) callconv(.c) c_uint, ?*anyopaque, ?*const fn (?*anyopaque) callconv(.c) void) callconv(.c) c_int;
+    pub const sqlite3_update_hook = *const fn (*SQLiteBase, ?*sqlite.Database, ?*const fn (?*anyopaque, c_int, [*c]const u8, [*c]const u8, i64) callconv(.c) void, ?*anyopaque) callconv(.c) ?*anyopaque;
+    pub const sqlite3_enable_shared_cache = *const fn (*SQLiteBase, c_int) callconv(.c) c_int;
+    pub const sqlite3_release_memory = *const fn (*SQLiteBase, c_int) callconv(.c) c_int;
+    pub const sqlite3_db_release_memory = *const fn (*SQLiteBase, ?*sqlite.Database) callconv(.c) c_int;
+    pub const sqlite3_soft_heap_limit64 = *const fn (*SQLiteBase, i64) callconv(.c) i64;
+    pub const sqlite3_hard_heap_limit64 = *const fn (*SQLiteBase, i64) callconv(.c) i64;
+    pub const sqlite3_soft_heap_limit = *const fn (*SQLiteBase, c_int) callconv(.c) void;
+    pub const sqlite3_table_column_metadata = *const fn (*SQLiteBase, ?*sqlite.Database, [*c]const u8, [*c]const u8, [*c]const u8, [*c][*c]const u8, [*c][*c]const u8, [*c]c_int, [*c]c_int, [*c]c_int) callconv(.c) c_int;
+    pub const sqlite3_create_module = *const fn (*SQLiteBase, ?*sqlite.Database, [*c]const u8, ?*const anyopaque, ?*anyopaque) callconv(.c) c_int;
+    pub const sqlite3_create_module_v2 = *const fn (*SQLiteBase, ?*sqlite.Database, [*c]const u8, ?*const anyopaque, ?*anyopaque, ?*const fn (?*anyopaque) callconv(.c) void) callconv(.c) c_int;
+    pub const sqlite3_drop_modules = *const fn (*SQLiteBase, ?*sqlite.Database, [*c][*c]const u8) callconv(.c) c_int;
+    pub const sqlite3_declare_vtab = *const fn (*SQLiteBase, ?*sqlite.Database, [*c]const u8) callconv(.c) c_int;
+    pub const sqlite3_overload_function = *const fn (*SQLiteBase, ?*sqlite.Database, [*c]const u8, c_int) callconv(.c) c_int;
+    pub const sqlite3_blob_open = *const fn (*SQLiteBase, ?*sqlite.Database, [*c]const u8, [*c]const u8, [*c]const u8, i64, c_int, [*c]?*sqlite.Blob) callconv(.c) c_int;
+    pub const sqlite3_blob_reopen = *const fn (*SQLiteBase, ?*sqlite.Blob, i64) callconv(.c) c_int;
+    pub const sqlite3_blob_close = *const fn (*SQLiteBase, ?*sqlite.Blob) callconv(.c) c_int;
+    pub const sqlite3_blob_bytes = *const fn (*SQLiteBase, ?*sqlite.Blob) callconv(.c) c_int;
+    pub const sqlite3_blob_read = *const fn (*SQLiteBase, ?*sqlite.Blob, ?*anyopaque, c_int, c_int) callconv(.c) c_int;
+    pub const sqlite3_blob_write = *const fn (*SQLiteBase, ?*sqlite.Blob, ?*const anyopaque, c_int, c_int) callconv(.c) c_int;
+    pub const sqlite3_mutex_alloc = *const fn (*SQLiteBase, c_int) callconv(.c) ?*sqlite.Mutex;
+    pub const sqlite3_mutex_free = *const fn (*SQLiteBase, ?*sqlite.Mutex) callconv(.c) void;
+    pub const sqlite3_mutex_enter = *const fn (*SQLiteBase, ?*sqlite.Mutex) callconv(.c) void;
+    pub const sqlite3_mutex_try = *const fn (*SQLiteBase, ?*sqlite.Mutex) callconv(.c) c_int;
+    pub const sqlite3_mutex_leave = *const fn (*SQLiteBase, ?*sqlite.Mutex) callconv(.c) void;
+    pub const sqlite3_db_mutex = *const fn (*SQLiteBase, ?*sqlite.Database) callconv(.c) ?*sqlite.Mutex;
+    pub const sqlite3_file_control = *const fn (*SQLiteBase, ?*sqlite.Database, [*c]const u8, c_int, ?*anyopaque) callconv(.c) c_int;
+    pub const sqlite3_keyword_count = *const fn (*SQLiteBase) callconv(.c) c_int;
+    pub const sqlite3_keyword_name = *const fn (*SQLiteBase, c_int, [*c][*c]const u8, [*c]c_int) callconv(.c) c_int;
+    pub const sqlite3_keyword_check = *const fn (*SQLiteBase, [*c]const u8, c_int) callconv(.c) c_int;
+    pub const sqlite3_str_new = *const fn (*SQLiteBase, ?*sqlite.Database) callconv(.c) ?*sqlite.Str;
+    pub const sqlite3_str_finish = *const fn (*SQLiteBase, ?*sqlite.Str) callconv(.c) [*c]u8;
+    pub const sqlite3_str_append = *const fn (*SQLiteBase, ?*sqlite.Str, [*c]const u8, c_int) callconv(.c) void;
+    pub const sqlite3_str_appendall = *const fn (*SQLiteBase, ?*sqlite.Str, [*c]const u8) callconv(.c) void;
+    pub const sqlite3_str_appendchar = *const fn (*SQLiteBase, ?*sqlite.Str, c_int, u8) callconv(.c) void;
+    pub const sqlite3_str_reset = *const fn (*SQLiteBase, ?*sqlite.Str) callconv(.c) void;
+    pub const sqlite3_str_errcode = *const fn (*SQLiteBase, ?*sqlite.Str) callconv(.c) c_int;
+    pub const sqlite3_str_length = *const fn (*SQLiteBase, ?*sqlite.Str) callconv(.c) c_int;
+    pub const sqlite3_str_value = *const fn (*SQLiteBase, ?*sqlite.Str) callconv(.c) [*c]u8;
+    pub const sqlite3_status = *const fn (*SQLiteBase, c_int, [*c]c_int, [*c]c_int, c_int) callconv(.c) c_int;
+    pub const sqlite3_status64 = *const fn (*SQLiteBase, c_int, [*c]i64, [*c]i64, c_int) callconv(.c) c_int;
+    pub const sqlite3_db_status = *const fn (*SQLiteBase, ?*sqlite.Database, c_int, [*c]c_int, [*c]c_int, c_int) callconv(.c) c_int;
+    pub const sqlite3_stmt_status = *const fn (*SQLiteBase, ?*sqlite.Statement, c_int, c_int) callconv(.c) c_int;
+    pub const sqlite3_backup_init = *const fn (*SQLiteBase, ?*sqlite.Database, [*c]const u8, ?*sqlite.Database, [*c]const u8) callconv(.c) ?*sqlite.Backup;
+    pub const sqlite3_backup_step = *const fn (*SQLiteBase, ?*sqlite.Backup, c_int) callconv(.c) c_int;
+    pub const sqlite3_backup_finish = *const fn (*SQLiteBase, ?*sqlite.Backup) callconv(.c) c_int;
+    pub const sqlite3_backup_remaining = *const fn (*SQLiteBase, ?*sqlite.Backup) callconv(.c) c_int;
+    pub const sqlite3_backup_pagecount = *const fn (*SQLiteBase, ?*sqlite.Backup) callconv(.c) c_int;
+    pub const sqlite3_stricmp = *const fn (*SQLiteBase, [*c]const u8, [*c]const u8) callconv(.c) c_int;
+    pub const sqlite3_strnicmp = *const fn (*SQLiteBase, [*c]const u8, [*c]const u8, c_int) callconv(.c) c_int;
+    pub const sqlite3_strglob = *const fn (*SQLiteBase, [*c]const u8, [*c]const u8) callconv(.c) c_int;
+    pub const sqlite3_strlike = *const fn (*SQLiteBase, [*c]const u8, [*c]const u8, c_uint) callconv(.c) c_int;
+    pub const sqlite3_wal_hook = *const fn (*SQLiteBase, ?*sqlite.Database, ?*const fn (?*anyopaque, ?*sqlite.Database, [*c]const u8, c_int) callconv(.c) c_int, ?*anyopaque) callconv(.c) ?*anyopaque;
+    pub const sqlite3_wal_autocheckpoint = *const fn (*SQLiteBase, ?*sqlite.Database, c_int) callconv(.c) c_int;
+    pub const sqlite3_wal_checkpoint = *const fn (*SQLiteBase, ?*sqlite.Database, [*c]const u8) callconv(.c) c_int;
+    pub const sqlite3_wal_checkpoint_v2 = *const fn (*SQLiteBase, ?*sqlite.Database, [*c]const u8, c_int, [*c]c_int, [*c]c_int) callconv(.c) c_int;
+    pub const sqlite3_vtab_on_conflict = *const fn (*SQLiteBase, ?*sqlite.Database) callconv(.c) c_int;
+    pub const sqlite3_vtab_nochange = *const fn (*SQLiteBase, ?*sqlite.Context) callconv(.c) c_int;
+    pub const sqlite3_vtab_collation = *const fn (*SQLiteBase, ?*anyopaque, c_int) callconv(.c) [*c]const u8;
+    pub const sqlite3_vtab_distinct = *const fn (*SQLiteBase, ?*anyopaque) callconv(.c) c_int;
+    pub const sqlite3_vtab_in = *const fn (*SQLiteBase, ?*anyopaque, c_int, c_int) callconv(.c) c_int;
+    pub const sqlite3_vtab_in_first = *const fn (*SQLiteBase, ?*sqlite.Value, [*c]?*sqlite.Value) callconv(.c) c_int;
+    pub const sqlite3_vtab_in_next = *const fn (*SQLiteBase, ?*sqlite.Value, [*c]?*sqlite.Value) callconv(.c) c_int;
+    pub const sqlite3_vtab_rhs_value = *const fn (*SQLiteBase, ?*anyopaque, c_int, [*c]?*sqlite.Value) callconv(.c) c_int;
+    pub const sqlite3_db_cacheflush = *const fn (*SQLiteBase, ?*sqlite.Database) callconv(.c) c_int;
+    pub const sqlite3_system_errno = *const fn (*SQLiteBase, ?*sqlite.Database) callconv(.c) c_int;
+    pub const sqlite3_serialize = *const fn (*SQLiteBase, ?*sqlite.Database, [*c]const u8, [*c]i64, c_uint) callconv(.c) [*c]u8;
+    pub const sqlite3_deserialize = *const fn (*SQLiteBase, ?*sqlite.Database, [*c]const u8, [*c]u8, i64, i64, c_uint) callconv(.c) c_int;
+    pub const sqlite_vmprintf = *const fn (*SQLiteBase, [*c]const u8, *anyopaque) callconv(.c) [*c]u8;
+    pub const sqlite_vsnprintf = *const fn (*SQLiteBase, c_int, [*c]u8, [*c]const u8, *anyopaque) callconv(.c) [*c]u8;
+    pub const sqlite_str_vappendf = *const fn (*SQLiteBase, ?*sqlite.Str, [*c]const u8, *anyopaque) callconv(.c) void;
+    pub const sqlite_vlog = *const fn (*SQLiteBase, c_int, [*c]const u8, *anyopaque) callconv(.c) void;
+    pub const sqlite_db_vconfig = *const fn (*SQLiteBase, ?*sqlite.Database, c_int, *anyopaque) callconv(.c) c_int;
+    pub const sqlite_vtab_vconfig = *const fn (*SQLiteBase, ?*sqlite.Database, c_int, *anyopaque) callconv(.c) c_int;
+    pub const sqlite_config = *const fn (*SQLiteBase, c_int) callconv(.c) c_int;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -219,5 +771,1385 @@ pub const SQLiteBase = opaque {
     /// The version of SQLite in the library, "3.49.1" for instance.
     pub fn GetSQLiteVersion(self: *SQLiteBase) [*:0]const u8 {
         return libraries.call(self, LVO.GetSQLiteVersion, Fn.GetSQLiteVersion, .{});
+    }
+
+    /// An SQL function of the caller's made, or replaced, for one database: `hook` called with each call - or each row and the end, for an SQL_AGGREGATE -, a Context as its object and a FunctionMessage; a null hook takes the function away.
+    pub fn CreateSQLFunction(self: *SQLiteBase, database: ?*sqlite.Database, name: [*:0]const u8, arguments: i32, flags: u32, hook: ?*utility.Hook) i32 {
+        return libraries.call(self, LVO.CreateSQLFunction, Fn.CreateSQLFunction, .{ database, name, arguments, flags, hook });
+    }
+
+    /// Memory of `bytes` bytes, zeroed, kept for one aggregate's run from its first step to its end; null without memory.
+    pub fn GetSQLAggregate(self: *SQLiteBase, context: ?*sqlite.Context, bytes: i32) ?*anyopaque {
+        return libraries.call(self, LVO.GetSQLAggregate, Fn.GetSQLAggregate, .{ context, bytes });
+    }
+
+    /// What a value holds: SQLITE_INTEGER, SQLITE_FLOAT, SQLITE_TEXT, SQLITE_BLOB or SQLITE_NULL.
+    pub fn GetSQLValueType(self: *SQLiteBase, value: ?*sqlite.Value) i32 {
+        return libraries.call(self, LVO.GetSQLValueType, Fn.GetSQLValueType, .{value});
+    }
+
+    /// A value as a whole number.
+    pub fn GetSQLValueInteger(self: *SQLiteBase, value: ?*sqlite.Value) i64 {
+        return libraries.call(self, LVO.GetSQLValueInteger, Fn.GetSQLValueInteger, .{value});
+    }
+
+    /// A value as a floating-point number.
+    pub fn GetSQLValueNumber(self: *SQLiteBase, value: ?*sqlite.Value) f64 {
+        return libraries.call(self, LVO.GetSQLValueNumber, Fn.GetSQLValueNumber, .{value});
+    }
+
+    /// A value as text, its bytes into `length`; null for NULL.
+    pub fn GetSQLValueText(self: *SQLiteBase, value: ?*sqlite.Value, length: ?*i32) ?[*:0]const u8 {
+        return libraries.call(self, LVO.GetSQLValueText, Fn.GetSQLValueText, .{ value, length });
+    }
+
+    /// A value as bytes, their count into `length`; null for NULL or none.
+    pub fn GetSQLValueBlob(self: *SQLiteBase, value: ?*sqlite.Value, length: ?*i32) ?*const anyopaque {
+        return libraries.call(self, LVO.GetSQLValueBlob, Fn.GetSQLValueBlob, .{ value, length });
+    }
+
+    /// A function's answer: a whole number.
+    pub fn SetSQLResultInteger(self: *SQLiteBase, context: ?*sqlite.Context, value: i64) void {
+        return libraries.call(self, LVO.SetSQLResultInteger, Fn.SetSQLResultInteger, .{ context, value });
+    }
+
+    /// A function's answer: a floating-point number.
+    pub fn SetSQLResultNumber(self: *SQLiteBase, context: ?*sqlite.Context, value: f64) void {
+        return libraries.call(self, LVO.SetSQLResultNumber, Fn.SetSQLResultNumber, .{ context, value });
+    }
+
+    /// A function's answer: text, `length` bytes or SQL_TERMINATED, copied.
+    pub fn SetSQLResultText(self: *SQLiteBase, context: ?*sqlite.Context, text: [*]const u8, length: i32) void {
+        return libraries.call(self, LVO.SetSQLResultText, Fn.SetSQLResultText, .{ context, text, length });
+    }
+
+    /// A function's answer: `length` bytes, copied; null for that many zero bytes.
+    pub fn SetSQLResultBlob(self: *SQLiteBase, context: ?*sqlite.Context, data: ?*const anyopaque, length: i32) void {
+        return libraries.call(self, LVO.SetSQLResultBlob, Fn.SetSQLResultBlob, .{ context, data, length });
+    }
+
+    /// A function's answer: NULL.
+    pub fn SetSQLResultNull(self: *SQLiteBase, context: ?*sqlite.Context) void {
+        return libraries.call(self, LVO.SetSQLResultNull, Fn.SetSQLResultNull, .{context});
+    }
+
+    /// A function's answer: a failure with `message` and `code` (SQLITE_ERROR when 0), which the statement stops with.
+    pub fn SetSQLResultError(self: *SQLiteBase, context: ?*sqlite.Context, message: [*:0]const u8, code: i32) void {
+        return libraries.call(self, LVO.SetSQLResultError, Fn.SetSQLResultError, .{ context, message, code });
+    }
+
+    /// A collation of the caller's made, or replaced, for one database: `hook` called with a CollationMessage to order two texts; a null hook takes it away.
+    pub fn CreateSQLCollation(self: *SQLiteBase, database: ?*sqlite.Database, name: [*:0]const u8, hook: ?*utility.Hook) i32 {
+        return libraries.call(self, LVO.CreateSQLCollation, Fn.CreateSQLCollation, .{ database, name, hook });
+    }
+
+    /// One database copied whole into another, page by page: `source_name` of `source` over `name` of `database` ("main" for null).
+    pub fn BackupSQLDatabase(self: *SQLiteBase, database: ?*sqlite.Database, name: ?[*:0]const u8, source: ?*sqlite.Database, source_name: ?[*:0]const u8) i32 {
+        return libraries.call(self, LVO.BackupSQLDatabase, Fn.BackupSQLDatabase, .{ database, name, source, source_name });
+    }
+
+    /// A blob of a row opened to be read, and written with SQL_BLOB_WRITE, in place; SQLITE_OK, the blob in `blob`.
+    pub fn OpenSQLBlob(self: *SQLiteBase, database: ?*sqlite.Database, schema: ?[*:0]const u8, table: [*:0]const u8, column: [*:0]const u8, row: i64, flags: u32, blob: *?*sqlite.Blob) i32 {
+        return libraries.call(self, LVO.OpenSQLBlob, Fn.OpenSQLBlob, .{ database, schema, table, column, row, flags, blob });
+    }
+
+    /// `length` bytes of a blob from `offset` read into `buffer`.
+    pub fn ReadSQLBlob(self: *SQLiteBase, blob: ?*sqlite.Blob, buffer: *anyopaque, length: i32, offset: i32) i32 {
+        return libraries.call(self, LVO.ReadSQLBlob, Fn.ReadSQLBlob, .{ blob, buffer, length, offset });
+    }
+
+    /// `length` bytes written into a blob at `offset`; its size stays.
+    pub fn WriteSQLBlob(self: *SQLiteBase, blob: ?*sqlite.Blob, data: *const anyopaque, length: i32, offset: i32) i32 {
+        return libraries.call(self, LVO.WriteSQLBlob, Fn.WriteSQLBlob, .{ blob, data, length, offset });
+    }
+
+    /// How many bytes a blob has.
+    pub fn GetSQLBlobSize(self: *SQLiteBase, blob: ?*sqlite.Blob) i32 {
+        return libraries.call(self, LVO.GetSQLBlobSize, Fn.GetSQLBlobSize, .{blob});
+    }
+
+    /// A blob moved to the same column of another row.
+    pub fn MoveSQLBlob(self: *SQLiteBase, blob: ?*sqlite.Blob, row: i64) i32 {
+        return libraries.call(self, LVO.MoveSQLBlob, Fn.MoveSQLBlob, .{ blob, row });
+    }
+
+    /// A blob closed; SQLITE_OK, or the failure of a write it held back.
+    pub fn CloseSQLBlob(self: *SQLiteBase, blob: ?*sqlite.Blob) i32 {
+        return libraries.call(self, LVO.CloseSQLBlob, Fn.CloseSQLBlob, .{blob});
+    }
+
+    /// SQLite's sqlite3_libversion: Run-Time Library Version Numbers.
+    pub fn sqlite3_libversion(self: *SQLiteBase) [*c]const u8 {
+        return libraries.call(self, LVO.sqlite3_libversion, Fn.sqlite3_libversion, .{});
+    }
+
+    /// SQLite's sqlite3_sourceid: Run-Time Library Version Numbers.
+    pub fn sqlite3_sourceid(self: *SQLiteBase) [*c]const u8 {
+        return libraries.call(self, LVO.sqlite3_sourceid, Fn.sqlite3_sourceid, .{});
+    }
+
+    /// SQLite's sqlite3_libversion_number: Run-Time Library Version Numbers.
+    pub fn sqlite3_libversion_number(self: *SQLiteBase) c_int {
+        return libraries.call(self, LVO.sqlite3_libversion_number, Fn.sqlite3_libversion_number, .{});
+    }
+
+    /// SQLite's sqlite3_compileoption_used: Run-Time Library Compilation Options Diagnostics.
+    pub fn sqlite3_compileoption_used(self: *SQLiteBase, zOptName: [*c]const u8) c_int {
+        return libraries.call(self, LVO.sqlite3_compileoption_used, Fn.sqlite3_compileoption_used, .{zOptName});
+    }
+
+    /// SQLite's sqlite3_compileoption_get: Run-Time Library Compilation Options Diagnostics.
+    pub fn sqlite3_compileoption_get(self: *SQLiteBase, N: c_int) [*c]const u8 {
+        return libraries.call(self, LVO.sqlite3_compileoption_get, Fn.sqlite3_compileoption_get, .{N});
+    }
+
+    /// SQLite's sqlite3_threadsafe: Test To See If The Library Is Threadsafe.
+    pub fn sqlite3_threadsafe(self: *SQLiteBase) c_int {
+        return libraries.call(self, LVO.sqlite3_threadsafe, Fn.sqlite3_threadsafe, .{});
+    }
+
+    /// SQLite's sqlite3_close: Closing A Database Connection.
+    pub fn sqlite3_close(self: *SQLiteBase, db: ?*sqlite.Database) c_int {
+        return libraries.call(self, LVO.sqlite3_close, Fn.sqlite3_close, .{db});
+    }
+
+    /// SQLite's sqlite3_close_v2: Closing A Database Connection.
+    pub fn sqlite3_close_v2(self: *SQLiteBase, db: ?*sqlite.Database) c_int {
+        return libraries.call(self, LVO.sqlite3_close_v2, Fn.sqlite3_close_v2, .{db});
+    }
+
+    /// SQLite's sqlite3_exec: One-Step Query Execution Interface.
+    pub fn sqlite3_exec(self: *SQLiteBase, db: ?*sqlite.Database, sql: [*c]const u8, callback: ?*const fn (?*anyopaque, c_int, [*c][*c]u8, [*c][*c]u8) callconv(.c) c_int, data: ?*anyopaque, errmsg: [*c][*c]u8) c_int {
+        return libraries.call(self, LVO.sqlite3_exec, Fn.sqlite3_exec, .{ db, sql, callback, data, errmsg });
+    }
+
+    /// SQLite's sqlite3_initialize: Initialize The SQLite Library.
+    pub fn sqlite3_initialize(self: *SQLiteBase) c_int {
+        return libraries.call(self, LVO.sqlite3_initialize, Fn.sqlite3_initialize, .{});
+    }
+
+    /// SQLite's sqlite3_shutdown: Initialize The SQLite Library.
+    pub fn sqlite3_shutdown(self: *SQLiteBase) c_int {
+        return libraries.call(self, LVO.sqlite3_shutdown, Fn.sqlite3_shutdown, .{});
+    }
+
+    /// SQLite's sqlite3_extended_result_codes: Enable Or Disable Extended Result Codes.
+    pub fn sqlite3_extended_result_codes(self: *SQLiteBase, db: ?*sqlite.Database, onoff: c_int) c_int {
+        return libraries.call(self, LVO.sqlite3_extended_result_codes, Fn.sqlite3_extended_result_codes, .{ db, onoff });
+    }
+
+    /// SQLite's sqlite3_last_insert_rowid: Last Insert Rowid.
+    pub fn sqlite3_last_insert_rowid(self: *SQLiteBase, db: ?*sqlite.Database) i64 {
+        return libraries.call(self, LVO.sqlite3_last_insert_rowid, Fn.sqlite3_last_insert_rowid, .{db});
+    }
+
+    /// SQLite's sqlite3_set_last_insert_rowid: Set the Last Insert Rowid value.
+    pub fn sqlite3_set_last_insert_rowid(self: *SQLiteBase, db: ?*sqlite.Database, number: i64) void {
+        return libraries.call(self, LVO.sqlite3_set_last_insert_rowid, Fn.sqlite3_set_last_insert_rowid, .{ db, number });
+    }
+
+    /// SQLite's sqlite3_changes: Count The Number Of Rows Modified.
+    pub fn sqlite3_changes(self: *SQLiteBase, db: ?*sqlite.Database) c_int {
+        return libraries.call(self, LVO.sqlite3_changes, Fn.sqlite3_changes, .{db});
+    }
+
+    /// SQLite's sqlite3_changes64: Count The Number Of Rows Modified.
+    pub fn sqlite3_changes64(self: *SQLiteBase, db: ?*sqlite.Database) i64 {
+        return libraries.call(self, LVO.sqlite3_changes64, Fn.sqlite3_changes64, .{db});
+    }
+
+    /// SQLite's sqlite3_total_changes: Total Number Of Rows Modified.
+    pub fn sqlite3_total_changes(self: *SQLiteBase, db: ?*sqlite.Database) c_int {
+        return libraries.call(self, LVO.sqlite3_total_changes, Fn.sqlite3_total_changes, .{db});
+    }
+
+    /// SQLite's sqlite3_total_changes64: Total Number Of Rows Modified.
+    pub fn sqlite3_total_changes64(self: *SQLiteBase, db: ?*sqlite.Database) i64 {
+        return libraries.call(self, LVO.sqlite3_total_changes64, Fn.sqlite3_total_changes64, .{db});
+    }
+
+    /// SQLite's sqlite3_interrupt: Interrupt A Long-Running Query.
+    pub fn sqlite3_interrupt(self: *SQLiteBase, db: ?*sqlite.Database) void {
+        return libraries.call(self, LVO.sqlite3_interrupt, Fn.sqlite3_interrupt, .{db});
+    }
+
+    /// SQLite's sqlite3_is_interrupted: Interrupt A Long-Running Query.
+    pub fn sqlite3_is_interrupted(self: *SQLiteBase, db: ?*sqlite.Database) c_int {
+        return libraries.call(self, LVO.sqlite3_is_interrupted, Fn.sqlite3_is_interrupted, .{db});
+    }
+
+    /// SQLite's sqlite3_complete: Determine If An SQL Statement Is Complete.
+    pub fn sqlite3_complete(self: *SQLiteBase, sql: [*c]const u8) c_int {
+        return libraries.call(self, LVO.sqlite3_complete, Fn.sqlite3_complete, .{sql});
+    }
+
+    /// SQLite's sqlite3_complete16: Determine If An SQL Statement Is Complete.
+    pub fn sqlite3_complete16(self: *SQLiteBase, sql: ?*const anyopaque) c_int {
+        return libraries.call(self, LVO.sqlite3_complete16, Fn.sqlite3_complete16, .{sql});
+    }
+
+    /// SQLite's sqlite3_busy_handler: Register A Callback To Handle SQLITE_BUSY Errors.
+    pub fn sqlite3_busy_handler(self: *SQLiteBase, db: ?*sqlite.Database, callback: ?*const fn (?*anyopaque, c_int) callconv(.c) c_int, data: ?*anyopaque) c_int {
+        return libraries.call(self, LVO.sqlite3_busy_handler, Fn.sqlite3_busy_handler, .{ db, callback, data });
+    }
+
+    /// SQLite's sqlite3_busy_timeout: Set A Busy Timeout.
+    pub fn sqlite3_busy_timeout(self: *SQLiteBase, db: ?*sqlite.Database, ms: c_int) c_int {
+        return libraries.call(self, LVO.sqlite3_busy_timeout, Fn.sqlite3_busy_timeout, .{ db, ms });
+    }
+
+    /// SQLite's sqlite3_get_table: Convenience Routines For Running Queries.
+    pub fn sqlite3_get_table(self: *SQLiteBase, db: ?*sqlite.Database, zSql: [*c]const u8, pazResult: [*c][*c][*c]u8, pnRow: [*c]c_int, pnColumn: [*c]c_int, pzErrmsg: [*c][*c]u8) c_int {
+        return libraries.call(self, LVO.sqlite3_get_table, Fn.sqlite3_get_table, .{ db, zSql, pazResult, pnRow, pnColumn, pzErrmsg });
+    }
+
+    /// SQLite's sqlite3_free_table: Convenience Routines For Running Queries.
+    pub fn sqlite3_free_table(self: *SQLiteBase, result: [*c][*c]u8) void {
+        return libraries.call(self, LVO.sqlite3_free_table, Fn.sqlite3_free_table, .{result});
+    }
+
+    /// SQLite's sqlite3_malloc: Memory Allocation Subsystem.
+    pub fn sqlite3_malloc(self: *SQLiteBase, n: c_int) ?*anyopaque {
+        return libraries.call(self, LVO.sqlite3_malloc, Fn.sqlite3_malloc, .{n});
+    }
+
+    /// SQLite's sqlite3_malloc64: Memory Allocation Subsystem.
+    pub fn sqlite3_malloc64(self: *SQLiteBase, number: u64) ?*anyopaque {
+        return libraries.call(self, LVO.sqlite3_malloc64, Fn.sqlite3_malloc64, .{number});
+    }
+
+    /// SQLite's sqlite3_realloc: Memory Allocation Subsystem.
+    pub fn sqlite3_realloc(self: *SQLiteBase, data: ?*anyopaque, n: c_int) ?*anyopaque {
+        return libraries.call(self, LVO.sqlite3_realloc, Fn.sqlite3_realloc, .{ data, n });
+    }
+
+    /// SQLite's sqlite3_realloc64: Memory Allocation Subsystem.
+    pub fn sqlite3_realloc64(self: *SQLiteBase, data: ?*anyopaque, number: u64) ?*anyopaque {
+        return libraries.call(self, LVO.sqlite3_realloc64, Fn.sqlite3_realloc64, .{ data, number });
+    }
+
+    /// SQLite's sqlite3_free: Memory Allocation Subsystem.
+    pub fn sqlite3_free(self: *SQLiteBase, data: ?*anyopaque) void {
+        return libraries.call(self, LVO.sqlite3_free, Fn.sqlite3_free, .{data});
+    }
+
+    /// SQLite's sqlite3_msize: Memory Allocation Subsystem.
+    pub fn sqlite3_msize(self: *SQLiteBase, data: ?*anyopaque) u64 {
+        return libraries.call(self, LVO.sqlite3_msize, Fn.sqlite3_msize, .{data});
+    }
+
+    /// SQLite's sqlite3_memory_used: Memory Allocator Statistics.
+    pub fn sqlite3_memory_used(self: *SQLiteBase) i64 {
+        return libraries.call(self, LVO.sqlite3_memory_used, Fn.sqlite3_memory_used, .{});
+    }
+
+    /// SQLite's sqlite3_memory_highwater: Memory Allocator Statistics.
+    pub fn sqlite3_memory_highwater(self: *SQLiteBase, resetFlag: c_int) i64 {
+        return libraries.call(self, LVO.sqlite3_memory_highwater, Fn.sqlite3_memory_highwater, .{resetFlag});
+    }
+
+    /// SQLite's sqlite3_randomness: Pseudo-Random Number Generator.
+    pub fn sqlite3_randomness(self: *SQLiteBase, N: c_int, P: ?*anyopaque) void {
+        return libraries.call(self, LVO.sqlite3_randomness, Fn.sqlite3_randomness, .{ N, P });
+    }
+
+    /// SQLite's sqlite3_set_authorizer: Compile-Time Authorization Callbacks.
+    pub fn sqlite3_set_authorizer(self: *SQLiteBase, db: ?*sqlite.Database, xAuth: ?*const fn (?*anyopaque, c_int, [*c]const u8, [*c]const u8, [*c]const u8, [*c]const u8) callconv(.c) c_int, pUserData: ?*anyopaque) c_int {
+        return libraries.call(self, LVO.sqlite3_set_authorizer, Fn.sqlite3_set_authorizer, .{ db, xAuth, pUserData });
+    }
+
+    /// SQLite's sqlite3_trace: Deprecated Tracing And Profiling Functions.
+    pub fn sqlite3_trace(self: *SQLiteBase, db: ?*sqlite.Database, xTrace: ?*const fn (?*anyopaque, [*c]const u8) callconv(.c) void, data: ?*anyopaque) ?*anyopaque {
+        return libraries.call(self, LVO.sqlite3_trace, Fn.sqlite3_trace, .{ db, xTrace, data });
+    }
+
+    /// SQLite's sqlite3_profile: Deprecated Tracing And Profiling Functions.
+    pub fn sqlite3_profile(self: *SQLiteBase, db: ?*sqlite.Database, xProfile: ?*const fn (?*anyopaque, [*c]const u8, u64) callconv(.c) void, data: ?*anyopaque) ?*anyopaque {
+        return libraries.call(self, LVO.sqlite3_profile, Fn.sqlite3_profile, .{ db, xProfile, data });
+    }
+
+    /// SQLite's sqlite3_trace_v2: SQL Trace Hook.
+    pub fn sqlite3_trace_v2(self: *SQLiteBase, db: ?*sqlite.Database, uMask: c_uint, xCallback: ?*const fn (c_uint, ?*anyopaque, ?*anyopaque, ?*anyopaque) callconv(.c) c_int, pCtx: ?*anyopaque) c_int {
+        return libraries.call(self, LVO.sqlite3_trace_v2, Fn.sqlite3_trace_v2, .{ db, uMask, xCallback, pCtx });
+    }
+
+    /// SQLite's sqlite3_progress_handler: Query Progress Callbacks.
+    pub fn sqlite3_progress_handler(self: *SQLiteBase, db: ?*sqlite.Database, n: c_int, callback: ?*const fn (?*anyopaque) callconv(.c) c_int, data: ?*anyopaque) void {
+        return libraries.call(self, LVO.sqlite3_progress_handler, Fn.sqlite3_progress_handler, .{ db, n, callback, data });
+    }
+
+    /// SQLite's sqlite3_open: Opening A New Database Connection.
+    pub fn sqlite3_open(self: *SQLiteBase, filename: [*c]const u8, ppDb: [*c]?*sqlite.Database) c_int {
+        return libraries.call(self, LVO.sqlite3_open, Fn.sqlite3_open, .{ filename, ppDb });
+    }
+
+    /// SQLite's sqlite3_open16: Opening A New Database Connection.
+    pub fn sqlite3_open16(self: *SQLiteBase, filename: ?*const anyopaque, ppDb: [*c]?*sqlite.Database) c_int {
+        return libraries.call(self, LVO.sqlite3_open16, Fn.sqlite3_open16, .{ filename, ppDb });
+    }
+
+    /// SQLite's sqlite3_open_v2: Opening A New Database Connection.
+    pub fn sqlite3_open_v2(self: *SQLiteBase, filename: [*c]const u8, ppDb: [*c]?*sqlite.Database, flags: c_int, zVfs: [*c]const u8) c_int {
+        return libraries.call(self, LVO.sqlite3_open_v2, Fn.sqlite3_open_v2, .{ filename, ppDb, flags, zVfs });
+    }
+
+    /// SQLite's sqlite3_uri_parameter: Obtain Values For URI Parameters.
+    pub fn sqlite3_uri_parameter(self: *SQLiteBase, z: [*c]const u8, zParam: [*c]const u8) [*c]const u8 {
+        return libraries.call(self, LVO.sqlite3_uri_parameter, Fn.sqlite3_uri_parameter, .{ z, zParam });
+    }
+
+    /// SQLite's sqlite3_uri_boolean: Obtain Values For URI Parameters.
+    pub fn sqlite3_uri_boolean(self: *SQLiteBase, z: [*c]const u8, zParam: [*c]const u8, bDefault: c_int) c_int {
+        return libraries.call(self, LVO.sqlite3_uri_boolean, Fn.sqlite3_uri_boolean, .{ z, zParam, bDefault });
+    }
+
+    /// SQLite's sqlite3_uri_int64: Obtain Values For URI Parameters.
+    pub fn sqlite3_uri_int64(self: *SQLiteBase, filename: [*c]const u8, text: [*c]const u8, number: i64) i64 {
+        return libraries.call(self, LVO.sqlite3_uri_int64, Fn.sqlite3_uri_int64, .{ filename, text, number });
+    }
+
+    /// SQLite's sqlite3_uri_key: Obtain Values For URI Parameters.
+    pub fn sqlite3_uri_key(self: *SQLiteBase, z: [*c]const u8, N: c_int) [*c]const u8 {
+        return libraries.call(self, LVO.sqlite3_uri_key, Fn.sqlite3_uri_key, .{ z, N });
+    }
+
+    /// SQLite's sqlite3_filename_database: Translate filenames.
+    pub fn sqlite3_filename_database(self: *SQLiteBase, filename: [*c]const u8) [*c]const u8 {
+        return libraries.call(self, LVO.sqlite3_filename_database, Fn.sqlite3_filename_database, .{filename});
+    }
+
+    /// SQLite's sqlite3_filename_journal: Translate filenames.
+    pub fn sqlite3_filename_journal(self: *SQLiteBase, filename: [*c]const u8) [*c]const u8 {
+        return libraries.call(self, LVO.sqlite3_filename_journal, Fn.sqlite3_filename_journal, .{filename});
+    }
+
+    /// SQLite's sqlite3_filename_wal: Translate filenames.
+    pub fn sqlite3_filename_wal(self: *SQLiteBase, filename: [*c]const u8) [*c]const u8 {
+        return libraries.call(self, LVO.sqlite3_filename_wal, Fn.sqlite3_filename_wal, .{filename});
+    }
+
+    /// SQLite's sqlite3_database_file_object: Database File Corresponding To A Journal.
+    pub fn sqlite3_database_file_object(self: *SQLiteBase, text: [*c]const u8) ?*sqlite.File {
+        return libraries.call(self, LVO.sqlite3_database_file_object, Fn.sqlite3_database_file_object, .{text});
+    }
+
+    /// SQLite's sqlite3_create_filename: Create and Destroy VFS Filenames.
+    pub fn sqlite3_create_filename(self: *SQLiteBase, zDatabase: [*c]const u8, zJournal: [*c]const u8, zWal: [*c]const u8, nParam: c_int, azParam: [*c][*c]const u8) [*c]const u8 {
+        return libraries.call(self, LVO.sqlite3_create_filename, Fn.sqlite3_create_filename, .{ zDatabase, zJournal, zWal, nParam, azParam });
+    }
+
+    /// SQLite's sqlite3_free_filename: Create and Destroy VFS Filenames.
+    pub fn sqlite3_free_filename(self: *SQLiteBase, filename: [*c]const u8) void {
+        return libraries.call(self, LVO.sqlite3_free_filename, Fn.sqlite3_free_filename, .{filename});
+    }
+
+    /// SQLite's sqlite3_errcode: Error Codes And Messages.
+    pub fn sqlite3_errcode(self: *SQLiteBase, db: ?*sqlite.Database) c_int {
+        return libraries.call(self, LVO.sqlite3_errcode, Fn.sqlite3_errcode, .{db});
+    }
+
+    /// SQLite's sqlite3_extended_errcode: Error Codes And Messages.
+    pub fn sqlite3_extended_errcode(self: *SQLiteBase, db: ?*sqlite.Database) c_int {
+        return libraries.call(self, LVO.sqlite3_extended_errcode, Fn.sqlite3_extended_errcode, .{db});
+    }
+
+    /// SQLite's sqlite3_errmsg: Error Codes And Messages.
+    pub fn sqlite3_errmsg(self: *SQLiteBase, db: ?*sqlite.Database) [*c]const u8 {
+        return libraries.call(self, LVO.sqlite3_errmsg, Fn.sqlite3_errmsg, .{db});
+    }
+
+    /// SQLite's sqlite3_errmsg16: Error Codes And Messages.
+    pub fn sqlite3_errmsg16(self: *SQLiteBase, db: ?*sqlite.Database) ?*const anyopaque {
+        return libraries.call(self, LVO.sqlite3_errmsg16, Fn.sqlite3_errmsg16, .{db});
+    }
+
+    /// SQLite's sqlite3_errstr: Error Codes And Messages.
+    pub fn sqlite3_errstr(self: *SQLiteBase, n: c_int) [*c]const u8 {
+        return libraries.call(self, LVO.sqlite3_errstr, Fn.sqlite3_errstr, .{n});
+    }
+
+    /// SQLite's sqlite3_error_offset: Error Codes And Messages.
+    pub fn sqlite3_error_offset(self: *SQLiteBase, db: ?*sqlite.Database) c_int {
+        return libraries.call(self, LVO.sqlite3_error_offset, Fn.sqlite3_error_offset, .{db});
+    }
+
+    /// SQLite's sqlite3_limit: Run-time Limits.
+    pub fn sqlite3_limit(self: *SQLiteBase, db: ?*sqlite.Database, id: c_int, newVal: c_int) c_int {
+        return libraries.call(self, LVO.sqlite3_limit, Fn.sqlite3_limit, .{ db, id, newVal });
+    }
+
+    /// SQLite's sqlite3_prepare: Compiling An SQL Statement.
+    pub fn sqlite3_prepare(self: *SQLiteBase, db: ?*sqlite.Database, zSql: [*c]const u8, nByte: c_int, ppStmt: [*c]?*sqlite.Statement, pzTail: [*c][*c]const u8) c_int {
+        return libraries.call(self, LVO.sqlite3_prepare, Fn.sqlite3_prepare, .{ db, zSql, nByte, ppStmt, pzTail });
+    }
+
+    /// SQLite's sqlite3_prepare_v2: Compiling An SQL Statement.
+    pub fn sqlite3_prepare_v2(self: *SQLiteBase, db: ?*sqlite.Database, zSql: [*c]const u8, nByte: c_int, ppStmt: [*c]?*sqlite.Statement, pzTail: [*c][*c]const u8) c_int {
+        return libraries.call(self, LVO.sqlite3_prepare_v2, Fn.sqlite3_prepare_v2, .{ db, zSql, nByte, ppStmt, pzTail });
+    }
+
+    /// SQLite's sqlite3_prepare_v3: Compiling An SQL Statement.
+    pub fn sqlite3_prepare_v3(self: *SQLiteBase, db: ?*sqlite.Database, zSql: [*c]const u8, nByte: c_int, prepFlags: c_uint, ppStmt: [*c]?*sqlite.Statement, pzTail: [*c][*c]const u8) c_int {
+        return libraries.call(self, LVO.sqlite3_prepare_v3, Fn.sqlite3_prepare_v3, .{ db, zSql, nByte, prepFlags, ppStmt, pzTail });
+    }
+
+    /// SQLite's sqlite3_prepare16: Compiling An SQL Statement.
+    pub fn sqlite3_prepare16(self: *SQLiteBase, db: ?*sqlite.Database, zSql: ?*const anyopaque, nByte: c_int, ppStmt: [*c]?*sqlite.Statement, pzTail: [*c]?*const anyopaque) c_int {
+        return libraries.call(self, LVO.sqlite3_prepare16, Fn.sqlite3_prepare16, .{ db, zSql, nByte, ppStmt, pzTail });
+    }
+
+    /// SQLite's sqlite3_prepare16_v2: Compiling An SQL Statement.
+    pub fn sqlite3_prepare16_v2(self: *SQLiteBase, db: ?*sqlite.Database, zSql: ?*const anyopaque, nByte: c_int, ppStmt: [*c]?*sqlite.Statement, pzTail: [*c]?*const anyopaque) c_int {
+        return libraries.call(self, LVO.sqlite3_prepare16_v2, Fn.sqlite3_prepare16_v2, .{ db, zSql, nByte, ppStmt, pzTail });
+    }
+
+    /// SQLite's sqlite3_prepare16_v3: Compiling An SQL Statement.
+    pub fn sqlite3_prepare16_v3(self: *SQLiteBase, db: ?*sqlite.Database, zSql: ?*const anyopaque, nByte: c_int, prepFlags: c_uint, ppStmt: [*c]?*sqlite.Statement, pzTail: [*c]?*const anyopaque) c_int {
+        return libraries.call(self, LVO.sqlite3_prepare16_v3, Fn.sqlite3_prepare16_v3, .{ db, zSql, nByte, prepFlags, ppStmt, pzTail });
+    }
+
+    /// SQLite's sqlite3_sql: Retrieving Statement SQL.
+    pub fn sqlite3_sql(self: *SQLiteBase, pStmt: ?*sqlite.Statement) [*c]const u8 {
+        return libraries.call(self, LVO.sqlite3_sql, Fn.sqlite3_sql, .{pStmt});
+    }
+
+    /// SQLite's sqlite3_expanded_sql: Retrieving Statement SQL.
+    pub fn sqlite3_expanded_sql(self: *SQLiteBase, pStmt: ?*sqlite.Statement) [*c]u8 {
+        return libraries.call(self, LVO.sqlite3_expanded_sql, Fn.sqlite3_expanded_sql, .{pStmt});
+    }
+
+    /// SQLite's sqlite3_stmt_readonly: Determine If An SQL Statement Writes The Database.
+    pub fn sqlite3_stmt_readonly(self: *SQLiteBase, pStmt: ?*sqlite.Statement) c_int {
+        return libraries.call(self, LVO.sqlite3_stmt_readonly, Fn.sqlite3_stmt_readonly, .{pStmt});
+    }
+
+    /// SQLite's sqlite3_stmt_isexplain: Query The EXPLAIN Setting For A Prepared Statement.
+    pub fn sqlite3_stmt_isexplain(self: *SQLiteBase, pStmt: ?*sqlite.Statement) c_int {
+        return libraries.call(self, LVO.sqlite3_stmt_isexplain, Fn.sqlite3_stmt_isexplain, .{pStmt});
+    }
+
+    /// SQLite's sqlite3_stmt_explain: Change The EXPLAIN Setting For A Prepared Statement.
+    pub fn sqlite3_stmt_explain(self: *SQLiteBase, pStmt: ?*sqlite.Statement, eMode: c_int) c_int {
+        return libraries.call(self, LVO.sqlite3_stmt_explain, Fn.sqlite3_stmt_explain, .{ pStmt, eMode });
+    }
+
+    /// SQLite's sqlite3_stmt_busy: Determine If A Prepared Statement Has Been Reset.
+    pub fn sqlite3_stmt_busy(self: *SQLiteBase, statement: ?*sqlite.Statement) c_int {
+        return libraries.call(self, LVO.sqlite3_stmt_busy, Fn.sqlite3_stmt_busy, .{statement});
+    }
+
+    /// SQLite's sqlite3_bind_blob: Binding Values To Prepared Statements.
+    pub fn sqlite3_bind_blob(self: *SQLiteBase, statement: ?*sqlite.Statement, index: c_int, data: ?*const anyopaque, n: c_int, destructor: ?*const fn (?*anyopaque) callconv(.c) void) c_int {
+        return libraries.call(self, LVO.sqlite3_bind_blob, Fn.sqlite3_bind_blob, .{ statement, index, data, n, destructor });
+    }
+
+    /// SQLite's sqlite3_bind_blob64: Binding Values To Prepared Statements.
+    pub fn sqlite3_bind_blob64(self: *SQLiteBase, statement: ?*sqlite.Statement, index: c_int, data: ?*const anyopaque, length: u64, destructor: ?*const fn (?*anyopaque) callconv(.c) void) c_int {
+        return libraries.call(self, LVO.sqlite3_bind_blob64, Fn.sqlite3_bind_blob64, .{ statement, index, data, length, destructor });
+    }
+
+    /// SQLite's sqlite3_bind_double: Binding Values To Prepared Statements.
+    pub fn sqlite3_bind_double(self: *SQLiteBase, statement: ?*sqlite.Statement, index: c_int, data: f64) c_int {
+        return libraries.call(self, LVO.sqlite3_bind_double, Fn.sqlite3_bind_double, .{ statement, index, data });
+    }
+
+    /// SQLite's sqlite3_bind_int: Binding Values To Prepared Statements.
+    pub fn sqlite3_bind_int(self: *SQLiteBase, statement: ?*sqlite.Statement, index: c_int, data: c_int) c_int {
+        return libraries.call(self, LVO.sqlite3_bind_int, Fn.sqlite3_bind_int, .{ statement, index, data });
+    }
+
+    /// SQLite's sqlite3_bind_int64: Binding Values To Prepared Statements.
+    pub fn sqlite3_bind_int64(self: *SQLiteBase, statement: ?*sqlite.Statement, index: c_int, data: i64) c_int {
+        return libraries.call(self, LVO.sqlite3_bind_int64, Fn.sqlite3_bind_int64, .{ statement, index, data });
+    }
+
+    /// SQLite's sqlite3_bind_null: Binding Values To Prepared Statements.
+    pub fn sqlite3_bind_null(self: *SQLiteBase, statement: ?*sqlite.Statement, index: c_int) c_int {
+        return libraries.call(self, LVO.sqlite3_bind_null, Fn.sqlite3_bind_null, .{ statement, index });
+    }
+
+    /// SQLite's sqlite3_bind_text: Binding Values To Prepared Statements.
+    pub fn sqlite3_bind_text(self: *SQLiteBase, statement: ?*sqlite.Statement, index: c_int, data: [*c]const u8, length: c_int, destructor: ?*const fn (?*anyopaque) callconv(.c) void) c_int {
+        return libraries.call(self, LVO.sqlite3_bind_text, Fn.sqlite3_bind_text, .{ statement, index, data, length, destructor });
+    }
+
+    /// SQLite's sqlite3_bind_text16: Binding Values To Prepared Statements.
+    pub fn sqlite3_bind_text16(self: *SQLiteBase, statement: ?*sqlite.Statement, index: c_int, data: ?*const anyopaque, length: c_int, destructor: ?*const fn (?*anyopaque) callconv(.c) void) c_int {
+        return libraries.call(self, LVO.sqlite3_bind_text16, Fn.sqlite3_bind_text16, .{ statement, index, data, length, destructor });
+    }
+
+    /// SQLite's sqlite3_bind_text64: Binding Values To Prepared Statements.
+    pub fn sqlite3_bind_text64(self: *SQLiteBase, statement: ?*sqlite.Statement, index: c_int, data: [*c]const u8, length: u64, destructor: ?*const fn (?*anyopaque) callconv(.c) void, encoding: u8) c_int {
+        return libraries.call(self, LVO.sqlite3_bind_text64, Fn.sqlite3_bind_text64, .{ statement, index, data, length, destructor, encoding });
+    }
+
+    /// SQLite's sqlite3_bind_value: Binding Values To Prepared Statements.
+    pub fn sqlite3_bind_value(self: *SQLiteBase, statement: ?*sqlite.Statement, index: c_int, value: ?*const sqlite.Value) c_int {
+        return libraries.call(self, LVO.sqlite3_bind_value, Fn.sqlite3_bind_value, .{ statement, index, value });
+    }
+
+    /// SQLite's sqlite3_bind_pointer: Binding Values To Prepared Statements.
+    pub fn sqlite3_bind_pointer(self: *SQLiteBase, statement: ?*sqlite.Statement, index: c_int, data: ?*anyopaque, text: [*c]const u8, destructor: ?*const fn (?*anyopaque) callconv(.c) void) c_int {
+        return libraries.call(self, LVO.sqlite3_bind_pointer, Fn.sqlite3_bind_pointer, .{ statement, index, data, text, destructor });
+    }
+
+    /// SQLite's sqlite3_bind_zeroblob: Binding Values To Prepared Statements.
+    pub fn sqlite3_bind_zeroblob(self: *SQLiteBase, statement: ?*sqlite.Statement, index: c_int, n: c_int) c_int {
+        return libraries.call(self, LVO.sqlite3_bind_zeroblob, Fn.sqlite3_bind_zeroblob, .{ statement, index, n });
+    }
+
+    /// SQLite's sqlite3_bind_zeroblob64: Binding Values To Prepared Statements.
+    pub fn sqlite3_bind_zeroblob64(self: *SQLiteBase, statement: ?*sqlite.Statement, index: c_int, data: u64) c_int {
+        return libraries.call(self, LVO.sqlite3_bind_zeroblob64, Fn.sqlite3_bind_zeroblob64, .{ statement, index, data });
+    }
+
+    /// SQLite's sqlite3_bind_parameter_count: Number Of SQL Parameters.
+    pub fn sqlite3_bind_parameter_count(self: *SQLiteBase, statement: ?*sqlite.Statement) c_int {
+        return libraries.call(self, LVO.sqlite3_bind_parameter_count, Fn.sqlite3_bind_parameter_count, .{statement});
+    }
+
+    /// SQLite's sqlite3_bind_parameter_name: Name Of A Host Parameter.
+    pub fn sqlite3_bind_parameter_name(self: *SQLiteBase, statement: ?*sqlite.Statement, index: c_int) [*c]const u8 {
+        return libraries.call(self, LVO.sqlite3_bind_parameter_name, Fn.sqlite3_bind_parameter_name, .{ statement, index });
+    }
+
+    /// SQLite's sqlite3_bind_parameter_index: Index Of A Parameter With A Given Name.
+    pub fn sqlite3_bind_parameter_index(self: *SQLiteBase, statement: ?*sqlite.Statement, zName: [*c]const u8) c_int {
+        return libraries.call(self, LVO.sqlite3_bind_parameter_index, Fn.sqlite3_bind_parameter_index, .{ statement, zName });
+    }
+
+    /// SQLite's sqlite3_clear_bindings: Reset All Bindings On A Prepared Statement.
+    pub fn sqlite3_clear_bindings(self: *SQLiteBase, statement: ?*sqlite.Statement) c_int {
+        return libraries.call(self, LVO.sqlite3_clear_bindings, Fn.sqlite3_clear_bindings, .{statement});
+    }
+
+    /// SQLite's sqlite3_column_count: Number Of Columns In A Result Set.
+    pub fn sqlite3_column_count(self: *SQLiteBase, pStmt: ?*sqlite.Statement) c_int {
+        return libraries.call(self, LVO.sqlite3_column_count, Fn.sqlite3_column_count, .{pStmt});
+    }
+
+    /// SQLite's sqlite3_column_name: Column Names In A Result Set.
+    pub fn sqlite3_column_name(self: *SQLiteBase, statement: ?*sqlite.Statement, N: c_int) [*c]const u8 {
+        return libraries.call(self, LVO.sqlite3_column_name, Fn.sqlite3_column_name, .{ statement, N });
+    }
+
+    /// SQLite's sqlite3_column_name16: Column Names In A Result Set.
+    pub fn sqlite3_column_name16(self: *SQLiteBase, statement: ?*sqlite.Statement, N: c_int) ?*const anyopaque {
+        return libraries.call(self, LVO.sqlite3_column_name16, Fn.sqlite3_column_name16, .{ statement, N });
+    }
+
+    /// SQLite's sqlite3_column_decltype: Declared Datatype Of A Query Result.
+    pub fn sqlite3_column_decltype(self: *SQLiteBase, statement: ?*sqlite.Statement, column: c_int) [*c]const u8 {
+        return libraries.call(self, LVO.sqlite3_column_decltype, Fn.sqlite3_column_decltype, .{ statement, column });
+    }
+
+    /// SQLite's sqlite3_column_decltype16: Declared Datatype Of A Query Result.
+    pub fn sqlite3_column_decltype16(self: *SQLiteBase, statement: ?*sqlite.Statement, column: c_int) ?*const anyopaque {
+        return libraries.call(self, LVO.sqlite3_column_decltype16, Fn.sqlite3_column_decltype16, .{ statement, column });
+    }
+
+    /// SQLite's sqlite3_step: Evaluate An SQL Statement.
+    pub fn sqlite3_step(self: *SQLiteBase, statement: ?*sqlite.Statement) c_int {
+        return libraries.call(self, LVO.sqlite3_step, Fn.sqlite3_step, .{statement});
+    }
+
+    /// SQLite's sqlite3_data_count: Number of columns in a result set.
+    pub fn sqlite3_data_count(self: *SQLiteBase, pStmt: ?*sqlite.Statement) c_int {
+        return libraries.call(self, LVO.sqlite3_data_count, Fn.sqlite3_data_count, .{pStmt});
+    }
+
+    /// SQLite's sqlite3_column_blob: Result Values From A Query.
+    pub fn sqlite3_column_blob(self: *SQLiteBase, statement: ?*sqlite.Statement, iCol: c_int) ?*const anyopaque {
+        return libraries.call(self, LVO.sqlite3_column_blob, Fn.sqlite3_column_blob, .{ statement, iCol });
+    }
+
+    /// SQLite's sqlite3_column_double: Result Values From A Query.
+    pub fn sqlite3_column_double(self: *SQLiteBase, statement: ?*sqlite.Statement, iCol: c_int) f64 {
+        return libraries.call(self, LVO.sqlite3_column_double, Fn.sqlite3_column_double, .{ statement, iCol });
+    }
+
+    /// SQLite's sqlite3_column_int: Result Values From A Query.
+    pub fn sqlite3_column_int(self: *SQLiteBase, statement: ?*sqlite.Statement, iCol: c_int) c_int {
+        return libraries.call(self, LVO.sqlite3_column_int, Fn.sqlite3_column_int, .{ statement, iCol });
+    }
+
+    /// SQLite's sqlite3_column_int64: Result Values From A Query.
+    pub fn sqlite3_column_int64(self: *SQLiteBase, statement: ?*sqlite.Statement, iCol: c_int) i64 {
+        return libraries.call(self, LVO.sqlite3_column_int64, Fn.sqlite3_column_int64, .{ statement, iCol });
+    }
+
+    /// SQLite's sqlite3_column_text: Result Values From A Query.
+    pub fn sqlite3_column_text(self: *SQLiteBase, statement: ?*sqlite.Statement, iCol: c_int) [*c]const u8 {
+        return libraries.call(self, LVO.sqlite3_column_text, Fn.sqlite3_column_text, .{ statement, iCol });
+    }
+
+    /// SQLite's sqlite3_column_text16: Result Values From A Query.
+    pub fn sqlite3_column_text16(self: *SQLiteBase, statement: ?*sqlite.Statement, iCol: c_int) ?*const anyopaque {
+        return libraries.call(self, LVO.sqlite3_column_text16, Fn.sqlite3_column_text16, .{ statement, iCol });
+    }
+
+    /// SQLite's sqlite3_column_value: Result Values From A Query.
+    pub fn sqlite3_column_value(self: *SQLiteBase, statement: ?*sqlite.Statement, iCol: c_int) ?*sqlite.Value {
+        return libraries.call(self, LVO.sqlite3_column_value, Fn.sqlite3_column_value, .{ statement, iCol });
+    }
+
+    /// SQLite's sqlite3_column_bytes: Result Values From A Query.
+    pub fn sqlite3_column_bytes(self: *SQLiteBase, statement: ?*sqlite.Statement, iCol: c_int) c_int {
+        return libraries.call(self, LVO.sqlite3_column_bytes, Fn.sqlite3_column_bytes, .{ statement, iCol });
+    }
+
+    /// SQLite's sqlite3_column_bytes16: Result Values From A Query.
+    pub fn sqlite3_column_bytes16(self: *SQLiteBase, statement: ?*sqlite.Statement, iCol: c_int) c_int {
+        return libraries.call(self, LVO.sqlite3_column_bytes16, Fn.sqlite3_column_bytes16, .{ statement, iCol });
+    }
+
+    /// SQLite's sqlite3_column_type: Result Values From A Query.
+    pub fn sqlite3_column_type(self: *SQLiteBase, statement: ?*sqlite.Statement, iCol: c_int) c_int {
+        return libraries.call(self, LVO.sqlite3_column_type, Fn.sqlite3_column_type, .{ statement, iCol });
+    }
+
+    /// SQLite's sqlite3_finalize: Destroy A Prepared Statement Object.
+    pub fn sqlite3_finalize(self: *SQLiteBase, pStmt: ?*sqlite.Statement) c_int {
+        return libraries.call(self, LVO.sqlite3_finalize, Fn.sqlite3_finalize, .{pStmt});
+    }
+
+    /// SQLite's sqlite3_reset: Reset A Prepared Statement Object.
+    pub fn sqlite3_reset(self: *SQLiteBase, pStmt: ?*sqlite.Statement) c_int {
+        return libraries.call(self, LVO.sqlite3_reset, Fn.sqlite3_reset, .{pStmt});
+    }
+
+    /// SQLite's sqlite3_create_function: Create Or Redefine SQL Functions.
+    pub fn sqlite3_create_function(self: *SQLiteBase, db: ?*sqlite.Database, zFunctionName: [*c]const u8, nArg: c_int, eTextRep: c_int, pApp: ?*anyopaque, xFunc: ?*const fn (?*sqlite.Context, c_int, [*c]?*sqlite.Value) callconv(.c) void, xStep: ?*const fn (?*sqlite.Context, c_int, [*c]?*sqlite.Value) callconv(.c) void, xFinal: ?*const fn (?*sqlite.Context) callconv(.c) void) c_int {
+        return libraries.call(self, LVO.sqlite3_create_function, Fn.sqlite3_create_function, .{ db, zFunctionName, nArg, eTextRep, pApp, xFunc, xStep, xFinal });
+    }
+
+    /// SQLite's sqlite3_create_function16: Create Or Redefine SQL Functions.
+    pub fn sqlite3_create_function16(self: *SQLiteBase, db: ?*sqlite.Database, zFunctionName: ?*const anyopaque, nArg: c_int, eTextRep: c_int, pApp: ?*anyopaque, xFunc: ?*const fn (?*sqlite.Context, c_int, [*c]?*sqlite.Value) callconv(.c) void, xStep: ?*const fn (?*sqlite.Context, c_int, [*c]?*sqlite.Value) callconv(.c) void, xFinal: ?*const fn (?*sqlite.Context) callconv(.c) void) c_int {
+        return libraries.call(self, LVO.sqlite3_create_function16, Fn.sqlite3_create_function16, .{ db, zFunctionName, nArg, eTextRep, pApp, xFunc, xStep, xFinal });
+    }
+
+    /// SQLite's sqlite3_create_function_v2: Create Or Redefine SQL Functions.
+    pub fn sqlite3_create_function_v2(self: *SQLiteBase, db: ?*sqlite.Database, zFunctionName: [*c]const u8, nArg: c_int, eTextRep: c_int, pApp: ?*anyopaque, xFunc: ?*const fn (?*sqlite.Context, c_int, [*c]?*sqlite.Value) callconv(.c) void, xStep: ?*const fn (?*sqlite.Context, c_int, [*c]?*sqlite.Value) callconv(.c) void, xFinal: ?*const fn (?*sqlite.Context) callconv(.c) void, xDestroy: ?*const fn (?*anyopaque) callconv(.c) void) c_int {
+        return libraries.call(self, LVO.sqlite3_create_function_v2, Fn.sqlite3_create_function_v2, .{ db, zFunctionName, nArg, eTextRep, pApp, xFunc, xStep, xFinal, xDestroy });
+    }
+
+    /// SQLite's sqlite3_create_window_function: Create Or Redefine SQL Functions.
+    pub fn sqlite3_create_window_function(self: *SQLiteBase, db: ?*sqlite.Database, zFunctionName: [*c]const u8, nArg: c_int, eTextRep: c_int, pApp: ?*anyopaque, xStep: ?*const fn (?*sqlite.Context, c_int, [*c]?*sqlite.Value) callconv(.c) void, xFinal: ?*const fn (?*sqlite.Context) callconv(.c) void, xValue: ?*const fn (?*sqlite.Context) callconv(.c) void, xInverse: ?*const fn (?*sqlite.Context, c_int, [*c]?*sqlite.Value) callconv(.c) void, xDestroy: ?*const fn (?*anyopaque) callconv(.c) void) c_int {
+        return libraries.call(self, LVO.sqlite3_create_window_function, Fn.sqlite3_create_window_function, .{ db, zFunctionName, nArg, eTextRep, pApp, xStep, xFinal, xValue, xInverse, xDestroy });
+    }
+
+    /// SQLite's sqlite3_aggregate_count: Deprecated Functions.
+    pub fn sqlite3_aggregate_count(self: *SQLiteBase, context: ?*sqlite.Context) c_int {
+        return libraries.call(self, LVO.sqlite3_aggregate_count, Fn.sqlite3_aggregate_count, .{context});
+    }
+
+    /// SQLite's sqlite3_expired: Deprecated Functions.
+    pub fn sqlite3_expired(self: *SQLiteBase, statement: ?*sqlite.Statement) c_int {
+        return libraries.call(self, LVO.sqlite3_expired, Fn.sqlite3_expired, .{statement});
+    }
+
+    /// SQLite's sqlite3_transfer_bindings: Deprecated Functions.
+    pub fn sqlite3_transfer_bindings(self: *SQLiteBase, statement: ?*sqlite.Statement, statement2: ?*sqlite.Statement) c_int {
+        return libraries.call(self, LVO.sqlite3_transfer_bindings, Fn.sqlite3_transfer_bindings, .{ statement, statement2 });
+    }
+
+    /// SQLite's sqlite3_global_recover: Deprecated Functions.
+    pub fn sqlite3_global_recover(self: *SQLiteBase) c_int {
+        return libraries.call(self, LVO.sqlite3_global_recover, Fn.sqlite3_global_recover, .{});
+    }
+
+    /// SQLite's sqlite3_thread_cleanup: Deprecated Functions.
+    pub fn sqlite3_thread_cleanup(self: *SQLiteBase) void {
+        return libraries.call(self, LVO.sqlite3_thread_cleanup, Fn.sqlite3_thread_cleanup, .{});
+    }
+
+    /// SQLite's sqlite3_memory_alarm: Deprecated Functions.
+    pub fn sqlite3_memory_alarm(self: *SQLiteBase, callback: ?*const fn (?*anyopaque, i64, c_int) callconv(.c) void, data: ?*anyopaque, number: i64) c_int {
+        return libraries.call(self, LVO.sqlite3_memory_alarm, Fn.sqlite3_memory_alarm, .{ callback, data, number });
+    }
+
+    /// SQLite's sqlite3_value_blob: Obtaining SQL Values.
+    pub fn sqlite3_value_blob(self: *SQLiteBase, value: ?*sqlite.Value) ?*const anyopaque {
+        return libraries.call(self, LVO.sqlite3_value_blob, Fn.sqlite3_value_blob, .{value});
+    }
+
+    /// SQLite's sqlite3_value_double: Obtaining SQL Values.
+    pub fn sqlite3_value_double(self: *SQLiteBase, value: ?*sqlite.Value) f64 {
+        return libraries.call(self, LVO.sqlite3_value_double, Fn.sqlite3_value_double, .{value});
+    }
+
+    /// SQLite's sqlite3_value_int: Obtaining SQL Values.
+    pub fn sqlite3_value_int(self: *SQLiteBase, value: ?*sqlite.Value) c_int {
+        return libraries.call(self, LVO.sqlite3_value_int, Fn.sqlite3_value_int, .{value});
+    }
+
+    /// SQLite's sqlite3_value_int64: Obtaining SQL Values.
+    pub fn sqlite3_value_int64(self: *SQLiteBase, value: ?*sqlite.Value) i64 {
+        return libraries.call(self, LVO.sqlite3_value_int64, Fn.sqlite3_value_int64, .{value});
+    }
+
+    /// SQLite's sqlite3_value_pointer: Obtaining SQL Values.
+    pub fn sqlite3_value_pointer(self: *SQLiteBase, value: ?*sqlite.Value, text: [*c]const u8) ?*anyopaque {
+        return libraries.call(self, LVO.sqlite3_value_pointer, Fn.sqlite3_value_pointer, .{ value, text });
+    }
+
+    /// SQLite's sqlite3_value_text: Obtaining SQL Values.
+    pub fn sqlite3_value_text(self: *SQLiteBase, value: ?*sqlite.Value) [*c]const u8 {
+        return libraries.call(self, LVO.sqlite3_value_text, Fn.sqlite3_value_text, .{value});
+    }
+
+    /// SQLite's sqlite3_value_text16: Obtaining SQL Values.
+    pub fn sqlite3_value_text16(self: *SQLiteBase, value: ?*sqlite.Value) ?*const anyopaque {
+        return libraries.call(self, LVO.sqlite3_value_text16, Fn.sqlite3_value_text16, .{value});
+    }
+
+    /// SQLite's sqlite3_value_text16le: Obtaining SQL Values.
+    pub fn sqlite3_value_text16le(self: *SQLiteBase, value: ?*sqlite.Value) ?*const anyopaque {
+        return libraries.call(self, LVO.sqlite3_value_text16le, Fn.sqlite3_value_text16le, .{value});
+    }
+
+    /// SQLite's sqlite3_value_text16be: Obtaining SQL Values.
+    pub fn sqlite3_value_text16be(self: *SQLiteBase, value: ?*sqlite.Value) ?*const anyopaque {
+        return libraries.call(self, LVO.sqlite3_value_text16be, Fn.sqlite3_value_text16be, .{value});
+    }
+
+    /// SQLite's sqlite3_value_bytes: Obtaining SQL Values.
+    pub fn sqlite3_value_bytes(self: *SQLiteBase, value: ?*sqlite.Value) c_int {
+        return libraries.call(self, LVO.sqlite3_value_bytes, Fn.sqlite3_value_bytes, .{value});
+    }
+
+    /// SQLite's sqlite3_value_bytes16: Obtaining SQL Values.
+    pub fn sqlite3_value_bytes16(self: *SQLiteBase, value: ?*sqlite.Value) c_int {
+        return libraries.call(self, LVO.sqlite3_value_bytes16, Fn.sqlite3_value_bytes16, .{value});
+    }
+
+    /// SQLite's sqlite3_value_type: Obtaining SQL Values.
+    pub fn sqlite3_value_type(self: *SQLiteBase, value: ?*sqlite.Value) c_int {
+        return libraries.call(self, LVO.sqlite3_value_type, Fn.sqlite3_value_type, .{value});
+    }
+
+    /// SQLite's sqlite3_value_numeric_type: Obtaining SQL Values.
+    pub fn sqlite3_value_numeric_type(self: *SQLiteBase, value: ?*sqlite.Value) c_int {
+        return libraries.call(self, LVO.sqlite3_value_numeric_type, Fn.sqlite3_value_numeric_type, .{value});
+    }
+
+    /// SQLite's sqlite3_value_nochange: Obtaining SQL Values.
+    pub fn sqlite3_value_nochange(self: *SQLiteBase, value: ?*sqlite.Value) c_int {
+        return libraries.call(self, LVO.sqlite3_value_nochange, Fn.sqlite3_value_nochange, .{value});
+    }
+
+    /// SQLite's sqlite3_value_frombind: Obtaining SQL Values.
+    pub fn sqlite3_value_frombind(self: *SQLiteBase, value: ?*sqlite.Value) c_int {
+        return libraries.call(self, LVO.sqlite3_value_frombind, Fn.sqlite3_value_frombind, .{value});
+    }
+
+    /// SQLite's sqlite3_value_encoding: Report the internal text encoding state of an sqlite3_value object.
+    pub fn sqlite3_value_encoding(self: *SQLiteBase, value: ?*sqlite.Value) c_int {
+        return libraries.call(self, LVO.sqlite3_value_encoding, Fn.sqlite3_value_encoding, .{value});
+    }
+
+    /// SQLite's sqlite3_value_subtype: Finding The Subtype Of SQL Values.
+    pub fn sqlite3_value_subtype(self: *SQLiteBase, value: ?*sqlite.Value) c_uint {
+        return libraries.call(self, LVO.sqlite3_value_subtype, Fn.sqlite3_value_subtype, .{value});
+    }
+
+    /// SQLite's sqlite3_value_dup: Copy And Free SQL Values.
+    pub fn sqlite3_value_dup(self: *SQLiteBase, value: ?*const sqlite.Value) ?*sqlite.Value {
+        return libraries.call(self, LVO.sqlite3_value_dup, Fn.sqlite3_value_dup, .{value});
+    }
+
+    /// SQLite's sqlite3_value_free: Copy And Free SQL Values.
+    pub fn sqlite3_value_free(self: *SQLiteBase, value: ?*sqlite.Value) void {
+        return libraries.call(self, LVO.sqlite3_value_free, Fn.sqlite3_value_free, .{value});
+    }
+
+    /// SQLite's sqlite3_aggregate_context: Obtain Aggregate Function Context.
+    pub fn sqlite3_aggregate_context(self: *SQLiteBase, context: ?*sqlite.Context, nBytes: c_int) ?*anyopaque {
+        return libraries.call(self, LVO.sqlite3_aggregate_context, Fn.sqlite3_aggregate_context, .{ context, nBytes });
+    }
+
+    /// SQLite's sqlite3_user_data: User Data For Functions.
+    pub fn sqlite3_user_data(self: *SQLiteBase, context: ?*sqlite.Context) ?*anyopaque {
+        return libraries.call(self, LVO.sqlite3_user_data, Fn.sqlite3_user_data, .{context});
+    }
+
+    /// SQLite's sqlite3_context_db_handle: Database Connection For Functions.
+    pub fn sqlite3_context_db_handle(self: *SQLiteBase, context: ?*sqlite.Context) ?*sqlite.Database {
+        return libraries.call(self, LVO.sqlite3_context_db_handle, Fn.sqlite3_context_db_handle, .{context});
+    }
+
+    /// SQLite's sqlite3_get_auxdata: Function Auxiliary Data.
+    pub fn sqlite3_get_auxdata(self: *SQLiteBase, context: ?*sqlite.Context, N: c_int) ?*anyopaque {
+        return libraries.call(self, LVO.sqlite3_get_auxdata, Fn.sqlite3_get_auxdata, .{ context, N });
+    }
+
+    /// SQLite's sqlite3_set_auxdata: Function Auxiliary Data.
+    pub fn sqlite3_set_auxdata(self: *SQLiteBase, context: ?*sqlite.Context, N: c_int, data: ?*anyopaque, destructor: ?*const fn (?*anyopaque) callconv(.c) void) void {
+        return libraries.call(self, LVO.sqlite3_set_auxdata, Fn.sqlite3_set_auxdata, .{ context, N, data, destructor });
+    }
+
+    /// SQLite's sqlite3_get_clientdata: Database Connection Client Data.
+    pub fn sqlite3_get_clientdata(self: *SQLiteBase, db: ?*sqlite.Database, text: [*c]const u8) ?*anyopaque {
+        return libraries.call(self, LVO.sqlite3_get_clientdata, Fn.sqlite3_get_clientdata, .{ db, text });
+    }
+
+    /// SQLite's sqlite3_set_clientdata: Database Connection Client Data.
+    pub fn sqlite3_set_clientdata(self: *SQLiteBase, db: ?*sqlite.Database, text: [*c]const u8, data: ?*anyopaque, destructor: ?*const fn (?*anyopaque) callconv(.c) void) c_int {
+        return libraries.call(self, LVO.sqlite3_set_clientdata, Fn.sqlite3_set_clientdata, .{ db, text, data, destructor });
+    }
+
+    /// SQLite's sqlite3_result_blob: Setting The Result Of An SQL Function.
+    pub fn sqlite3_result_blob(self: *SQLiteBase, context: ?*sqlite.Context, data: ?*const anyopaque, length: c_int, destructor: ?*const fn (?*anyopaque) callconv(.c) void) void {
+        return libraries.call(self, LVO.sqlite3_result_blob, Fn.sqlite3_result_blob, .{ context, data, length, destructor });
+    }
+
+    /// SQLite's sqlite3_result_blob64: Setting The Result Of An SQL Function.
+    pub fn sqlite3_result_blob64(self: *SQLiteBase, context: ?*sqlite.Context, data: ?*const anyopaque, length: u64, destructor: ?*const fn (?*anyopaque) callconv(.c) void) void {
+        return libraries.call(self, LVO.sqlite3_result_blob64, Fn.sqlite3_result_blob64, .{ context, data, length, destructor });
+    }
+
+    /// SQLite's sqlite3_result_double: Setting The Result Of An SQL Function.
+    pub fn sqlite3_result_double(self: *SQLiteBase, context: ?*sqlite.Context, number: f64) void {
+        return libraries.call(self, LVO.sqlite3_result_double, Fn.sqlite3_result_double, .{ context, number });
+    }
+
+    /// SQLite's sqlite3_result_error: Setting The Result Of An SQL Function.
+    pub fn sqlite3_result_error(self: *SQLiteBase, context: ?*sqlite.Context, data: [*c]const u8, length: c_int) void {
+        return libraries.call(self, LVO.sqlite3_result_error, Fn.sqlite3_result_error, .{ context, data, length });
+    }
+
+    /// SQLite's sqlite3_result_error16: Setting The Result Of An SQL Function.
+    pub fn sqlite3_result_error16(self: *SQLiteBase, context: ?*sqlite.Context, data: ?*const anyopaque, length: c_int) void {
+        return libraries.call(self, LVO.sqlite3_result_error16, Fn.sqlite3_result_error16, .{ context, data, length });
+    }
+
+    /// SQLite's sqlite3_result_error_toobig: Setting The Result Of An SQL Function.
+    pub fn sqlite3_result_error_toobig(self: *SQLiteBase, context: ?*sqlite.Context) void {
+        return libraries.call(self, LVO.sqlite3_result_error_toobig, Fn.sqlite3_result_error_toobig, .{context});
+    }
+
+    /// SQLite's sqlite3_result_error_nomem: Setting The Result Of An SQL Function.
+    pub fn sqlite3_result_error_nomem(self: *SQLiteBase, context: ?*sqlite.Context) void {
+        return libraries.call(self, LVO.sqlite3_result_error_nomem, Fn.sqlite3_result_error_nomem, .{context});
+    }
+
+    /// SQLite's sqlite3_result_error_code: Setting The Result Of An SQL Function.
+    pub fn sqlite3_result_error_code(self: *SQLiteBase, context: ?*sqlite.Context, number: c_int) void {
+        return libraries.call(self, LVO.sqlite3_result_error_code, Fn.sqlite3_result_error_code, .{ context, number });
+    }
+
+    /// SQLite's sqlite3_result_int: Setting The Result Of An SQL Function.
+    pub fn sqlite3_result_int(self: *SQLiteBase, context: ?*sqlite.Context, number: c_int) void {
+        return libraries.call(self, LVO.sqlite3_result_int, Fn.sqlite3_result_int, .{ context, number });
+    }
+
+    /// SQLite's sqlite3_result_int64: Setting The Result Of An SQL Function.
+    pub fn sqlite3_result_int64(self: *SQLiteBase, context: ?*sqlite.Context, number: i64) void {
+        return libraries.call(self, LVO.sqlite3_result_int64, Fn.sqlite3_result_int64, .{ context, number });
+    }
+
+    /// SQLite's sqlite3_result_null: Setting The Result Of An SQL Function.
+    pub fn sqlite3_result_null(self: *SQLiteBase, context: ?*sqlite.Context) void {
+        return libraries.call(self, LVO.sqlite3_result_null, Fn.sqlite3_result_null, .{context});
+    }
+
+    /// SQLite's sqlite3_result_text: Setting The Result Of An SQL Function.
+    pub fn sqlite3_result_text(self: *SQLiteBase, context: ?*sqlite.Context, data: [*c]const u8, length: c_int, destructor: ?*const fn (?*anyopaque) callconv(.c) void) void {
+        return libraries.call(self, LVO.sqlite3_result_text, Fn.sqlite3_result_text, .{ context, data, length, destructor });
+    }
+
+    /// SQLite's sqlite3_result_text64: Setting The Result Of An SQL Function.
+    pub fn sqlite3_result_text64(self: *SQLiteBase, context: ?*sqlite.Context, data: [*c]const u8, length: u64, destructor: ?*const fn (?*anyopaque) callconv(.c) void, encoding: u8) void {
+        return libraries.call(self, LVO.sqlite3_result_text64, Fn.sqlite3_result_text64, .{ context, data, length, destructor, encoding });
+    }
+
+    /// SQLite's sqlite3_result_text16: Setting The Result Of An SQL Function.
+    pub fn sqlite3_result_text16(self: *SQLiteBase, context: ?*sqlite.Context, data: ?*const anyopaque, length: c_int, destructor: ?*const fn (?*anyopaque) callconv(.c) void) void {
+        return libraries.call(self, LVO.sqlite3_result_text16, Fn.sqlite3_result_text16, .{ context, data, length, destructor });
+    }
+
+    /// SQLite's sqlite3_result_text16le: Setting The Result Of An SQL Function.
+    pub fn sqlite3_result_text16le(self: *SQLiteBase, context: ?*sqlite.Context, data: ?*const anyopaque, length: c_int, destructor: ?*const fn (?*anyopaque) callconv(.c) void) void {
+        return libraries.call(self, LVO.sqlite3_result_text16le, Fn.sqlite3_result_text16le, .{ context, data, length, destructor });
+    }
+
+    /// SQLite's sqlite3_result_text16be: Setting The Result Of An SQL Function.
+    pub fn sqlite3_result_text16be(self: *SQLiteBase, context: ?*sqlite.Context, data: ?*const anyopaque, length: c_int, destructor: ?*const fn (?*anyopaque) callconv(.c) void) void {
+        return libraries.call(self, LVO.sqlite3_result_text16be, Fn.sqlite3_result_text16be, .{ context, data, length, destructor });
+    }
+
+    /// SQLite's sqlite3_result_value: Setting The Result Of An SQL Function.
+    pub fn sqlite3_result_value(self: *SQLiteBase, context: ?*sqlite.Context, value: ?*sqlite.Value) void {
+        return libraries.call(self, LVO.sqlite3_result_value, Fn.sqlite3_result_value, .{ context, value });
+    }
+
+    /// SQLite's sqlite3_result_pointer: Setting The Result Of An SQL Function.
+    pub fn sqlite3_result_pointer(self: *SQLiteBase, context: ?*sqlite.Context, data: ?*anyopaque, text: [*c]const u8, destructor: ?*const fn (?*anyopaque) callconv(.c) void) void {
+        return libraries.call(self, LVO.sqlite3_result_pointer, Fn.sqlite3_result_pointer, .{ context, data, text, destructor });
+    }
+
+    /// SQLite's sqlite3_result_zeroblob: Setting The Result Of An SQL Function.
+    pub fn sqlite3_result_zeroblob(self: *SQLiteBase, context: ?*sqlite.Context, n: c_int) void {
+        return libraries.call(self, LVO.sqlite3_result_zeroblob, Fn.sqlite3_result_zeroblob, .{ context, n });
+    }
+
+    /// SQLite's sqlite3_result_zeroblob64: Setting The Result Of An SQL Function.
+    pub fn sqlite3_result_zeroblob64(self: *SQLiteBase, context: ?*sqlite.Context, n: u64) c_int {
+        return libraries.call(self, LVO.sqlite3_result_zeroblob64, Fn.sqlite3_result_zeroblob64, .{ context, n });
+    }
+
+    /// SQLite's sqlite3_result_subtype: Setting The Subtype Of An SQL Function.
+    pub fn sqlite3_result_subtype(self: *SQLiteBase, context: ?*sqlite.Context, number: c_uint) void {
+        return libraries.call(self, LVO.sqlite3_result_subtype, Fn.sqlite3_result_subtype, .{ context, number });
+    }
+
+    /// SQLite's sqlite3_create_collation: Define New Collating Sequences.
+    pub fn sqlite3_create_collation(self: *SQLiteBase, db: ?*sqlite.Database, zName: [*c]const u8, eTextRep: c_int, pArg: ?*anyopaque, xCompare: ?*const fn (?*anyopaque, c_int, ?*const anyopaque, c_int, ?*const anyopaque) callconv(.c) c_int) c_int {
+        return libraries.call(self, LVO.sqlite3_create_collation, Fn.sqlite3_create_collation, .{ db, zName, eTextRep, pArg, xCompare });
+    }
+
+    /// SQLite's sqlite3_create_collation_v2: Define New Collating Sequences.
+    pub fn sqlite3_create_collation_v2(self: *SQLiteBase, db: ?*sqlite.Database, zName: [*c]const u8, eTextRep: c_int, pArg: ?*anyopaque, xCompare: ?*const fn (?*anyopaque, c_int, ?*const anyopaque, c_int, ?*const anyopaque) callconv(.c) c_int, xDestroy: ?*const fn (?*anyopaque) callconv(.c) void) c_int {
+        return libraries.call(self, LVO.sqlite3_create_collation_v2, Fn.sqlite3_create_collation_v2, .{ db, zName, eTextRep, pArg, xCompare, xDestroy });
+    }
+
+    /// SQLite's sqlite3_create_collation16: Define New Collating Sequences.
+    pub fn sqlite3_create_collation16(self: *SQLiteBase, db: ?*sqlite.Database, zName: ?*const anyopaque, eTextRep: c_int, pArg: ?*anyopaque, xCompare: ?*const fn (?*anyopaque, c_int, ?*const anyopaque, c_int, ?*const anyopaque) callconv(.c) c_int) c_int {
+        return libraries.call(self, LVO.sqlite3_create_collation16, Fn.sqlite3_create_collation16, .{ db, zName, eTextRep, pArg, xCompare });
+    }
+
+    /// SQLite's sqlite3_collation_needed: Collation Needed Callbacks.
+    pub fn sqlite3_collation_needed(self: *SQLiteBase, db: ?*sqlite.Database, data: ?*anyopaque, callback: ?*const fn (?*anyopaque, ?*sqlite.Database, eTextRep: c_int, [*c]const u8) callconv(.c) void) c_int {
+        return libraries.call(self, LVO.sqlite3_collation_needed, Fn.sqlite3_collation_needed, .{ db, data, callback });
+    }
+
+    /// SQLite's sqlite3_collation_needed16: Collation Needed Callbacks.
+    pub fn sqlite3_collation_needed16(self: *SQLiteBase, db: ?*sqlite.Database, data: ?*anyopaque, callback: ?*const fn (?*anyopaque, ?*sqlite.Database, eTextRep: c_int, ?*const anyopaque) callconv(.c) void) c_int {
+        return libraries.call(self, LVO.sqlite3_collation_needed16, Fn.sqlite3_collation_needed16, .{ db, data, callback });
+    }
+
+    /// SQLite's sqlite3_sleep: Suspend Execution For A Short Time.
+    pub fn sqlite3_sleep(self: *SQLiteBase, n: c_int) c_int {
+        return libraries.call(self, LVO.sqlite3_sleep, Fn.sqlite3_sleep, .{n});
+    }
+
+    /// SQLite's sqlite3_get_autocommit: Test For Auto-Commit Mode.
+    pub fn sqlite3_get_autocommit(self: *SQLiteBase, db: ?*sqlite.Database) c_int {
+        return libraries.call(self, LVO.sqlite3_get_autocommit, Fn.sqlite3_get_autocommit, .{db});
+    }
+
+    /// SQLite's sqlite3_db_handle: Find The Database Handle Of A Prepared Statement.
+    pub fn sqlite3_db_handle(self: *SQLiteBase, statement: ?*sqlite.Statement) ?*sqlite.Database {
+        return libraries.call(self, LVO.sqlite3_db_handle, Fn.sqlite3_db_handle, .{statement});
+    }
+
+    /// SQLite's sqlite3_db_name: Return The Schema Name For A Database Connection.
+    pub fn sqlite3_db_name(self: *SQLiteBase, db: ?*sqlite.Database, N: c_int) [*c]const u8 {
+        return libraries.call(self, LVO.sqlite3_db_name, Fn.sqlite3_db_name, .{ db, N });
+    }
+
+    /// SQLite's sqlite3_db_filename: Return The Filename For A Database Connection.
+    pub fn sqlite3_db_filename(self: *SQLiteBase, db: ?*sqlite.Database, zDbName: [*c]const u8) [*c]const u8 {
+        return libraries.call(self, LVO.sqlite3_db_filename, Fn.sqlite3_db_filename, .{ db, zDbName });
+    }
+
+    /// SQLite's sqlite3_db_readonly: Determine if a database is read-only.
+    pub fn sqlite3_db_readonly(self: *SQLiteBase, db: ?*sqlite.Database, zDbName: [*c]const u8) c_int {
+        return libraries.call(self, LVO.sqlite3_db_readonly, Fn.sqlite3_db_readonly, .{ db, zDbName });
+    }
+
+    /// SQLite's sqlite3_txn_state: Determine the transaction state of a database.
+    pub fn sqlite3_txn_state(self: *SQLiteBase, db: ?*sqlite.Database, zSchema: [*c]const u8) c_int {
+        return libraries.call(self, LVO.sqlite3_txn_state, Fn.sqlite3_txn_state, .{ db, zSchema });
+    }
+
+    /// SQLite's sqlite3_next_stmt: Find the next prepared statement.
+    pub fn sqlite3_next_stmt(self: *SQLiteBase, pDb: ?*sqlite.Database, pStmt: ?*sqlite.Statement) ?*sqlite.Statement {
+        return libraries.call(self, LVO.sqlite3_next_stmt, Fn.sqlite3_next_stmt, .{ pDb, pStmt });
+    }
+
+    /// SQLite's sqlite3_commit_hook: Commit And Rollback Notification Callbacks.
+    pub fn sqlite3_commit_hook(self: *SQLiteBase, db: ?*sqlite.Database, callback: ?*const fn (?*anyopaque) callconv(.c) c_int, data: ?*anyopaque) ?*anyopaque {
+        return libraries.call(self, LVO.sqlite3_commit_hook, Fn.sqlite3_commit_hook, .{ db, callback, data });
+    }
+
+    /// SQLite's sqlite3_rollback_hook: Commit And Rollback Notification Callbacks.
+    pub fn sqlite3_rollback_hook(self: *SQLiteBase, db: ?*sqlite.Database, destructor: ?*const fn (?*anyopaque) callconv(.c) void, data: ?*anyopaque) ?*anyopaque {
+        return libraries.call(self, LVO.sqlite3_rollback_hook, Fn.sqlite3_rollback_hook, .{ db, destructor, data });
+    }
+
+    /// SQLite's sqlite3_autovacuum_pages: Autovacuum Compaction Amount Callback.
+    pub fn sqlite3_autovacuum_pages(self: *SQLiteBase, db: ?*sqlite.Database, callback: ?*const fn (?*anyopaque, [*c]const u8, c_uint, c_uint, c_uint) callconv(.c) c_uint, data: ?*anyopaque, destructor: ?*const fn (?*anyopaque) callconv(.c) void) c_int {
+        return libraries.call(self, LVO.sqlite3_autovacuum_pages, Fn.sqlite3_autovacuum_pages, .{ db, callback, data, destructor });
+    }
+
+    /// SQLite's sqlite3_update_hook: Data Change Notification Callbacks.
+    pub fn sqlite3_update_hook(self: *SQLiteBase, db: ?*sqlite.Database, callback: ?*const fn (?*anyopaque, c_int, [*c]const u8, [*c]const u8, i64) callconv(.c) void, data: ?*anyopaque) ?*anyopaque {
+        return libraries.call(self, LVO.sqlite3_update_hook, Fn.sqlite3_update_hook, .{ db, callback, data });
+    }
+
+    /// SQLite's sqlite3_enable_shared_cache: Enable Or Disable Shared Pager Cache.
+    pub fn sqlite3_enable_shared_cache(self: *SQLiteBase, n: c_int) c_int {
+        return libraries.call(self, LVO.sqlite3_enable_shared_cache, Fn.sqlite3_enable_shared_cache, .{n});
+    }
+
+    /// SQLite's sqlite3_release_memory: Attempt To Free Heap Memory.
+    pub fn sqlite3_release_memory(self: *SQLiteBase, n: c_int) c_int {
+        return libraries.call(self, LVO.sqlite3_release_memory, Fn.sqlite3_release_memory, .{n});
+    }
+
+    /// SQLite's sqlite3_db_release_memory: Free Memory Used By A Database Connection.
+    pub fn sqlite3_db_release_memory(self: *SQLiteBase, db: ?*sqlite.Database) c_int {
+        return libraries.call(self, LVO.sqlite3_db_release_memory, Fn.sqlite3_db_release_memory, .{db});
+    }
+
+    /// SQLite's sqlite3_soft_heap_limit64: Impose A Limit On Heap Size.
+    pub fn sqlite3_soft_heap_limit64(self: *SQLiteBase, N: i64) i64 {
+        return libraries.call(self, LVO.sqlite3_soft_heap_limit64, Fn.sqlite3_soft_heap_limit64, .{N});
+    }
+
+    /// SQLite's sqlite3_hard_heap_limit64: Impose A Limit On Heap Size.
+    pub fn sqlite3_hard_heap_limit64(self: *SQLiteBase, N: i64) i64 {
+        return libraries.call(self, LVO.sqlite3_hard_heap_limit64, Fn.sqlite3_hard_heap_limit64, .{N});
+    }
+
+    /// SQLite's sqlite3_soft_heap_limit: Deprecated Soft Heap Limit Interface.
+    pub fn sqlite3_soft_heap_limit(self: *SQLiteBase, N: c_int) void {
+        return libraries.call(self, LVO.sqlite3_soft_heap_limit, Fn.sqlite3_soft_heap_limit, .{N});
+    }
+
+    /// SQLite's sqlite3_table_column_metadata: Extract Metadata About A Column Of A Table.
+    pub fn sqlite3_table_column_metadata(self: *SQLiteBase, db: ?*sqlite.Database, zDbName: [*c]const u8, zTableName: [*c]const u8, zColumnName: [*c]const u8, pzDataType: [*c][*c]const u8, pzCollSeq: [*c][*c]const u8, pNotNull: [*c]c_int, pPrimaryKey: [*c]c_int, pAutoinc: [*c]c_int) c_int {
+        return libraries.call(self, LVO.sqlite3_table_column_metadata, Fn.sqlite3_table_column_metadata, .{ db, zDbName, zTableName, zColumnName, pzDataType, pzCollSeq, pNotNull, pPrimaryKey, pAutoinc });
+    }
+
+    /// SQLite's sqlite3_create_module: Register A Virtual Table Implementation.
+    pub fn sqlite3_create_module(self: *SQLiteBase, db: ?*sqlite.Database, zName: [*c]const u8, p: ?*const anyopaque, pClientData: ?*anyopaque) c_int {
+        return libraries.call(self, LVO.sqlite3_create_module, Fn.sqlite3_create_module, .{ db, zName, p, pClientData });
+    }
+
+    /// SQLite's sqlite3_create_module_v2: Register A Virtual Table Implementation.
+    pub fn sqlite3_create_module_v2(self: *SQLiteBase, db: ?*sqlite.Database, zName: [*c]const u8, p: ?*const anyopaque, pClientData: ?*anyopaque, xDestroy: ?*const fn (?*anyopaque) callconv(.c) void) c_int {
+        return libraries.call(self, LVO.sqlite3_create_module_v2, Fn.sqlite3_create_module_v2, .{ db, zName, p, pClientData, xDestroy });
+    }
+
+    /// SQLite's sqlite3_drop_modules: Remove Unnecessary Virtual Table Implementations.
+    pub fn sqlite3_drop_modules(self: *SQLiteBase, db: ?*sqlite.Database, azKeep: [*c][*c]const u8) c_int {
+        return libraries.call(self, LVO.sqlite3_drop_modules, Fn.sqlite3_drop_modules, .{ db, azKeep });
+    }
+
+    /// SQLite's sqlite3_declare_vtab: Declare The Schema Of A Virtual Table.
+    pub fn sqlite3_declare_vtab(self: *SQLiteBase, db: ?*sqlite.Database, zSQL: [*c]const u8) c_int {
+        return libraries.call(self, LVO.sqlite3_declare_vtab, Fn.sqlite3_declare_vtab, .{ db, zSQL });
+    }
+
+    /// SQLite's sqlite3_overload_function: Overload A Function For A Virtual Table.
+    pub fn sqlite3_overload_function(self: *SQLiteBase, db: ?*sqlite.Database, zFuncName: [*c]const u8, nArg: c_int) c_int {
+        return libraries.call(self, LVO.sqlite3_overload_function, Fn.sqlite3_overload_function, .{ db, zFuncName, nArg });
+    }
+
+    /// SQLite's sqlite3_blob_open: Open A BLOB For Incremental I/O.
+    pub fn sqlite3_blob_open(self: *SQLiteBase, db: ?*sqlite.Database, zDb: [*c]const u8, zTable: [*c]const u8, zColumn: [*c]const u8, iRow: i64, flags: c_int, ppBlob: [*c]?*sqlite.Blob) c_int {
+        return libraries.call(self, LVO.sqlite3_blob_open, Fn.sqlite3_blob_open, .{ db, zDb, zTable, zColumn, iRow, flags, ppBlob });
+    }
+
+    /// SQLite's sqlite3_blob_reopen: Move a BLOB Handle to a New Row.
+    pub fn sqlite3_blob_reopen(self: *SQLiteBase, blob: ?*sqlite.Blob, number: i64) c_int {
+        return libraries.call(self, LVO.sqlite3_blob_reopen, Fn.sqlite3_blob_reopen, .{ blob, number });
+    }
+
+    /// SQLite's sqlite3_blob_close: Close A BLOB Handle.
+    pub fn sqlite3_blob_close(self: *SQLiteBase, blob: ?*sqlite.Blob) c_int {
+        return libraries.call(self, LVO.sqlite3_blob_close, Fn.sqlite3_blob_close, .{blob});
+    }
+
+    /// SQLite's sqlite3_blob_bytes: Return The Size Of An Open BLOB.
+    pub fn sqlite3_blob_bytes(self: *SQLiteBase, blob: ?*sqlite.Blob) c_int {
+        return libraries.call(self, LVO.sqlite3_blob_bytes, Fn.sqlite3_blob_bytes, .{blob});
+    }
+
+    /// SQLite's sqlite3_blob_read: Read Data From A BLOB Incrementally.
+    pub fn sqlite3_blob_read(self: *SQLiteBase, blob: ?*sqlite.Blob, Z: ?*anyopaque, N: c_int, iOffset: c_int) c_int {
+        return libraries.call(self, LVO.sqlite3_blob_read, Fn.sqlite3_blob_read, .{ blob, Z, N, iOffset });
+    }
+
+    /// SQLite's sqlite3_blob_write: Write Data Into A BLOB Incrementally.
+    pub fn sqlite3_blob_write(self: *SQLiteBase, blob: ?*sqlite.Blob, z: ?*const anyopaque, n: c_int, iOffset: c_int) c_int {
+        return libraries.call(self, LVO.sqlite3_blob_write, Fn.sqlite3_blob_write, .{ blob, z, n, iOffset });
+    }
+
+    /// SQLite's sqlite3_mutex_alloc: Mutexes.
+    pub fn sqlite3_mutex_alloc(self: *SQLiteBase, n: c_int) ?*sqlite.Mutex {
+        return libraries.call(self, LVO.sqlite3_mutex_alloc, Fn.sqlite3_mutex_alloc, .{n});
+    }
+
+    /// SQLite's sqlite3_mutex_free: Mutexes.
+    pub fn sqlite3_mutex_free(self: *SQLiteBase, mutex: ?*sqlite.Mutex) void {
+        return libraries.call(self, LVO.sqlite3_mutex_free, Fn.sqlite3_mutex_free, .{mutex});
+    }
+
+    /// SQLite's sqlite3_mutex_enter: Mutexes.
+    pub fn sqlite3_mutex_enter(self: *SQLiteBase, mutex: ?*sqlite.Mutex) void {
+        return libraries.call(self, LVO.sqlite3_mutex_enter, Fn.sqlite3_mutex_enter, .{mutex});
+    }
+
+    /// SQLite's sqlite3_mutex_try: Mutexes.
+    pub fn sqlite3_mutex_try(self: *SQLiteBase, mutex: ?*sqlite.Mutex) c_int {
+        return libraries.call(self, LVO.sqlite3_mutex_try, Fn.sqlite3_mutex_try, .{mutex});
+    }
+
+    /// SQLite's sqlite3_mutex_leave: Mutexes.
+    pub fn sqlite3_mutex_leave(self: *SQLiteBase, mutex: ?*sqlite.Mutex) void {
+        return libraries.call(self, LVO.sqlite3_mutex_leave, Fn.sqlite3_mutex_leave, .{mutex});
+    }
+
+    /// SQLite's sqlite3_db_mutex: Retrieve the mutex for a database connection.
+    pub fn sqlite3_db_mutex(self: *SQLiteBase, db: ?*sqlite.Database) ?*sqlite.Mutex {
+        return libraries.call(self, LVO.sqlite3_db_mutex, Fn.sqlite3_db_mutex, .{db});
+    }
+
+    /// SQLite's sqlite3_file_control: Low-Level Control Of Database Files.
+    pub fn sqlite3_file_control(self: *SQLiteBase, db: ?*sqlite.Database, zDbName: [*c]const u8, op: c_int, data: ?*anyopaque) c_int {
+        return libraries.call(self, LVO.sqlite3_file_control, Fn.sqlite3_file_control, .{ db, zDbName, op, data });
+    }
+
+    /// SQLite's sqlite3_keyword_count: SQL Keyword Checking.
+    pub fn sqlite3_keyword_count(self: *SQLiteBase) c_int {
+        return libraries.call(self, LVO.sqlite3_keyword_count, Fn.sqlite3_keyword_count, .{});
+    }
+
+    /// SQLite's sqlite3_keyword_name: SQL Keyword Checking.
+    pub fn sqlite3_keyword_name(self: *SQLiteBase, n: c_int, arg2: [*c][*c]const u8, arg3: [*c]c_int) c_int {
+        return libraries.call(self, LVO.sqlite3_keyword_name, Fn.sqlite3_keyword_name, .{ n, arg2, arg3 });
+    }
+
+    /// SQLite's sqlite3_keyword_check: SQL Keyword Checking.
+    pub fn sqlite3_keyword_check(self: *SQLiteBase, text: [*c]const u8, n: c_int) c_int {
+        return libraries.call(self, LVO.sqlite3_keyword_check, Fn.sqlite3_keyword_check, .{ text, n });
+    }
+
+    /// SQLite's sqlite3_str_new: Create A New Dynamic String Object.
+    pub fn sqlite3_str_new(self: *SQLiteBase, db: ?*sqlite.Database) ?*sqlite.Str {
+        return libraries.call(self, LVO.sqlite3_str_new, Fn.sqlite3_str_new, .{db});
+    }
+
+    /// SQLite's sqlite3_str_finish: Finalize A Dynamic String.
+    pub fn sqlite3_str_finish(self: *SQLiteBase, str: ?*sqlite.Str) [*c]u8 {
+        return libraries.call(self, LVO.sqlite3_str_finish, Fn.sqlite3_str_finish, .{str});
+    }
+
+    /// SQLite's sqlite3_str_append: Add Content To A Dynamic String.
+    pub fn sqlite3_str_append(self: *SQLiteBase, str: ?*sqlite.Str, zIn: [*c]const u8, N: c_int) void {
+        return libraries.call(self, LVO.sqlite3_str_append, Fn.sqlite3_str_append, .{ str, zIn, N });
+    }
+
+    /// SQLite's sqlite3_str_appendall: Add Content To A Dynamic String.
+    pub fn sqlite3_str_appendall(self: *SQLiteBase, str: ?*sqlite.Str, zIn: [*c]const u8) void {
+        return libraries.call(self, LVO.sqlite3_str_appendall, Fn.sqlite3_str_appendall, .{ str, zIn });
+    }
+
+    /// SQLite's sqlite3_str_appendchar: Add Content To A Dynamic String.
+    pub fn sqlite3_str_appendchar(self: *SQLiteBase, str: ?*sqlite.Str, N: c_int, C: u8) void {
+        return libraries.call(self, LVO.sqlite3_str_appendchar, Fn.sqlite3_str_appendchar, .{ str, N, C });
+    }
+
+    /// SQLite's sqlite3_str_reset: Add Content To A Dynamic String.
+    pub fn sqlite3_str_reset(self: *SQLiteBase, str: ?*sqlite.Str) void {
+        return libraries.call(self, LVO.sqlite3_str_reset, Fn.sqlite3_str_reset, .{str});
+    }
+
+    /// SQLite's sqlite3_str_errcode: Status Of A Dynamic String.
+    pub fn sqlite3_str_errcode(self: *SQLiteBase, str: ?*sqlite.Str) c_int {
+        return libraries.call(self, LVO.sqlite3_str_errcode, Fn.sqlite3_str_errcode, .{str});
+    }
+
+    /// SQLite's sqlite3_str_length: Status Of A Dynamic String.
+    pub fn sqlite3_str_length(self: *SQLiteBase, str: ?*sqlite.Str) c_int {
+        return libraries.call(self, LVO.sqlite3_str_length, Fn.sqlite3_str_length, .{str});
+    }
+
+    /// SQLite's sqlite3_str_value: Status Of A Dynamic String.
+    pub fn sqlite3_str_value(self: *SQLiteBase, str: ?*sqlite.Str) [*c]u8 {
+        return libraries.call(self, LVO.sqlite3_str_value, Fn.sqlite3_str_value, .{str});
+    }
+
+    /// SQLite's sqlite3_status: SQLite Runtime Status.
+    pub fn sqlite3_status(self: *SQLiteBase, op: c_int, pCurrent: [*c]c_int, pHighwater: [*c]c_int, resetFlag: c_int) c_int {
+        return libraries.call(self, LVO.sqlite3_status, Fn.sqlite3_status, .{ op, pCurrent, pHighwater, resetFlag });
+    }
+
+    /// SQLite's sqlite3_status64: SQLite Runtime Status.
+    pub fn sqlite3_status64(self: *SQLiteBase, op: c_int, pCurrent: [*c]i64, pHighwater: [*c]i64, resetFlag: c_int) c_int {
+        return libraries.call(self, LVO.sqlite3_status64, Fn.sqlite3_status64, .{ op, pCurrent, pHighwater, resetFlag });
+    }
+
+    /// SQLite's sqlite3_db_status: Database Connection Status.
+    pub fn sqlite3_db_status(self: *SQLiteBase, db: ?*sqlite.Database, op: c_int, pCur: [*c]c_int, pHiwtr: [*c]c_int, resetFlg: c_int) c_int {
+        return libraries.call(self, LVO.sqlite3_db_status, Fn.sqlite3_db_status, .{ db, op, pCur, pHiwtr, resetFlg });
+    }
+
+    /// SQLite's sqlite3_stmt_status: Prepared Statement Status.
+    pub fn sqlite3_stmt_status(self: *SQLiteBase, statement: ?*sqlite.Statement, op: c_int, resetFlg: c_int) c_int {
+        return libraries.call(self, LVO.sqlite3_stmt_status, Fn.sqlite3_stmt_status, .{ statement, op, resetFlg });
+    }
+
+    /// SQLite's sqlite3_backup_init: Online Backup API.
+    pub fn sqlite3_backup_init(self: *SQLiteBase, pDest: ?*sqlite.Database, zDestName: [*c]const u8, pSource: ?*sqlite.Database, zSourceName: [*c]const u8) ?*sqlite.Backup {
+        return libraries.call(self, LVO.sqlite3_backup_init, Fn.sqlite3_backup_init, .{ pDest, zDestName, pSource, zSourceName });
+    }
+
+    /// SQLite's sqlite3_backup_step: Online Backup API.
+    pub fn sqlite3_backup_step(self: *SQLiteBase, p: ?*sqlite.Backup, nPage: c_int) c_int {
+        return libraries.call(self, LVO.sqlite3_backup_step, Fn.sqlite3_backup_step, .{ p, nPage });
+    }
+
+    /// SQLite's sqlite3_backup_finish: Online Backup API.
+    pub fn sqlite3_backup_finish(self: *SQLiteBase, p: ?*sqlite.Backup) c_int {
+        return libraries.call(self, LVO.sqlite3_backup_finish, Fn.sqlite3_backup_finish, .{p});
+    }
+
+    /// SQLite's sqlite3_backup_remaining: Online Backup API.
+    pub fn sqlite3_backup_remaining(self: *SQLiteBase, p: ?*sqlite.Backup) c_int {
+        return libraries.call(self, LVO.sqlite3_backup_remaining, Fn.sqlite3_backup_remaining, .{p});
+    }
+
+    /// SQLite's sqlite3_backup_pagecount: Online Backup API.
+    pub fn sqlite3_backup_pagecount(self: *SQLiteBase, p: ?*sqlite.Backup) c_int {
+        return libraries.call(self, LVO.sqlite3_backup_pagecount, Fn.sqlite3_backup_pagecount, .{p});
+    }
+
+    /// SQLite's sqlite3_stricmp: String Comparison.
+    pub fn sqlite3_stricmp(self: *SQLiteBase, text: [*c]const u8, text2: [*c]const u8) c_int {
+        return libraries.call(self, LVO.sqlite3_stricmp, Fn.sqlite3_stricmp, .{ text, text2 });
+    }
+
+    /// SQLite's sqlite3_strnicmp: String Comparison.
+    pub fn sqlite3_strnicmp(self: *SQLiteBase, text: [*c]const u8, text2: [*c]const u8, n: c_int) c_int {
+        return libraries.call(self, LVO.sqlite3_strnicmp, Fn.sqlite3_strnicmp, .{ text, text2, n });
+    }
+
+    /// SQLite's sqlite3_strglob: String Globbing.
+    pub fn sqlite3_strglob(self: *SQLiteBase, zGlob: [*c]const u8, zStr: [*c]const u8) c_int {
+        return libraries.call(self, LVO.sqlite3_strglob, Fn.sqlite3_strglob, .{ zGlob, zStr });
+    }
+
+    /// SQLite's sqlite3_strlike: String LIKE Matching.
+    pub fn sqlite3_strlike(self: *SQLiteBase, zGlob: [*c]const u8, zStr: [*c]const u8, cEsc: c_uint) c_int {
+        return libraries.call(self, LVO.sqlite3_strlike, Fn.sqlite3_strlike, .{ zGlob, zStr, cEsc });
+    }
+
+    /// SQLite's sqlite3_wal_hook: Write-Ahead Log Commit Hook.
+    pub fn sqlite3_wal_hook(self: *SQLiteBase, db: ?*sqlite.Database, callback: ?*const fn (?*anyopaque, ?*sqlite.Database, [*c]const u8, c_int) callconv(.c) c_int, data: ?*anyopaque) ?*anyopaque {
+        return libraries.call(self, LVO.sqlite3_wal_hook, Fn.sqlite3_wal_hook, .{ db, callback, data });
+    }
+
+    /// SQLite's sqlite3_wal_autocheckpoint: Configure an auto-checkpoint.
+    pub fn sqlite3_wal_autocheckpoint(self: *SQLiteBase, db: ?*sqlite.Database, N: c_int) c_int {
+        return libraries.call(self, LVO.sqlite3_wal_autocheckpoint, Fn.sqlite3_wal_autocheckpoint, .{ db, N });
+    }
+
+    /// SQLite's sqlite3_wal_checkpoint: Checkpoint a database.
+    pub fn sqlite3_wal_checkpoint(self: *SQLiteBase, db: ?*sqlite.Database, zDb: [*c]const u8) c_int {
+        return libraries.call(self, LVO.sqlite3_wal_checkpoint, Fn.sqlite3_wal_checkpoint, .{ db, zDb });
+    }
+
+    /// SQLite's sqlite3_wal_checkpoint_v2: Checkpoint a database.
+    pub fn sqlite3_wal_checkpoint_v2(self: *SQLiteBase, db: ?*sqlite.Database, zDb: [*c]const u8, eMode: c_int, pnLog: [*c]c_int, pnCkpt: [*c]c_int) c_int {
+        return libraries.call(self, LVO.sqlite3_wal_checkpoint_v2, Fn.sqlite3_wal_checkpoint_v2, .{ db, zDb, eMode, pnLog, pnCkpt });
+    }
+
+    /// SQLite's sqlite3_vtab_on_conflict: Determine The Virtual Table Conflict Policy.
+    pub fn sqlite3_vtab_on_conflict(self: *SQLiteBase, db: ?*sqlite.Database) c_int {
+        return libraries.call(self, LVO.sqlite3_vtab_on_conflict, Fn.sqlite3_vtab_on_conflict, .{db});
+    }
+
+    /// SQLite's sqlite3_vtab_nochange: Determine If Virtual Table Column Access Is For UPDATE.
+    pub fn sqlite3_vtab_nochange(self: *SQLiteBase, context: ?*sqlite.Context) c_int {
+        return libraries.call(self, LVO.sqlite3_vtab_nochange, Fn.sqlite3_vtab_nochange, .{context});
+    }
+
+    /// SQLite's sqlite3_vtab_collation: Determine The Collation For a Virtual Table Constraint.
+    pub fn sqlite3_vtab_collation(self: *SQLiteBase, arg1: ?*anyopaque, n: c_int) [*c]const u8 {
+        return libraries.call(self, LVO.sqlite3_vtab_collation, Fn.sqlite3_vtab_collation, .{ arg1, n });
+    }
+
+    /// SQLite's sqlite3_vtab_distinct: Determine if a virtual table query is DISTINCT.
+    pub fn sqlite3_vtab_distinct(self: *SQLiteBase, arg1: ?*anyopaque) c_int {
+        return libraries.call(self, LVO.sqlite3_vtab_distinct, Fn.sqlite3_vtab_distinct, .{arg1});
+    }
+
+    /// SQLite's sqlite3_vtab_in: Identify and handle IN constraints in xBestIndex.
+    pub fn sqlite3_vtab_in(self: *SQLiteBase, arg1: ?*anyopaque, iCons: c_int, bHandle: c_int) c_int {
+        return libraries.call(self, LVO.sqlite3_vtab_in, Fn.sqlite3_vtab_in, .{ arg1, iCons, bHandle });
+    }
+
+    /// SQLite's sqlite3_vtab_in_first: Find all elements on the right-hand side of an IN constraint.
+    pub fn sqlite3_vtab_in_first(self: *SQLiteBase, pVal: ?*sqlite.Value, ppOut: [*c]?*sqlite.Value) c_int {
+        return libraries.call(self, LVO.sqlite3_vtab_in_first, Fn.sqlite3_vtab_in_first, .{ pVal, ppOut });
+    }
+
+    /// SQLite's sqlite3_vtab_in_next: Find all elements on the right-hand side of an IN constraint.
+    pub fn sqlite3_vtab_in_next(self: *SQLiteBase, pVal: ?*sqlite.Value, ppOut: [*c]?*sqlite.Value) c_int {
+        return libraries.call(self, LVO.sqlite3_vtab_in_next, Fn.sqlite3_vtab_in_next, .{ pVal, ppOut });
+    }
+
+    /// SQLite's sqlite3_vtab_rhs_value: Constraint values in xBestIndex().
+    pub fn sqlite3_vtab_rhs_value(self: *SQLiteBase, arg1: ?*anyopaque, n: c_int, ppVal: [*c]?*sqlite.Value) c_int {
+        return libraries.call(self, LVO.sqlite3_vtab_rhs_value, Fn.sqlite3_vtab_rhs_value, .{ arg1, n, ppVal });
+    }
+
+    /// SQLite's sqlite3_db_cacheflush: Flush caches to disk mid-transaction.
+    pub fn sqlite3_db_cacheflush(self: *SQLiteBase, db: ?*sqlite.Database) c_int {
+        return libraries.call(self, LVO.sqlite3_db_cacheflush, Fn.sqlite3_db_cacheflush, .{db});
+    }
+
+    /// SQLite's sqlite3_system_errno: Low-level system error code.
+    pub fn sqlite3_system_errno(self: *SQLiteBase, db: ?*sqlite.Database) c_int {
+        return libraries.call(self, LVO.sqlite3_system_errno, Fn.sqlite3_system_errno, .{db});
+    }
+
+    /// SQLite's sqlite3_serialize: Serialize a database.
+    pub fn sqlite3_serialize(self: *SQLiteBase, db: ?*sqlite.Database, zSchema: [*c]const u8, piSize: [*c]i64, mFlags: c_uint) [*c]u8 {
+        return libraries.call(self, LVO.sqlite3_serialize, Fn.sqlite3_serialize, .{ db, zSchema, piSize, mFlags });
+    }
+
+    /// SQLite's sqlite3_deserialize: Deserialize a database.
+    pub fn sqlite3_deserialize(self: *SQLiteBase, db: ?*sqlite.Database, zSchema: [*c]const u8, pData: [*c]u8, szDb: i64, szBuf: i64, mFlags: c_uint) c_int {
+        return libraries.call(self, LVO.sqlite3_deserialize, Fn.sqlite3_deserialize, .{ db, zSchema, pData, szDb, szBuf, mFlags });
+    }
+
+    /// Text written by `format` and the arguments a `va_list` holds, in memory of `sqlite3_malloc`'s; for `sqlite3_mprintf` and `sqlite3_vmprintf`.
+    pub fn sqlite_vmprintf(self: *SQLiteBase, format: [*c]const u8, arguments: *anyopaque) [*c]u8 {
+        return libraries.call(self, LVO.sqlite_vmprintf, Fn.sqlite_vmprintf, .{ format, arguments });
+    }
+
+    /// Text written by `format` and a `va_list` into `buffer`, `size` bytes with its NUL; for `sqlite3_snprintf` and `sqlite3_vsnprintf`.
+    pub fn sqlite_vsnprintf(self: *SQLiteBase, size: c_int, buffer: [*c]u8, format: [*c]const u8, arguments: *anyopaque) [*c]u8 {
+        return libraries.call(self, LVO.sqlite_vsnprintf, Fn.sqlite_vsnprintf, .{ size, buffer, format, arguments });
+    }
+
+    /// Text written by `format` and a `va_list` onto the end of a string; for `sqlite3_str_appendf` and `sqlite3_str_vappendf`.
+    pub fn sqlite_str_vappendf(self: *SQLiteBase, str: ?*sqlite.Str, format: [*c]const u8, arguments: *anyopaque) void {
+        return libraries.call(self, LVO.sqlite_str_vappendf, Fn.sqlite_str_vappendf, .{ str, format, arguments });
+    }
+
+    /// A line written by `format` and a `va_list` to SQLite's log; for `sqlite3_log`.
+    pub fn sqlite_vlog(self: *SQLiteBase, code: c_int, format: [*c]const u8, arguments: *anyopaque) void {
+        return libraries.call(self, LVO.sqlite_vlog, Fn.sqlite_vlog, .{ code, format, arguments });
+    }
+
+    /// A setting of a database, its values in a `va_list` as `op` wants them; for `sqlite3_db_config`.
+    pub fn sqlite_db_vconfig(self: *SQLiteBase, db: ?*sqlite.Database, op: c_int, arguments: *anyopaque) c_int {
+        return libraries.call(self, LVO.sqlite_db_vconfig, Fn.sqlite_db_vconfig, .{ db, op, arguments });
+    }
+
+    /// A setting of the virtual table being made, its values in a `va_list`; for `sqlite3_vtab_config`.
+    pub fn sqlite_vtab_vconfig(self: *SQLiteBase, db: ?*sqlite.Database, op: c_int, arguments: *anyopaque) c_int {
+        return libraries.call(self, LVO.sqlite_vtab_vconfig, Fn.sqlite_vtab_vconfig, .{ db, op, arguments });
+    }
+
+    /// SQLITE_MISUSE: SQLite is configured once, by the library, for every program; for `sqlite3_config`.
+    pub fn sqlite_config(self: *SQLiteBase, op: c_int) c_int {
+        return libraries.call(self, LVO.sqlite_config, Fn.sqlite_config, .{op});
     }
 };

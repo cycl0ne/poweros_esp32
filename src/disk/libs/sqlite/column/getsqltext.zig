@@ -50,12 +50,12 @@ const c = @import("../_c.zig");
 pub fn GetSQLText(base: *SQLiteBase, statement: ?*sqlite.Statement, column: i32, length: ?*i32) ?[*:0]const u8 {
     _ = base;
     if (length) |out| out.* = 0;
-    const stmt = _database.stmtOf(statement) orelse return null;
-    return _database.run(stmt.db, textOnStack, .{ stmt, column, length });
+    const stmt = _database.rawStatement(statement) orelse return null;
+    return _database.runStatement(stmt, textOnStack, .{ stmt, column, length });
 }
 
-fn textOnStack(stmt: *_database.Stmt, column: i32, length: ?*i32) ?[*:0]const u8 {
-    const text = c.sqlite3_column_text(stmt.handle, column);
-    if (length) |out| out.* = c.sqlite3_column_bytes(stmt.handle, column);
+fn textOnStack(stmt: *c.sqlite3_stmt, column: i32, length: ?*i32) ?[*:0]const u8 {
+    const text = c.sqlite3_column_text(stmt, column);
+    if (length) |out| out.* = c.sqlite3_column_bytes(stmt, column);
     return text;
 }

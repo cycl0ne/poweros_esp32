@@ -333,6 +333,7 @@ flowchart TB
     m_acm_device --> m_timer_device
     m_acm_device --> m_usb_library
     m_aic8800_device --> m_dos_library
+    m_aic8800_device --> m_sqlite_library
     m_aic8800_device --> m_timer_device
     m_aic8800_device --> m_usb_library
     m_aic8800_device --> m_wpa_library
@@ -347,6 +348,7 @@ flowchart TB
     m_anvil_library --> m_intuition_library
     m_anvil_library --> m_layers_library
     m_anvil_library --> m_platform_resource
+    m_anvil_library --> m_sqlite_library
     m_anvil_library --> m_timer_device
     m_anvil_library --> m_unicode_library
     m_asl_library -.-> m_anvil_library
@@ -368,6 +370,7 @@ flowchart TB
     m_bluetooth_device --> m_usb_library
     m_bluetooth_library --> m_crypto_library
     m_bluetooth_library --> m_dos_library
+    m_bluetooth_library --> m_sqlite_library
     m_bluetooth_library --> m_timer_device
     m_bsdsocket_library -.-> m_aic8800_device
     m_bsdsocket_library --> m_crypto_library
@@ -393,9 +396,11 @@ flowchart TB
     m_compression_library --> m_platform_resource
     m_crypto_library --> m_dma_resource
     m_crypto_library --> m_platform_resource
+    m_crypto_library --> m_sqlite_library
     m_crypto_library --> m_timer_device
     m_css_library --> m_numeral_library
     m_cyw43455_device --> m_dos_library
+    m_cyw43455_device --> m_sqlite_library
     m_cyw43455_device --> m_timer_device
     m_cyw43455_device --> m_wpa_library
     m_cyw43455bt_device --> m_bluetooth_library
@@ -409,11 +414,13 @@ flowchart TB
     m_disk_device --> m_dos_library
     m_disk_device -.-> m_input_device
     m_disk_device -.-> m_rdb_library
+    m_disk_device --> m_sqlite_library
     m_disk_device --> m_timer_device
     m_disk_device --> m_usb_library
     m_diskfont_library --> m_compression_library
     m_diskfont_library --> m_dos_library
     m_diskfont_library --> m_graphics_library
+    m_diskfont_library --> m_sqlite_library
     m_diskfont_library --> m_truetype_library
     m_diskfont_library --> m_truetypeshaping_library
     m_dts_acodec --> m_media_library
@@ -433,6 +440,7 @@ flowchart TB
     m_fat_handler --> m_dos_library
     m_fat_handler --> m_input_device
     m_fat_handler -.-> m_sdcard_device
+    m_fat_handler --> m_sqlite_library
     m_fat_handler -.-> m_timer_device
     m_fat_handler --> m_unicode_library
     m_filter_library --> m_bsdsocket_library
@@ -456,6 +464,7 @@ flowchart TB
     m_html_library --> m_locale_library
     m_html_library --> m_numeral_library
     m_html_library --> m_regexp_library
+    m_html_library --> m_sqlite_library
     m_html_library --> m_timer_device
     m_html_library --> m_truetype_library
     m_html_library --> m_truetypeshaping_library
@@ -466,6 +475,7 @@ flowchart TB
     m_icon_library --> m_compression_library
     m_icon_library --> m_datatypes_library
     m_icon_library --> m_dos_library
+    m_icon_library --> m_sqlite_library
     m_iffparse_library --> m_clipboard_device
     m_iffparse_library --> m_dos_library
     m_intelnet_device --> m_pci_library
@@ -477,10 +487,13 @@ flowchart TB
     m_libc_library --> m_timer_device
     m_libc_library --> m_unicode_library
     m_locale_library --> m_dos_library
+    m_locale_library --> m_sqlite_library
     m_locale_library --> m_unicode_library
     m_media_library --> m_compression_library
     m_media_library --> m_dos_library
+    m_media_library --> m_sqlite_library
     m_mkv_container --> m_compression_library
+    m_mkv_container --> m_sqlite_library
     m_modbus_library --> m_bsdsocket_library
     m_modbus_library --> m_dos_library
     m_modbus_library --> m_rs485_device
@@ -488,6 +501,7 @@ flowchart TB
     m_mt7922_device --> m_dos_library
     m_mt7922_device --> m_locale_library
     m_mt7922_device --> m_pci_library
+    m_mt7922_device --> m_sqlite_library
     m_mt7922_device --> m_timer_device
     m_mt7922_device --> m_wpa_library
     m_network_docklet --> m_bsdsocket_library
@@ -503,6 +517,7 @@ flowchart TB
     m_posfs_handler -.-> m_flash_device
     m_posfs_handler --> m_input_device
     m_posfs_handler -.-> m_sdcard_device
+    m_posfs_handler --> m_sqlite_library
     m_posfs_handler --> m_timer_device
     m_rdb_library -.-> m_disk_device
     m_rdb_library --> m_dos_library
@@ -526,17 +541,20 @@ flowchart TB
     m_smb_handler --> m_bsdsocket_library
     m_smb_handler --> m_crypto_library
     m_smb_handler --> m_dos_library
+    m_smb_handler --> m_sqlite_library
     m_smb_handler --> m_timer_device
     m_smb_handler --> m_unicode_library
     m_sqlite_library --> m_dos_library
     m_sqlite_library --> m_libc_library
     m_ssh_device --> m_bsdsocket_library
     m_ssh_device --> m_crypto_library
+    m_ssh_device --> m_sqlite_library
     m_ssh_device --> m_timer_device
     m_telnet_device --> m_bsdsocket_library
     m_tls_library -.-> m_bsdsocket_library
     m_tls_library --> m_crypto_library
     m_tls_library --> m_dos_library
+    m_tls_library --> m_sqlite_library
     m_truetype_library --> m_compression_library
     m_truetypeshaping_library --> m_truetype_library
     m_truetypeshaping_library --> m_unicode_library
@@ -566,6 +584,7 @@ flowchart TB
     m_vp9_vcodec --> m_videoparse_library
     m_wav_acodec --> m_media_library
     m_wpa_library --> m_crypto_library
+    m_wpa_library --> m_sqlite_library
     m_xhci_device --> m_pci_library
     m_xhci_device --> m_timer_device
 

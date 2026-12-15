@@ -44,6 +44,6 @@ const c = @import("../_c.zig");
 /// `BindSQLNumber`, `BindSQLText`, `FindSQLParameter`
 pub fn BindSQLInteger(base: *SQLiteBase, statement: ?*sqlite.Statement, index: i32, value: i64) i32 {
     _ = base;
-    const stmt = _database.stmtOf(statement) orelse return sqlite.SQLITE_MISUSE;
-    return _database.run(stmt.db, c.sqlite3_bind_int64, .{ stmt.handle, index, value });
+    const stmt = _database.rawStatement(statement) orelse return sqlite.SQLITE_MISUSE;
+    return _database.runStatement(stmt, c.sqlite3_bind_int64, .{ stmt, index, value });
 }

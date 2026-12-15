@@ -69,3 +69,561 @@ f64 GetSQLNumber(?*sqlite.Statement statement, i32 column)
 i32 ExecuteSQL(?*sqlite.Database database, [*:0]const u8 text, ?*utility.Hook hook)
 /// The version of SQLite in the library, "3.49.1" for instance.
 [*:0]const u8 GetSQLiteVersion()
+// The caller's SQL functions (1.1)
+/// An SQL function of the caller's made, or replaced, for one database: `hook` called with each call - or each row and the end, for an SQL_AGGREGATE -, a Context as its object and a FunctionMessage; a null hook takes the function away.
+i32 CreateSQLFunction(?*sqlite.Database database, [*:0]const u8 name, i32 arguments, u32 flags, ?*utility.Hook hook)
+/// Memory of `bytes` bytes, zeroed, kept for one aggregate's run from its first step to its end; null without memory.
+?*anyopaque GetSQLAggregate(?*sqlite.Context context, i32 bytes)
+/// What a value holds: SQLITE_INTEGER, SQLITE_FLOAT, SQLITE_TEXT, SQLITE_BLOB or SQLITE_NULL.
+i32 GetSQLValueType(?*sqlite.Value value)
+/// A value as a whole number.
+i64 GetSQLValueInteger(?*sqlite.Value value)
+/// A value as a floating-point number.
+f64 GetSQLValueNumber(?*sqlite.Value value)
+/// A value as text, its bytes into `length`; null for NULL.
+?[*:0]const u8 GetSQLValueText(?*sqlite.Value value, ?*i32 length)
+/// A value as bytes, their count into `length`; null for NULL or none.
+?*const anyopaque GetSQLValueBlob(?*sqlite.Value value, ?*i32 length)
+/// A function's answer: a whole number.
+void SetSQLResultInteger(?*sqlite.Context context, i64 value)
+/// A function's answer: a floating-point number.
+void SetSQLResultNumber(?*sqlite.Context context, f64 value)
+/// A function's answer: text, `length` bytes or SQL_TERMINATED, copied.
+void SetSQLResultText(?*sqlite.Context context, [*]const u8 text, i32 length)
+/// A function's answer: `length` bytes, copied; null for that many zero bytes.
+void SetSQLResultBlob(?*sqlite.Context context, ?*const anyopaque data, i32 length)
+/// A function's answer: NULL.
+void SetSQLResultNull(?*sqlite.Context context)
+/// A function's answer: a failure with `message` and `code` (SQLITE_ERROR when 0), which the statement stops with.
+void SetSQLResultError(?*sqlite.Context context, [*:0]const u8 message, i32 code)
+// The caller's collations (1.1)
+/// A collation of the caller's made, or replaced, for one database: `hook` called with a CollationMessage to order two texts; a null hook takes it away.
+i32 CreateSQLCollation(?*sqlite.Database database, [*:0]const u8 name, ?*utility.Hook hook)
+// Copies (1.1)
+/// One database copied whole into another, page by page: `source_name` of `source` over `name` of `database` ("main" for null).
+i32 BackupSQLDatabase(?*sqlite.Database database, ?[*:0]const u8 name, ?*sqlite.Database source, ?[*:0]const u8 source_name)
+// Blobs in place (1.1)
+/// A blob of a row opened to be read, and written with SQL_BLOB_WRITE, in place; SQLITE_OK, the blob in `blob`.
+i32 OpenSQLBlob(?*sqlite.Database database, ?[*:0]const u8 schema, [*:0]const u8 table, [*:0]const u8 column, i64 row, u32 flags, *?*sqlite.Blob blob)
+/// `length` bytes of a blob from `offset` read into `buffer`.
+i32 ReadSQLBlob(?*sqlite.Blob blob, *anyopaque buffer, i32 length, i32 offset)
+/// `length` bytes written into a blob at `offset`; its size stays.
+i32 WriteSQLBlob(?*sqlite.Blob blob, *const anyopaque data, i32 length, i32 offset)
+/// How many bytes a blob has.
+i32 GetSQLBlobSize(?*sqlite.Blob blob)
+/// A blob moved to the same column of another row.
+i32 MoveSQLBlob(?*sqlite.Blob blob, i64 row)
+/// A blob closed; SQLITE_OK, or the failure of a write it held back.
+i32 CloseSQLBlob(?*sqlite.Blob blob)
+// SQLite's C API under its own names (1.1): the same handles as above, each call the function of SQLite's it is named after
+/// SQLite's sqlite3_libversion: Run-Time Library Version Numbers.
+[*c]const u8 sqlite3_libversion()
+/// SQLite's sqlite3_sourceid: Run-Time Library Version Numbers.
+[*c]const u8 sqlite3_sourceid()
+/// SQLite's sqlite3_libversion_number: Run-Time Library Version Numbers.
+c_int sqlite3_libversion_number()
+/// SQLite's sqlite3_compileoption_used: Run-Time Library Compilation Options Diagnostics.
+c_int sqlite3_compileoption_used([*c]const u8 zOptName)
+/// SQLite's sqlite3_compileoption_get: Run-Time Library Compilation Options Diagnostics.
+[*c]const u8 sqlite3_compileoption_get(c_int N)
+/// SQLite's sqlite3_threadsafe: Test To See If The Library Is Threadsafe.
+c_int sqlite3_threadsafe()
+/// SQLite's sqlite3_close: Closing A Database Connection.
+c_int sqlite3_close(?*sqlite.Database db)
+/// SQLite's sqlite3_close_v2: Closing A Database Connection.
+c_int sqlite3_close_v2(?*sqlite.Database db)
+/// SQLite's sqlite3_exec: One-Step Query Execution Interface.
+c_int sqlite3_exec(?*sqlite.Database db, [*c]const u8 sql, ?*const fn (?*anyopaque, c_int, [*c][*c]u8, [*c][*c]u8) callconv(.c) c_int callback, ?*anyopaque data, [*c][*c]u8 errmsg)
+/// SQLite's sqlite3_initialize: Initialize The SQLite Library.
+c_int sqlite3_initialize()
+/// SQLite's sqlite3_shutdown: Initialize The SQLite Library.
+c_int sqlite3_shutdown()
+/// SQLite's sqlite3_extended_result_codes: Enable Or Disable Extended Result Codes.
+c_int sqlite3_extended_result_codes(?*sqlite.Database db, c_int onoff)
+/// SQLite's sqlite3_last_insert_rowid: Last Insert Rowid.
+i64 sqlite3_last_insert_rowid(?*sqlite.Database db)
+/// SQLite's sqlite3_set_last_insert_rowid: Set the Last Insert Rowid value.
+void sqlite3_set_last_insert_rowid(?*sqlite.Database db, i64 number)
+/// SQLite's sqlite3_changes: Count The Number Of Rows Modified.
+c_int sqlite3_changes(?*sqlite.Database db)
+/// SQLite's sqlite3_changes64: Count The Number Of Rows Modified.
+i64 sqlite3_changes64(?*sqlite.Database db)
+/// SQLite's sqlite3_total_changes: Total Number Of Rows Modified.
+c_int sqlite3_total_changes(?*sqlite.Database db)
+/// SQLite's sqlite3_total_changes64: Total Number Of Rows Modified.
+i64 sqlite3_total_changes64(?*sqlite.Database db)
+/// SQLite's sqlite3_interrupt: Interrupt A Long-Running Query.
+void sqlite3_interrupt(?*sqlite.Database db)
+/// SQLite's sqlite3_is_interrupted: Interrupt A Long-Running Query.
+c_int sqlite3_is_interrupted(?*sqlite.Database db)
+/// SQLite's sqlite3_complete: Determine If An SQL Statement Is Complete.
+c_int sqlite3_complete([*c]const u8 sql)
+/// SQLite's sqlite3_complete16: Determine If An SQL Statement Is Complete.
+c_int sqlite3_complete16(?*const anyopaque sql)
+/// SQLite's sqlite3_busy_handler: Register A Callback To Handle SQLITE_BUSY Errors.
+c_int sqlite3_busy_handler(?*sqlite.Database db, ?*const fn (?*anyopaque, c_int) callconv(.c) c_int callback, ?*anyopaque data)
+/// SQLite's sqlite3_busy_timeout: Set A Busy Timeout.
+c_int sqlite3_busy_timeout(?*sqlite.Database db, c_int ms)
+/// SQLite's sqlite3_get_table: Convenience Routines For Running Queries.
+c_int sqlite3_get_table(?*sqlite.Database db, [*c]const u8 zSql, [*c][*c][*c]u8 pazResult, [*c]c_int pnRow, [*c]c_int pnColumn, [*c][*c]u8 pzErrmsg)
+/// SQLite's sqlite3_free_table: Convenience Routines For Running Queries.
+void sqlite3_free_table([*c][*c]u8 result)
+/// SQLite's sqlite3_malloc: Memory Allocation Subsystem.
+?*anyopaque sqlite3_malloc(c_int n)
+/// SQLite's sqlite3_malloc64: Memory Allocation Subsystem.
+?*anyopaque sqlite3_malloc64(u64 number)
+/// SQLite's sqlite3_realloc: Memory Allocation Subsystem.
+?*anyopaque sqlite3_realloc(?*anyopaque data, c_int n)
+/// SQLite's sqlite3_realloc64: Memory Allocation Subsystem.
+?*anyopaque sqlite3_realloc64(?*anyopaque data, u64 number)
+/// SQLite's sqlite3_free: Memory Allocation Subsystem.
+void sqlite3_free(?*anyopaque data)
+/// SQLite's sqlite3_msize: Memory Allocation Subsystem.
+u64 sqlite3_msize(?*anyopaque data)
+/// SQLite's sqlite3_memory_used: Memory Allocator Statistics.
+i64 sqlite3_memory_used()
+/// SQLite's sqlite3_memory_highwater: Memory Allocator Statistics.
+i64 sqlite3_memory_highwater(c_int resetFlag)
+/// SQLite's sqlite3_randomness: Pseudo-Random Number Generator.
+void sqlite3_randomness(c_int N, ?*anyopaque P)
+/// SQLite's sqlite3_set_authorizer: Compile-Time Authorization Callbacks.
+c_int sqlite3_set_authorizer(?*sqlite.Database db, ?*const fn (?*anyopaque, c_int, [*c]const u8, [*c]const u8, [*c]const u8, [*c]const u8) callconv(.c) c_int xAuth, ?*anyopaque pUserData)
+/// SQLite's sqlite3_trace: Deprecated Tracing And Profiling Functions.
+?*anyopaque sqlite3_trace(?*sqlite.Database db, ?*const fn (?*anyopaque, [*c]const u8) callconv(.c) void xTrace, ?*anyopaque data)
+/// SQLite's sqlite3_profile: Deprecated Tracing And Profiling Functions.
+?*anyopaque sqlite3_profile(?*sqlite.Database db, ?*const fn (?*anyopaque, [*c]const u8, u64) callconv(.c) void xProfile, ?*anyopaque data)
+/// SQLite's sqlite3_trace_v2: SQL Trace Hook.
+c_int sqlite3_trace_v2(?*sqlite.Database db, c_uint uMask, ?*const fn (c_uint, ?*anyopaque, ?*anyopaque, ?*anyopaque) callconv(.c) c_int xCallback, ?*anyopaque pCtx)
+/// SQLite's sqlite3_progress_handler: Query Progress Callbacks.
+void sqlite3_progress_handler(?*sqlite.Database db, c_int n, ?*const fn (?*anyopaque) callconv(.c) c_int callback, ?*anyopaque data)
+/// SQLite's sqlite3_open: Opening A New Database Connection.
+c_int sqlite3_open([*c]const u8 filename, [*c]?*sqlite.Database ppDb)
+/// SQLite's sqlite3_open16: Opening A New Database Connection.
+c_int sqlite3_open16(?*const anyopaque filename, [*c]?*sqlite.Database ppDb)
+/// SQLite's sqlite3_open_v2: Opening A New Database Connection.
+c_int sqlite3_open_v2([*c]const u8 filename, [*c]?*sqlite.Database ppDb, c_int flags, [*c]const u8 zVfs)
+/// SQLite's sqlite3_uri_parameter: Obtain Values For URI Parameters.
+[*c]const u8 sqlite3_uri_parameter([*c]const u8 z, [*c]const u8 zParam)
+/// SQLite's sqlite3_uri_boolean: Obtain Values For URI Parameters.
+c_int sqlite3_uri_boolean([*c]const u8 z, [*c]const u8 zParam, c_int bDefault)
+/// SQLite's sqlite3_uri_int64: Obtain Values For URI Parameters.
+i64 sqlite3_uri_int64([*c]const u8 filename, [*c]const u8 text, i64 number)
+/// SQLite's sqlite3_uri_key: Obtain Values For URI Parameters.
+[*c]const u8 sqlite3_uri_key([*c]const u8 z, c_int N)
+/// SQLite's sqlite3_filename_database: Translate filenames.
+[*c]const u8 sqlite3_filename_database([*c]const u8 filename)
+/// SQLite's sqlite3_filename_journal: Translate filenames.
+[*c]const u8 sqlite3_filename_journal([*c]const u8 filename)
+/// SQLite's sqlite3_filename_wal: Translate filenames.
+[*c]const u8 sqlite3_filename_wal([*c]const u8 filename)
+/// SQLite's sqlite3_database_file_object: Database File Corresponding To A Journal.
+?*sqlite.File sqlite3_database_file_object([*c]const u8 text)
+/// SQLite's sqlite3_create_filename: Create and Destroy VFS Filenames.
+[*c]const u8 sqlite3_create_filename([*c]const u8 zDatabase, [*c]const u8 zJournal, [*c]const u8 zWal, c_int nParam, [*c][*c]const u8 azParam)
+/// SQLite's sqlite3_free_filename: Create and Destroy VFS Filenames.
+void sqlite3_free_filename([*c]const u8 filename)
+/// SQLite's sqlite3_errcode: Error Codes And Messages.
+c_int sqlite3_errcode(?*sqlite.Database db)
+/// SQLite's sqlite3_extended_errcode: Error Codes And Messages.
+c_int sqlite3_extended_errcode(?*sqlite.Database db)
+/// SQLite's sqlite3_errmsg: Error Codes And Messages.
+[*c]const u8 sqlite3_errmsg(?*sqlite.Database db)
+/// SQLite's sqlite3_errmsg16: Error Codes And Messages.
+?*const anyopaque sqlite3_errmsg16(?*sqlite.Database db)
+/// SQLite's sqlite3_errstr: Error Codes And Messages.
+[*c]const u8 sqlite3_errstr(c_int n)
+/// SQLite's sqlite3_error_offset: Error Codes And Messages.
+c_int sqlite3_error_offset(?*sqlite.Database db)
+/// SQLite's sqlite3_limit: Run-time Limits.
+c_int sqlite3_limit(?*sqlite.Database db, c_int id, c_int newVal)
+/// SQLite's sqlite3_prepare: Compiling An SQL Statement.
+c_int sqlite3_prepare(?*sqlite.Database db, [*c]const u8 zSql, c_int nByte, [*c]?*sqlite.Statement ppStmt, [*c][*c]const u8 pzTail)
+/// SQLite's sqlite3_prepare_v2: Compiling An SQL Statement.
+c_int sqlite3_prepare_v2(?*sqlite.Database db, [*c]const u8 zSql, c_int nByte, [*c]?*sqlite.Statement ppStmt, [*c][*c]const u8 pzTail)
+/// SQLite's sqlite3_prepare_v3: Compiling An SQL Statement.
+c_int sqlite3_prepare_v3(?*sqlite.Database db, [*c]const u8 zSql, c_int nByte, c_uint prepFlags, [*c]?*sqlite.Statement ppStmt, [*c][*c]const u8 pzTail)
+/// SQLite's sqlite3_prepare16: Compiling An SQL Statement.
+c_int sqlite3_prepare16(?*sqlite.Database db, ?*const anyopaque zSql, c_int nByte, [*c]?*sqlite.Statement ppStmt, [*c]?*const anyopaque pzTail)
+/// SQLite's sqlite3_prepare16_v2: Compiling An SQL Statement.
+c_int sqlite3_prepare16_v2(?*sqlite.Database db, ?*const anyopaque zSql, c_int nByte, [*c]?*sqlite.Statement ppStmt, [*c]?*const anyopaque pzTail)
+/// SQLite's sqlite3_prepare16_v3: Compiling An SQL Statement.
+c_int sqlite3_prepare16_v3(?*sqlite.Database db, ?*const anyopaque zSql, c_int nByte, c_uint prepFlags, [*c]?*sqlite.Statement ppStmt, [*c]?*const anyopaque pzTail)
+/// SQLite's sqlite3_sql: Retrieving Statement SQL.
+[*c]const u8 sqlite3_sql(?*sqlite.Statement pStmt)
+/// SQLite's sqlite3_expanded_sql: Retrieving Statement SQL.
+[*c]u8 sqlite3_expanded_sql(?*sqlite.Statement pStmt)
+/// SQLite's sqlite3_stmt_readonly: Determine If An SQL Statement Writes The Database.
+c_int sqlite3_stmt_readonly(?*sqlite.Statement pStmt)
+/// SQLite's sqlite3_stmt_isexplain: Query The EXPLAIN Setting For A Prepared Statement.
+c_int sqlite3_stmt_isexplain(?*sqlite.Statement pStmt)
+/// SQLite's sqlite3_stmt_explain: Change The EXPLAIN Setting For A Prepared Statement.
+c_int sqlite3_stmt_explain(?*sqlite.Statement pStmt, c_int eMode)
+/// SQLite's sqlite3_stmt_busy: Determine If A Prepared Statement Has Been Reset.
+c_int sqlite3_stmt_busy(?*sqlite.Statement statement)
+/// SQLite's sqlite3_bind_blob: Binding Values To Prepared Statements.
+c_int sqlite3_bind_blob(?*sqlite.Statement statement, c_int index, ?*const anyopaque data, c_int n, ?*const fn (?*anyopaque) callconv(.c) void destructor)
+/// SQLite's sqlite3_bind_blob64: Binding Values To Prepared Statements.
+c_int sqlite3_bind_blob64(?*sqlite.Statement statement, c_int index, ?*const anyopaque data, u64 length, ?*const fn (?*anyopaque) callconv(.c) void destructor)
+/// SQLite's sqlite3_bind_double: Binding Values To Prepared Statements.
+c_int sqlite3_bind_double(?*sqlite.Statement statement, c_int index, f64 data)
+/// SQLite's sqlite3_bind_int: Binding Values To Prepared Statements.
+c_int sqlite3_bind_int(?*sqlite.Statement statement, c_int index, c_int data)
+/// SQLite's sqlite3_bind_int64: Binding Values To Prepared Statements.
+c_int sqlite3_bind_int64(?*sqlite.Statement statement, c_int index, i64 data)
+/// SQLite's sqlite3_bind_null: Binding Values To Prepared Statements.
+c_int sqlite3_bind_null(?*sqlite.Statement statement, c_int index)
+/// SQLite's sqlite3_bind_text: Binding Values To Prepared Statements.
+c_int sqlite3_bind_text(?*sqlite.Statement statement, c_int index, [*c]const u8 data, c_int length, ?*const fn (?*anyopaque) callconv(.c) void destructor)
+/// SQLite's sqlite3_bind_text16: Binding Values To Prepared Statements.
+c_int sqlite3_bind_text16(?*sqlite.Statement statement, c_int index, ?*const anyopaque data, c_int length, ?*const fn (?*anyopaque) callconv(.c) void destructor)
+/// SQLite's sqlite3_bind_text64: Binding Values To Prepared Statements.
+c_int sqlite3_bind_text64(?*sqlite.Statement statement, c_int index, [*c]const u8 data, u64 length, ?*const fn (?*anyopaque) callconv(.c) void destructor, u8 encoding)
+/// SQLite's sqlite3_bind_value: Binding Values To Prepared Statements.
+c_int sqlite3_bind_value(?*sqlite.Statement statement, c_int index, ?*const sqlite.Value value)
+/// SQLite's sqlite3_bind_pointer: Binding Values To Prepared Statements.
+c_int sqlite3_bind_pointer(?*sqlite.Statement statement, c_int index, ?*anyopaque data, [*c]const u8 text, ?*const fn (?*anyopaque) callconv(.c) void destructor)
+/// SQLite's sqlite3_bind_zeroblob: Binding Values To Prepared Statements.
+c_int sqlite3_bind_zeroblob(?*sqlite.Statement statement, c_int index, c_int n)
+/// SQLite's sqlite3_bind_zeroblob64: Binding Values To Prepared Statements.
+c_int sqlite3_bind_zeroblob64(?*sqlite.Statement statement, c_int index, u64 data)
+/// SQLite's sqlite3_bind_parameter_count: Number Of SQL Parameters.
+c_int sqlite3_bind_parameter_count(?*sqlite.Statement statement)
+/// SQLite's sqlite3_bind_parameter_name: Name Of A Host Parameter.
+[*c]const u8 sqlite3_bind_parameter_name(?*sqlite.Statement statement, c_int index)
+/// SQLite's sqlite3_bind_parameter_index: Index Of A Parameter With A Given Name.
+c_int sqlite3_bind_parameter_index(?*sqlite.Statement statement, [*c]const u8 zName)
+/// SQLite's sqlite3_clear_bindings: Reset All Bindings On A Prepared Statement.
+c_int sqlite3_clear_bindings(?*sqlite.Statement statement)
+/// SQLite's sqlite3_column_count: Number Of Columns In A Result Set.
+c_int sqlite3_column_count(?*sqlite.Statement pStmt)
+/// SQLite's sqlite3_column_name: Column Names In A Result Set.
+[*c]const u8 sqlite3_column_name(?*sqlite.Statement statement, c_int N)
+/// SQLite's sqlite3_column_name16: Column Names In A Result Set.
+?*const anyopaque sqlite3_column_name16(?*sqlite.Statement statement, c_int N)
+/// SQLite's sqlite3_column_decltype: Declared Datatype Of A Query Result.
+[*c]const u8 sqlite3_column_decltype(?*sqlite.Statement statement, c_int column)
+/// SQLite's sqlite3_column_decltype16: Declared Datatype Of A Query Result.
+?*const anyopaque sqlite3_column_decltype16(?*sqlite.Statement statement, c_int column)
+/// SQLite's sqlite3_step: Evaluate An SQL Statement.
+c_int sqlite3_step(?*sqlite.Statement statement)
+/// SQLite's sqlite3_data_count: Number of columns in a result set.
+c_int sqlite3_data_count(?*sqlite.Statement pStmt)
+/// SQLite's sqlite3_column_blob: Result Values From A Query.
+?*const anyopaque sqlite3_column_blob(?*sqlite.Statement statement, c_int iCol)
+/// SQLite's sqlite3_column_double: Result Values From A Query.
+f64 sqlite3_column_double(?*sqlite.Statement statement, c_int iCol)
+/// SQLite's sqlite3_column_int: Result Values From A Query.
+c_int sqlite3_column_int(?*sqlite.Statement statement, c_int iCol)
+/// SQLite's sqlite3_column_int64: Result Values From A Query.
+i64 sqlite3_column_int64(?*sqlite.Statement statement, c_int iCol)
+/// SQLite's sqlite3_column_text: Result Values From A Query.
+[*c]const u8 sqlite3_column_text(?*sqlite.Statement statement, c_int iCol)
+/// SQLite's sqlite3_column_text16: Result Values From A Query.
+?*const anyopaque sqlite3_column_text16(?*sqlite.Statement statement, c_int iCol)
+/// SQLite's sqlite3_column_value: Result Values From A Query.
+?*sqlite.Value sqlite3_column_value(?*sqlite.Statement statement, c_int iCol)
+/// SQLite's sqlite3_column_bytes: Result Values From A Query.
+c_int sqlite3_column_bytes(?*sqlite.Statement statement, c_int iCol)
+/// SQLite's sqlite3_column_bytes16: Result Values From A Query.
+c_int sqlite3_column_bytes16(?*sqlite.Statement statement, c_int iCol)
+/// SQLite's sqlite3_column_type: Result Values From A Query.
+c_int sqlite3_column_type(?*sqlite.Statement statement, c_int iCol)
+/// SQLite's sqlite3_finalize: Destroy A Prepared Statement Object.
+c_int sqlite3_finalize(?*sqlite.Statement pStmt)
+/// SQLite's sqlite3_reset: Reset A Prepared Statement Object.
+c_int sqlite3_reset(?*sqlite.Statement pStmt)
+/// SQLite's sqlite3_create_function: Create Or Redefine SQL Functions.
+c_int sqlite3_create_function(?*sqlite.Database db, [*c]const u8 zFunctionName, c_int nArg, c_int eTextRep, ?*anyopaque pApp, ?*const fn (?*sqlite.Context, c_int, [*c]?*sqlite.Value) callconv(.c) void xFunc, ?*const fn (?*sqlite.Context, c_int, [*c]?*sqlite.Value) callconv(.c) void xStep, ?*const fn (?*sqlite.Context) callconv(.c) void xFinal)
+/// SQLite's sqlite3_create_function16: Create Or Redefine SQL Functions.
+c_int sqlite3_create_function16(?*sqlite.Database db, ?*const anyopaque zFunctionName, c_int nArg, c_int eTextRep, ?*anyopaque pApp, ?*const fn (?*sqlite.Context, c_int, [*c]?*sqlite.Value) callconv(.c) void xFunc, ?*const fn (?*sqlite.Context, c_int, [*c]?*sqlite.Value) callconv(.c) void xStep, ?*const fn (?*sqlite.Context) callconv(.c) void xFinal)
+/// SQLite's sqlite3_create_function_v2: Create Or Redefine SQL Functions.
+c_int sqlite3_create_function_v2(?*sqlite.Database db, [*c]const u8 zFunctionName, c_int nArg, c_int eTextRep, ?*anyopaque pApp, ?*const fn (?*sqlite.Context, c_int, [*c]?*sqlite.Value) callconv(.c) void xFunc, ?*const fn (?*sqlite.Context, c_int, [*c]?*sqlite.Value) callconv(.c) void xStep, ?*const fn (?*sqlite.Context) callconv(.c) void xFinal, ?*const fn (?*anyopaque) callconv(.c) void xDestroy)
+/// SQLite's sqlite3_create_window_function: Create Or Redefine SQL Functions.
+c_int sqlite3_create_window_function(?*sqlite.Database db, [*c]const u8 zFunctionName, c_int nArg, c_int eTextRep, ?*anyopaque pApp, ?*const fn (?*sqlite.Context, c_int, [*c]?*sqlite.Value) callconv(.c) void xStep, ?*const fn (?*sqlite.Context) callconv(.c) void xFinal, ?*const fn (?*sqlite.Context) callconv(.c) void xValue, ?*const fn (?*sqlite.Context, c_int, [*c]?*sqlite.Value) callconv(.c) void xInverse, ?*const fn (?*anyopaque) callconv(.c) void xDestroy)
+/// SQLite's sqlite3_aggregate_count: Deprecated Functions.
+c_int sqlite3_aggregate_count(?*sqlite.Context context)
+/// SQLite's sqlite3_expired: Deprecated Functions.
+c_int sqlite3_expired(?*sqlite.Statement statement)
+/// SQLite's sqlite3_transfer_bindings: Deprecated Functions.
+c_int sqlite3_transfer_bindings(?*sqlite.Statement statement, ?*sqlite.Statement statement2)
+/// SQLite's sqlite3_global_recover: Deprecated Functions.
+c_int sqlite3_global_recover()
+/// SQLite's sqlite3_thread_cleanup: Deprecated Functions.
+void sqlite3_thread_cleanup()
+/// SQLite's sqlite3_memory_alarm: Deprecated Functions.
+c_int sqlite3_memory_alarm(?*const fn (?*anyopaque, i64, c_int) callconv(.c) void callback, ?*anyopaque data, i64 number)
+/// SQLite's sqlite3_value_blob: Obtaining SQL Values.
+?*const anyopaque sqlite3_value_blob(?*sqlite.Value value)
+/// SQLite's sqlite3_value_double: Obtaining SQL Values.
+f64 sqlite3_value_double(?*sqlite.Value value)
+/// SQLite's sqlite3_value_int: Obtaining SQL Values.
+c_int sqlite3_value_int(?*sqlite.Value value)
+/// SQLite's sqlite3_value_int64: Obtaining SQL Values.
+i64 sqlite3_value_int64(?*sqlite.Value value)
+/// SQLite's sqlite3_value_pointer: Obtaining SQL Values.
+?*anyopaque sqlite3_value_pointer(?*sqlite.Value value, [*c]const u8 text)
+/// SQLite's sqlite3_value_text: Obtaining SQL Values.
+[*c]const u8 sqlite3_value_text(?*sqlite.Value value)
+/// SQLite's sqlite3_value_text16: Obtaining SQL Values.
+?*const anyopaque sqlite3_value_text16(?*sqlite.Value value)
+/// SQLite's sqlite3_value_text16le: Obtaining SQL Values.
+?*const anyopaque sqlite3_value_text16le(?*sqlite.Value value)
+/// SQLite's sqlite3_value_text16be: Obtaining SQL Values.
+?*const anyopaque sqlite3_value_text16be(?*sqlite.Value value)
+/// SQLite's sqlite3_value_bytes: Obtaining SQL Values.
+c_int sqlite3_value_bytes(?*sqlite.Value value)
+/// SQLite's sqlite3_value_bytes16: Obtaining SQL Values.
+c_int sqlite3_value_bytes16(?*sqlite.Value value)
+/// SQLite's sqlite3_value_type: Obtaining SQL Values.
+c_int sqlite3_value_type(?*sqlite.Value value)
+/// SQLite's sqlite3_value_numeric_type: Obtaining SQL Values.
+c_int sqlite3_value_numeric_type(?*sqlite.Value value)
+/// SQLite's sqlite3_value_nochange: Obtaining SQL Values.
+c_int sqlite3_value_nochange(?*sqlite.Value value)
+/// SQLite's sqlite3_value_frombind: Obtaining SQL Values.
+c_int sqlite3_value_frombind(?*sqlite.Value value)
+/// SQLite's sqlite3_value_encoding: Report the internal text encoding state of an sqlite3_value object.
+c_int sqlite3_value_encoding(?*sqlite.Value value)
+/// SQLite's sqlite3_value_subtype: Finding The Subtype Of SQL Values.
+c_uint sqlite3_value_subtype(?*sqlite.Value value)
+/// SQLite's sqlite3_value_dup: Copy And Free SQL Values.
+?*sqlite.Value sqlite3_value_dup(?*const sqlite.Value value)
+/// SQLite's sqlite3_value_free: Copy And Free SQL Values.
+void sqlite3_value_free(?*sqlite.Value value)
+/// SQLite's sqlite3_aggregate_context: Obtain Aggregate Function Context.
+?*anyopaque sqlite3_aggregate_context(?*sqlite.Context context, c_int nBytes)
+/// SQLite's sqlite3_user_data: User Data For Functions.
+?*anyopaque sqlite3_user_data(?*sqlite.Context context)
+/// SQLite's sqlite3_context_db_handle: Database Connection For Functions.
+?*sqlite.Database sqlite3_context_db_handle(?*sqlite.Context context)
+/// SQLite's sqlite3_get_auxdata: Function Auxiliary Data.
+?*anyopaque sqlite3_get_auxdata(?*sqlite.Context context, c_int N)
+/// SQLite's sqlite3_set_auxdata: Function Auxiliary Data.
+void sqlite3_set_auxdata(?*sqlite.Context context, c_int N, ?*anyopaque data, ?*const fn (?*anyopaque) callconv(.c) void destructor)
+/// SQLite's sqlite3_get_clientdata: Database Connection Client Data.
+?*anyopaque sqlite3_get_clientdata(?*sqlite.Database db, [*c]const u8 text)
+/// SQLite's sqlite3_set_clientdata: Database Connection Client Data.
+c_int sqlite3_set_clientdata(?*sqlite.Database db, [*c]const u8 text, ?*anyopaque data, ?*const fn (?*anyopaque) callconv(.c) void destructor)
+/// SQLite's sqlite3_result_blob: Setting The Result Of An SQL Function.
+void sqlite3_result_blob(?*sqlite.Context context, ?*const anyopaque data, c_int length, ?*const fn (?*anyopaque) callconv(.c) void destructor)
+/// SQLite's sqlite3_result_blob64: Setting The Result Of An SQL Function.
+void sqlite3_result_blob64(?*sqlite.Context context, ?*const anyopaque data, u64 length, ?*const fn (?*anyopaque) callconv(.c) void destructor)
+/// SQLite's sqlite3_result_double: Setting The Result Of An SQL Function.
+void sqlite3_result_double(?*sqlite.Context context, f64 number)
+/// SQLite's sqlite3_result_error: Setting The Result Of An SQL Function.
+void sqlite3_result_error(?*sqlite.Context context, [*c]const u8 data, c_int length)
+/// SQLite's sqlite3_result_error16: Setting The Result Of An SQL Function.
+void sqlite3_result_error16(?*sqlite.Context context, ?*const anyopaque data, c_int length)
+/// SQLite's sqlite3_result_error_toobig: Setting The Result Of An SQL Function.
+void sqlite3_result_error_toobig(?*sqlite.Context context)
+/// SQLite's sqlite3_result_error_nomem: Setting The Result Of An SQL Function.
+void sqlite3_result_error_nomem(?*sqlite.Context context)
+/// SQLite's sqlite3_result_error_code: Setting The Result Of An SQL Function.
+void sqlite3_result_error_code(?*sqlite.Context context, c_int number)
+/// SQLite's sqlite3_result_int: Setting The Result Of An SQL Function.
+void sqlite3_result_int(?*sqlite.Context context, c_int number)
+/// SQLite's sqlite3_result_int64: Setting The Result Of An SQL Function.
+void sqlite3_result_int64(?*sqlite.Context context, i64 number)
+/// SQLite's sqlite3_result_null: Setting The Result Of An SQL Function.
+void sqlite3_result_null(?*sqlite.Context context)
+/// SQLite's sqlite3_result_text: Setting The Result Of An SQL Function.
+void sqlite3_result_text(?*sqlite.Context context, [*c]const u8 data, c_int length, ?*const fn (?*anyopaque) callconv(.c) void destructor)
+/// SQLite's sqlite3_result_text64: Setting The Result Of An SQL Function.
+void sqlite3_result_text64(?*sqlite.Context context, [*c]const u8 data, u64 length, ?*const fn (?*anyopaque) callconv(.c) void destructor, u8 encoding)
+/// SQLite's sqlite3_result_text16: Setting The Result Of An SQL Function.
+void sqlite3_result_text16(?*sqlite.Context context, ?*const anyopaque data, c_int length, ?*const fn (?*anyopaque) callconv(.c) void destructor)
+/// SQLite's sqlite3_result_text16le: Setting The Result Of An SQL Function.
+void sqlite3_result_text16le(?*sqlite.Context context, ?*const anyopaque data, c_int length, ?*const fn (?*anyopaque) callconv(.c) void destructor)
+/// SQLite's sqlite3_result_text16be: Setting The Result Of An SQL Function.
+void sqlite3_result_text16be(?*sqlite.Context context, ?*const anyopaque data, c_int length, ?*const fn (?*anyopaque) callconv(.c) void destructor)
+/// SQLite's sqlite3_result_value: Setting The Result Of An SQL Function.
+void sqlite3_result_value(?*sqlite.Context context, ?*sqlite.Value value)
+/// SQLite's sqlite3_result_pointer: Setting The Result Of An SQL Function.
+void sqlite3_result_pointer(?*sqlite.Context context, ?*anyopaque data, [*c]const u8 text, ?*const fn (?*anyopaque) callconv(.c) void destructor)
+/// SQLite's sqlite3_result_zeroblob: Setting The Result Of An SQL Function.
+void sqlite3_result_zeroblob(?*sqlite.Context context, c_int n)
+/// SQLite's sqlite3_result_zeroblob64: Setting The Result Of An SQL Function.
+c_int sqlite3_result_zeroblob64(?*sqlite.Context context, u64 n)
+/// SQLite's sqlite3_result_subtype: Setting The Subtype Of An SQL Function.
+void sqlite3_result_subtype(?*sqlite.Context context, c_uint number)
+/// SQLite's sqlite3_create_collation: Define New Collating Sequences.
+c_int sqlite3_create_collation(?*sqlite.Database db, [*c]const u8 zName, c_int eTextRep, ?*anyopaque pArg, ?*const fn (?*anyopaque, c_int, ?*const anyopaque, c_int, ?*const anyopaque) callconv(.c) c_int xCompare)
+/// SQLite's sqlite3_create_collation_v2: Define New Collating Sequences.
+c_int sqlite3_create_collation_v2(?*sqlite.Database db, [*c]const u8 zName, c_int eTextRep, ?*anyopaque pArg, ?*const fn (?*anyopaque, c_int, ?*const anyopaque, c_int, ?*const anyopaque) callconv(.c) c_int xCompare, ?*const fn (?*anyopaque) callconv(.c) void xDestroy)
+/// SQLite's sqlite3_create_collation16: Define New Collating Sequences.
+c_int sqlite3_create_collation16(?*sqlite.Database db, ?*const anyopaque zName, c_int eTextRep, ?*anyopaque pArg, ?*const fn (?*anyopaque, c_int, ?*const anyopaque, c_int, ?*const anyopaque) callconv(.c) c_int xCompare)
+/// SQLite's sqlite3_collation_needed: Collation Needed Callbacks.
+c_int sqlite3_collation_needed(?*sqlite.Database db, ?*anyopaque data, ?*const fn (?*anyopaque, ?*sqlite.Database, eTextRep: c_int, [*c]const u8) callconv(.c) void callback)
+/// SQLite's sqlite3_collation_needed16: Collation Needed Callbacks.
+c_int sqlite3_collation_needed16(?*sqlite.Database db, ?*anyopaque data, ?*const fn (?*anyopaque, ?*sqlite.Database, eTextRep: c_int, ?*const anyopaque) callconv(.c) void callback)
+/// SQLite's sqlite3_sleep: Suspend Execution For A Short Time.
+c_int sqlite3_sleep(c_int n)
+/// SQLite's sqlite3_get_autocommit: Test For Auto-Commit Mode.
+c_int sqlite3_get_autocommit(?*sqlite.Database db)
+/// SQLite's sqlite3_db_handle: Find The Database Handle Of A Prepared Statement.
+?*sqlite.Database sqlite3_db_handle(?*sqlite.Statement statement)
+/// SQLite's sqlite3_db_name: Return The Schema Name For A Database Connection.
+[*c]const u8 sqlite3_db_name(?*sqlite.Database db, c_int N)
+/// SQLite's sqlite3_db_filename: Return The Filename For A Database Connection.
+[*c]const u8 sqlite3_db_filename(?*sqlite.Database db, [*c]const u8 zDbName)
+/// SQLite's sqlite3_db_readonly: Determine if a database is read-only.
+c_int sqlite3_db_readonly(?*sqlite.Database db, [*c]const u8 zDbName)
+/// SQLite's sqlite3_txn_state: Determine the transaction state of a database.
+c_int sqlite3_txn_state(?*sqlite.Database db, [*c]const u8 zSchema)
+/// SQLite's sqlite3_next_stmt: Find the next prepared statement.
+?*sqlite.Statement sqlite3_next_stmt(?*sqlite.Database pDb, ?*sqlite.Statement pStmt)
+/// SQLite's sqlite3_commit_hook: Commit And Rollback Notification Callbacks.
+?*anyopaque sqlite3_commit_hook(?*sqlite.Database db, ?*const fn (?*anyopaque) callconv(.c) c_int callback, ?*anyopaque data)
+/// SQLite's sqlite3_rollback_hook: Commit And Rollback Notification Callbacks.
+?*anyopaque sqlite3_rollback_hook(?*sqlite.Database db, ?*const fn (?*anyopaque) callconv(.c) void destructor, ?*anyopaque data)
+/// SQLite's sqlite3_autovacuum_pages: Autovacuum Compaction Amount Callback.
+c_int sqlite3_autovacuum_pages(?*sqlite.Database db, ?*const fn (?*anyopaque, [*c]const u8, c_uint, c_uint, c_uint) callconv(.c) c_uint callback, ?*anyopaque data, ?*const fn (?*anyopaque) callconv(.c) void destructor)
+/// SQLite's sqlite3_update_hook: Data Change Notification Callbacks.
+?*anyopaque sqlite3_update_hook(?*sqlite.Database db, ?*const fn (?*anyopaque, c_int, [*c]const u8, [*c]const u8, i64) callconv(.c) void callback, ?*anyopaque data)
+/// SQLite's sqlite3_enable_shared_cache: Enable Or Disable Shared Pager Cache.
+c_int sqlite3_enable_shared_cache(c_int n)
+/// SQLite's sqlite3_release_memory: Attempt To Free Heap Memory.
+c_int sqlite3_release_memory(c_int n)
+/// SQLite's sqlite3_db_release_memory: Free Memory Used By A Database Connection.
+c_int sqlite3_db_release_memory(?*sqlite.Database db)
+/// SQLite's sqlite3_soft_heap_limit64: Impose A Limit On Heap Size.
+i64 sqlite3_soft_heap_limit64(i64 N)
+/// SQLite's sqlite3_hard_heap_limit64: Impose A Limit On Heap Size.
+i64 sqlite3_hard_heap_limit64(i64 N)
+/// SQLite's sqlite3_soft_heap_limit: Deprecated Soft Heap Limit Interface.
+void sqlite3_soft_heap_limit(c_int N)
+/// SQLite's sqlite3_table_column_metadata: Extract Metadata About A Column Of A Table.
+c_int sqlite3_table_column_metadata(?*sqlite.Database db, [*c]const u8 zDbName, [*c]const u8 zTableName, [*c]const u8 zColumnName, [*c][*c]const u8 pzDataType, [*c][*c]const u8 pzCollSeq, [*c]c_int pNotNull, [*c]c_int pPrimaryKey, [*c]c_int pAutoinc)
+/// SQLite's sqlite3_create_module: Register A Virtual Table Implementation.
+c_int sqlite3_create_module(?*sqlite.Database db, [*c]const u8 zName, ?*const anyopaque p, ?*anyopaque pClientData)
+/// SQLite's sqlite3_create_module_v2: Register A Virtual Table Implementation.
+c_int sqlite3_create_module_v2(?*sqlite.Database db, [*c]const u8 zName, ?*const anyopaque p, ?*anyopaque pClientData, ?*const fn (?*anyopaque) callconv(.c) void xDestroy)
+/// SQLite's sqlite3_drop_modules: Remove Unnecessary Virtual Table Implementations.
+c_int sqlite3_drop_modules(?*sqlite.Database db, [*c][*c]const u8 azKeep)
+/// SQLite's sqlite3_declare_vtab: Declare The Schema Of A Virtual Table.
+c_int sqlite3_declare_vtab(?*sqlite.Database db, [*c]const u8 zSQL)
+/// SQLite's sqlite3_overload_function: Overload A Function For A Virtual Table.
+c_int sqlite3_overload_function(?*sqlite.Database db, [*c]const u8 zFuncName, c_int nArg)
+/// SQLite's sqlite3_blob_open: Open A BLOB For Incremental I/O.
+c_int sqlite3_blob_open(?*sqlite.Database db, [*c]const u8 zDb, [*c]const u8 zTable, [*c]const u8 zColumn, i64 iRow, c_int flags, [*c]?*sqlite.Blob ppBlob)
+/// SQLite's sqlite3_blob_reopen: Move a BLOB Handle to a New Row.
+c_int sqlite3_blob_reopen(?*sqlite.Blob blob, i64 number)
+/// SQLite's sqlite3_blob_close: Close A BLOB Handle.
+c_int sqlite3_blob_close(?*sqlite.Blob blob)
+/// SQLite's sqlite3_blob_bytes: Return The Size Of An Open BLOB.
+c_int sqlite3_blob_bytes(?*sqlite.Blob blob)
+/// SQLite's sqlite3_blob_read: Read Data From A BLOB Incrementally.
+c_int sqlite3_blob_read(?*sqlite.Blob blob, ?*anyopaque Z, c_int N, c_int iOffset)
+/// SQLite's sqlite3_blob_write: Write Data Into A BLOB Incrementally.
+c_int sqlite3_blob_write(?*sqlite.Blob blob, ?*const anyopaque z, c_int n, c_int iOffset)
+/// SQLite's sqlite3_mutex_alloc: Mutexes.
+?*sqlite.Mutex sqlite3_mutex_alloc(c_int n)
+/// SQLite's sqlite3_mutex_free: Mutexes.
+void sqlite3_mutex_free(?*sqlite.Mutex mutex)
+/// SQLite's sqlite3_mutex_enter: Mutexes.
+void sqlite3_mutex_enter(?*sqlite.Mutex mutex)
+/// SQLite's sqlite3_mutex_try: Mutexes.
+c_int sqlite3_mutex_try(?*sqlite.Mutex mutex)
+/// SQLite's sqlite3_mutex_leave: Mutexes.
+void sqlite3_mutex_leave(?*sqlite.Mutex mutex)
+/// SQLite's sqlite3_db_mutex: Retrieve the mutex for a database connection.
+?*sqlite.Mutex sqlite3_db_mutex(?*sqlite.Database db)
+/// SQLite's sqlite3_file_control: Low-Level Control Of Database Files.
+c_int sqlite3_file_control(?*sqlite.Database db, [*c]const u8 zDbName, c_int op, ?*anyopaque data)
+/// SQLite's sqlite3_keyword_count: SQL Keyword Checking.
+c_int sqlite3_keyword_count()
+/// SQLite's sqlite3_keyword_name: SQL Keyword Checking.
+c_int sqlite3_keyword_name(c_int n, [*c][*c]const u8 arg2, [*c]c_int arg3)
+/// SQLite's sqlite3_keyword_check: SQL Keyword Checking.
+c_int sqlite3_keyword_check([*c]const u8 text, c_int n)
+/// SQLite's sqlite3_str_new: Create A New Dynamic String Object.
+?*sqlite.Str sqlite3_str_new(?*sqlite.Database db)
+/// SQLite's sqlite3_str_finish: Finalize A Dynamic String.
+[*c]u8 sqlite3_str_finish(?*sqlite.Str str)
+/// SQLite's sqlite3_str_append: Add Content To A Dynamic String.
+void sqlite3_str_append(?*sqlite.Str str, [*c]const u8 zIn, c_int N)
+/// SQLite's sqlite3_str_appendall: Add Content To A Dynamic String.
+void sqlite3_str_appendall(?*sqlite.Str str, [*c]const u8 zIn)
+/// SQLite's sqlite3_str_appendchar: Add Content To A Dynamic String.
+void sqlite3_str_appendchar(?*sqlite.Str str, c_int N, u8 C)
+/// SQLite's sqlite3_str_reset: Add Content To A Dynamic String.
+void sqlite3_str_reset(?*sqlite.Str str)
+/// SQLite's sqlite3_str_errcode: Status Of A Dynamic String.
+c_int sqlite3_str_errcode(?*sqlite.Str str)
+/// SQLite's sqlite3_str_length: Status Of A Dynamic String.
+c_int sqlite3_str_length(?*sqlite.Str str)
+/// SQLite's sqlite3_str_value: Status Of A Dynamic String.
+[*c]u8 sqlite3_str_value(?*sqlite.Str str)
+/// SQLite's sqlite3_status: SQLite Runtime Status.
+c_int sqlite3_status(c_int op, [*c]c_int pCurrent, [*c]c_int pHighwater, c_int resetFlag)
+/// SQLite's sqlite3_status64: SQLite Runtime Status.
+c_int sqlite3_status64(c_int op, [*c]i64 pCurrent, [*c]i64 pHighwater, c_int resetFlag)
+/// SQLite's sqlite3_db_status: Database Connection Status.
+c_int sqlite3_db_status(?*sqlite.Database db, c_int op, [*c]c_int pCur, [*c]c_int pHiwtr, c_int resetFlg)
+/// SQLite's sqlite3_stmt_status: Prepared Statement Status.
+c_int sqlite3_stmt_status(?*sqlite.Statement statement, c_int op, c_int resetFlg)
+/// SQLite's sqlite3_backup_init: Online Backup API.
+?*sqlite.Backup sqlite3_backup_init(?*sqlite.Database pDest, [*c]const u8 zDestName, ?*sqlite.Database pSource, [*c]const u8 zSourceName)
+/// SQLite's sqlite3_backup_step: Online Backup API.
+c_int sqlite3_backup_step(?*sqlite.Backup p, c_int nPage)
+/// SQLite's sqlite3_backup_finish: Online Backup API.
+c_int sqlite3_backup_finish(?*sqlite.Backup p)
+/// SQLite's sqlite3_backup_remaining: Online Backup API.
+c_int sqlite3_backup_remaining(?*sqlite.Backup p)
+/// SQLite's sqlite3_backup_pagecount: Online Backup API.
+c_int sqlite3_backup_pagecount(?*sqlite.Backup p)
+/// SQLite's sqlite3_stricmp: String Comparison.
+c_int sqlite3_stricmp([*c]const u8 text, [*c]const u8 text2)
+/// SQLite's sqlite3_strnicmp: String Comparison.
+c_int sqlite3_strnicmp([*c]const u8 text, [*c]const u8 text2, c_int n)
+/// SQLite's sqlite3_strglob: String Globbing.
+c_int sqlite3_strglob([*c]const u8 zGlob, [*c]const u8 zStr)
+/// SQLite's sqlite3_strlike: String LIKE Matching.
+c_int sqlite3_strlike([*c]const u8 zGlob, [*c]const u8 zStr, c_uint cEsc)
+/// SQLite's sqlite3_wal_hook: Write-Ahead Log Commit Hook.
+?*anyopaque sqlite3_wal_hook(?*sqlite.Database db, ?*const fn (?*anyopaque, ?*sqlite.Database, [*c]const u8, c_int) callconv(.c) c_int callback, ?*anyopaque data)
+/// SQLite's sqlite3_wal_autocheckpoint: Configure an auto-checkpoint.
+c_int sqlite3_wal_autocheckpoint(?*sqlite.Database db, c_int N)
+/// SQLite's sqlite3_wal_checkpoint: Checkpoint a database.
+c_int sqlite3_wal_checkpoint(?*sqlite.Database db, [*c]const u8 zDb)
+/// SQLite's sqlite3_wal_checkpoint_v2: Checkpoint a database.
+c_int sqlite3_wal_checkpoint_v2(?*sqlite.Database db, [*c]const u8 zDb, c_int eMode, [*c]c_int pnLog, [*c]c_int pnCkpt)
+/// SQLite's sqlite3_vtab_on_conflict: Determine The Virtual Table Conflict Policy.
+c_int sqlite3_vtab_on_conflict(?*sqlite.Database db)
+/// SQLite's sqlite3_vtab_nochange: Determine If Virtual Table Column Access Is For UPDATE.
+c_int sqlite3_vtab_nochange(?*sqlite.Context context)
+/// SQLite's sqlite3_vtab_collation: Determine The Collation For a Virtual Table Constraint.
+[*c]const u8 sqlite3_vtab_collation(?*anyopaque arg1, c_int n)
+/// SQLite's sqlite3_vtab_distinct: Determine if a virtual table query is DISTINCT.
+c_int sqlite3_vtab_distinct(?*anyopaque arg1)
+/// SQLite's sqlite3_vtab_in: Identify and handle IN constraints in xBestIndex.
+c_int sqlite3_vtab_in(?*anyopaque arg1, c_int iCons, c_int bHandle)
+/// SQLite's sqlite3_vtab_in_first: Find all elements on the right-hand side of an IN constraint.
+c_int sqlite3_vtab_in_first(?*sqlite.Value pVal, [*c]?*sqlite.Value ppOut)
+/// SQLite's sqlite3_vtab_in_next: Find all elements on the right-hand side of an IN constraint.
+c_int sqlite3_vtab_in_next(?*sqlite.Value pVal, [*c]?*sqlite.Value ppOut)
+/// SQLite's sqlite3_vtab_rhs_value: Constraint values in xBestIndex().
+c_int sqlite3_vtab_rhs_value(?*anyopaque arg1, c_int n, [*c]?*sqlite.Value ppVal)
+/// SQLite's sqlite3_db_cacheflush: Flush caches to disk mid-transaction.
+c_int sqlite3_db_cacheflush(?*sqlite.Database db)
+/// SQLite's sqlite3_system_errno: Low-level system error code.
+c_int sqlite3_system_errno(?*sqlite.Database db)
+/// SQLite's sqlite3_serialize: Serialize a database.
+[*c]u8 sqlite3_serialize(?*sqlite.Database db, [*c]const u8 zSchema, [*c]i64 piSize, c_uint mFlags)
+/// SQLite's sqlite3_deserialize: Deserialize a database.
+c_int sqlite3_deserialize(?*sqlite.Database db, [*c]const u8 zSchema, [*c]u8 pData, i64 szDb, i64 szBuf, c_uint mFlags)
+// What C's `...` and va_list go through (1.1): the SDK's sqlite3.c calls them, C programs do not
+/// Text written by `format` and the arguments a `va_list` holds, in memory of `sqlite3_malloc`'s; for `sqlite3_mprintf` and `sqlite3_vmprintf`.
+[*c]u8 sqlite_vmprintf([*c]const u8 format, *anyopaque arguments)
+/// Text written by `format` and a `va_list` into `buffer`, `size` bytes with its NUL; for `sqlite3_snprintf` and `sqlite3_vsnprintf`.
+[*c]u8 sqlite_vsnprintf(c_int size, [*c]u8 buffer, [*c]const u8 format, *anyopaque arguments)
+/// Text written by `format` and a `va_list` onto the end of a string; for `sqlite3_str_appendf` and `sqlite3_str_vappendf`.
+void sqlite_str_vappendf(?*sqlite.Str str, [*c]const u8 format, *anyopaque arguments)
+/// A line written by `format` and a `va_list` to SQLite's log; for `sqlite3_log`.
+void sqlite_vlog(c_int code, [*c]const u8 format, *anyopaque arguments)
+/// A setting of a database, its values in a `va_list` as `op` wants them; for `sqlite3_db_config`.
+c_int sqlite_db_vconfig(?*sqlite.Database db, c_int op, *anyopaque arguments)
+/// A setting of the virtual table being made, its values in a `va_list`; for `sqlite3_vtab_config`.
+c_int sqlite_vtab_vconfig(?*sqlite.Database db, c_int op, *anyopaque arguments)
+/// SQLITE_MISUSE: SQLite is configured once, by the library, for every program; for `sqlite3_config`.
+c_int sqlite_config(c_int op)

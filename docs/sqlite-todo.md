@@ -1,11 +1,14 @@
-# sqlite.library: the plan, stage 1.0 done
+# sqlite.library: the plan, stage 1.1 done
 
 A library in `LIBS:` that reads and writes SQLite databases and runs SQL on
 them, on the 64-bit machines: RISC-V 64, AArch64 (both of its chips) and
 x86-64. Stage 1.0 is written (15.12.2026): the library, `C:SQL`,
 `C:test/sqltest`, the host tests (`./zig build test-sqlite`), the autodoc
-and the guide (`sdk/docs/guides/sqlite.md`). What is below is the plan as
-it stood on 13.12.2026, with what 1.0 found out at the end.
+and the guide (`sdk/docs/guides/sqlite.md`). Stage 1.1 is written
+(15.12.2026): the caller's functions and collations, copies and blobs,
+SQLite's C API as calls of the library and `sqlite3.h` for C,
+`C:test/csqlite`. What is below is the plan as it stood on 13.12.2026,
+with what 1.0 and 1.1 found out at the end.
 
 ## Decided: SQLite's own code, on the 64-bit machines alone
 
@@ -83,10 +86,13 @@ After SQLite's C API, named as json.library names its calls:
   for each row
 - **Waiting:** `SetSQLBusyTime(db, ms)`, brought forward into 1.0 - two
   tasks on one file need it from the start.
-- **Later:** functions and collations
-  of the caller's through hooks, backup and blob calls, and a `sqlite3.h`
-  for C programs whose calls are the library's, so that ported C code
-  uses sqlite.library and carries no copy of SQLite.
+- **1.1:** functions and collations of the caller's through hooks
+  (`CreateSQLFunction`, `CreateSQLCollation`, the `GetSQLValue...` and
+  `SetSQLResult...` calls, `GetSQLAggregate`), `BackupSQLDatabase`, the
+  blob calls (`OpenSQLBlob` to `CloseSQLBlob`); and every function of
+  SQLite's C API the build has, a call under its own name, with
+  `sqlite3.h` for C programs whose calls are the library's, so that
+  ported C code uses sqlite.library and carries no copy of SQLite.
 
 ## The parts (`src/disk/libs/sqlite/`)
 
@@ -106,7 +112,7 @@ After SQLite's C API, named as json.library names its calls:
 
 | Version | What | Checked by |
 |---|---|---|
-| 1.0 | The library with SQLite in it: the VFS, memory, semaphores, stacks; the database, statement, parameter and column calls, `ExecuteSQL`; `C:SQL` | libc's acceptance again through the library: 418 statements giving the host's database byte for byte, two tasks on one file, a crash under a transaction rolled back |
+| 1.0 | The library with SQLite in it: the VFS, memory, semaphores, stacks; the database, statement, parameter and column calls, `ExecuteSQL`; `C:SQL` | libc's acceptance again through the library: 436 statements giving the host's database byte for byte, two tasks on one file, a crash under a transaction rolled back |
 | 1.1 | The caller's functions and collations, backup and blob calls, `sqlite3.h` | sqllogictest |
 | 1.2 | WAL: the VFS's shared memory on memory the tasks share - one address space, so no `mmap` | files taken both ways, two processes in WAL mode |
 | later | FTS5, R-Tree, the math functions, as options | their tests from SQLite's sources |
@@ -155,7 +161,49 @@ After SQLite's C API, named as json.library names its calls:
   quotes too, so `SQL db "SELECT * FROM t;"` does not reach SQLite as
   written; `SELECT **` or a script file. Said in the guide.
 
+## What stage 1.1 found out
+
+- **The handles are SQLite's**: a `sqlite.Database` is the `sqlite3`, a
+  `sqlite.Statement` the `sqlite3_stmt`, so the library's calls and those
+  under SQLite's names take each other's. The library's block of a
+  database - its stack and semaphore - hangs on the connection as client
+  data (`"sqlite.library"`, refused to a caller with `SQLITE_MISUSE`), and
+  its destructor gives the block back when SQLite lets the connection go:
+  at `sqlite3_close_v2` with statements left, after the last
+  `sqlite3_finalize`.
+- **SQLite's C API**: 248 functions of the build are calls under their
+  own names, from LVO -212 on, written with their contracts and
+  `sdk/include/sqlite3.h` by `scripts/sqlite-api.py`. 44 are left out
+  (the header's first comment names them): the system layer the library
+  is, the VFS list and auto extensions, which would put one program's
+  code under every other's, `sqlite3_test_control`, and what the build
+  does not compile. The calls of `...` and a `va_list` go through seven
+  `sqlite_v...` calls of the library, from the SDK's `sqlite3.c`;
+  `sqlite3_config` answers `SQLITE_MISUSE` and `sqlite3_shutdown` does
+  nothing - SQLite is one for every program.
+- **C programs**: the SDK's start links weak stubs, which open the
+  library at a program's first call; a program that compiles the
+  amalgamation itself (`scripts/build-sqlite.sh`) keeps its own - its
+  `PRAGMA compile_options` says `THREADSAFE=0` on RISC-V 64, where the
+  library's says 1.
+- **`C:test/csqlite`**: 184 checks through `sqlite3.h` - callbacks of
+  `sqlite3_exec`, functions calling the library again from the database's
+  stack, an aggregate, a collation, the hooks, the authorizer, blobs, a
+  copy in steps, an expression 990 deep, closing with a statement left -
+  pass on the three machines, on `RAM:` and `Work:`; `C:test/sqltest` and
+  the acceptance (the same sha256 as 1.0's and the host's) with them.
+- **`sqlite3_blob_close`** answers the code of the last read or write
+  that failed, as SQLite has it; said in `CloseSQLBlob`'s contract.
+
 Still open:
+
+- **sqllogictest**, 1.1's measure in the table above: its corpus is not
+  fetched. sqlite.org hands its tarball only to a browser that passes a
+  check, and the repository is a fossil one; `fossil` is not installed
+  here. Open: fetch it with `fossil clone` or from a mirror pinned by
+  its sha256 (`scripts/fetch-sqllogictest.sh`), and run its `.test`
+  files - through the host's build and on the machines through
+  `sqlite3.h`.
 
 - Whether `Flush` on FAT and on SMB writes through to the medium; posfs
   does, by `ACTION_FLUSH`. No FAT or SMB volume was in the QEMU runs.
