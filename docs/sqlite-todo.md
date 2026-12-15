@@ -1,9 +1,11 @@
-# sql.library: the plan, not yet begun
+# sqlite.library: the plan, stage 1.0 done
 
 A library in `LIBS:` that reads and writes SQLite databases and runs SQL on
 them, on the 64-bit machines: RISC-V 64, AArch64 (both of its chips) and
-x86-64. Nothing of it is written; this file holds the plan as it stood on
-13.12.2026.
+x86-64. Stage 1.0 is written (15.12.2026): the library, `C:SQL`,
+`C:test/sqltest`, the host tests (`./zig build test-sqlite`), the autodoc
+and the guide (`sdk/docs/guides/sqlite.md`). What is below is the plan as
+it stood on 13.12.2026, with what 1.0 found out at the end.
 
 ## Decided: SQLite's own code, on the 64-bit machines alone
 
@@ -17,7 +19,7 @@ each other out (`docs/libc-todo.md`).
 
 Not taken: SQLite written anew in Zig, which every chip could have had, for
 some 30 to 40 thousand lines (its outline is in this file's history). The
-ESP32s have no sql.library; the library is in `rv64_only` and the set `dev`.
+ESP32s have no sqlite.library; the library is in `rv64_only` and the set `dev`.
 
 ## How SQLite is fitted in
 
@@ -65,7 +67,7 @@ gives it, in Zig, what those would have:
   that says so, as it does the fonts it has not got, and its tests are
   skipped.
 
-## The API (`sdk/fd/sql_lib.fd`, `sdk.sql`)
+## The API (`sdk/fd/sqlite_lib.fd`, `sdk.sqlite`)
 
 After SQLite's C API, named as json.library names its calls:
 
@@ -79,20 +81,22 @@ After SQLite's C API, named as json.library names its calls:
   `GetSQLInteger`, `GetSQLNumber`, `GetSQLText`, `GetSQLBlob`
 - **In one call:** `ExecuteSQL(db, text, hook)`, a `utility.Hook` called
   for each row
-- **Later:** a time to wait for a busy database, functions and collations
+- **Waiting:** `SetSQLBusyTime(db, ms)`, brought forward into 1.0 - two
+  tasks on one file need it from the start.
+- **Later:** functions and collations
   of the caller's through hooks, backup and blob calls, and a `sqlite3.h`
   for C programs whose calls are the library's, so that ported C code
-  uses sql.library and carries no copy of SQLite.
+  uses sqlite.library and carries no copy of SQLite.
 
-## The parts (`src/disk/libs/sql/`)
+## The parts (`src/disk/libs/sqlite/`)
 
-- `sql.zig`, `sql_init.zig`: the library; libc.library opened, the stubs
+- `sqlite.zig`, `sqlite_init.zig`: the library; libc.library opened, the stubs
   given its base, SQLite configured (`sqlite3_config`) and started
   (`sqlite3_initialize`) once.
 - One file per call, with its contract, as every library has them.
 - `vfs/`: the files, the locks, the clock, the randomness.
-- `_memory.zig`, `_mutex.zig`, `_stack.zig`: exec's blocks, semaphores
-  and stacks for SQLite.
+- `_memory.zig`, `_mutex.zig`, `_database.zig`: exec's blocks,
+  semaphores, and each database's stack and statements, for SQLite.
 - `toolchain/sqlite/sqlite3.c` through `c_sources`, with the options
   above.
 - `C:SQL` (Zig, on the API): `SQL <database> [<statement>]`, a prompt
@@ -103,7 +107,7 @@ After SQLite's C API, named as json.library names its calls:
 | Version | What | Checked by |
 |---|---|---|
 | 1.0 | The library with SQLite in it: the VFS, memory, semaphores, stacks; the database, statement, parameter and column calls, `ExecuteSQL`; `C:SQL` | libc's acceptance again through the library: 418 statements giving the host's database byte for byte, two tasks on one file, a crash under a transaction rolled back |
-| 1.1 | A busy database waited for, the caller's functions and collations, backup and blob calls, `sqlite3.h` | sqllogictest |
+| 1.1 | The caller's functions and collations, backup and blob calls, `sqlite3.h` | sqllogictest |
 | 1.2 | WAL: the VFS's shared memory on memory the tasks share - one address space, so no `mmap` | files taken both ways, two processes in WAL mode |
 | later | FTS5, R-Tree, the math functions, as options | their tests from SQLite's sources |
 
@@ -116,22 +120,45 @@ After SQLite's C API, named as json.library names its calls:
   the public domain, pinned by its sha256 into `toolchain/`.
 - **`scripts/sql-compare.sh`**: files taken both ways against the host's
   `sqlite3`.
-- **`C:test/SQL`** in QEMU on posfs, FAT and `RAM:`, two processes on one
+- **`C:test/sqltest`** in QEMU on posfs, FAT and `RAM:`, two processes on one
   file among it, on the three machines.
-- **Documentation**: the autodocs, a guide `sdk/docs/guides/sql.md`,
+- **Documentation**: the autodocs, a guide `sdk/docs/guides/sqlite.md`,
   `modules.md`, the README.
 
-## To find out in stage 1.0
+## What stage 1.0 found out
 
-- Which of libc.library's calls SQLite reaches with `SQLITE_OS_OTHER`,
-  and that none of them keeps an opener's state.
-- The stack a connection needs, and the `SQLITE_MAX_EXPR_DEPTH` it holds.
+- **libc.library's calls** SQLite reaches with the options above:
+  `fabs`, `localtime`, `memchr`, `memcmp`, `strchr`, `strcmp`, `strcspn`,
+  `strlen`, `strncmp`, `strrchr`, `strspn`; `memcpy`, `memmove` and
+  `memset` are the SDK's, on exec. None keeps an opener's state but
+  `localtime`'s buffer, which SQLite reads under its main mutex and copies
+  out. The base is the library's own, opened in its init.
+- **The stack**: an ordinary statement takes some 10 KB, an expression 990
+  deep 415 KB, on each of the three machines (measured by a pattern on the
+  stack, high-water mark at close); 1 MiB a database holds
+  `SQLITE_MAX_EXPR_DEPTH`'s 1000 with room. An expression 1010 deep is
+  refused ("Expression tree is too large"). A host test cannot measure
+  it: the host's `StackRun` does not change stacks.
+- **Record locks**: posfs keeps them as the others do; the locks, two
+  processes on one file and a transaction cut off pass on posfs (`SYS:`,
+  `Work:`) and `RAM:`, on the three machines.
+- **The acceptance**: a script of 436 statements (tables of every kind of
+  value, indexes, a view, triggers, updates, deletes, `ALTER TABLE`,
+  transactions, `VACUUM`, `ANALYZE`, and queries over the result) run by
+  `C:SQL` gives the host build's database and output byte for byte -
+  sha256 the same on RISC-V 64, AArch64 and x86-64, on `RAM:` and
+  `Work:`.
+- **A file that may not be written** is opened to be read and says so
+  (`SQLITE_READONLY` on a change), as SQLite's Unix layer does.
+- **The size**: 950 to 960 KB on the three machines.
+- **The shell's quoting**: `*` is AmigaDOS's escape character inside
+  quotes too, so `SQL db "SELECT * FROM t;"` does not reach SQLite as
+  written; `SELECT **` or a script file. Said in the guide.
+
+Still open:
+
 - Whether `Flush` on FAT and on SMB writes through to the medium; posfs
-  does, by `ACTION_FLUSH`.
-- Whether posfs keeps record locks; FAT, the flash file system, SMB and
-  `RAM:` do. Where a handler has none, a database is opened for the
-  opener alone.
-- The library's size on the disk (the shell linked with SQLite was about
-  1.2 MB).
-- The AArch64 chip of ARMv8.0 (`a64v80`, the CM4 and the Pi 4B), which
-  no QEMU step runs: on hardware.
+  does, by `ACTION_FLUSH`. No FAT or SMB volume was in the QEMU runs.
+- The AArch64 chip of ARMv8.0 (`a64v80`, the CM4 and the Pi 4B): built,
+  not run; on hardware.
+- A check of the build that keeps the list of libc.library's calls above.

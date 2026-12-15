@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: MIT
+//! sqlite.library's functions: SQLite's databases, opened by any task and
+//! read and written by SQL (sdk.sqlite). Open it with
+//! OpenLibrary("sqlite.library", 1). SQLite itself is in it, unchanged;
+//! each call is the function of SQLite's C API its contract names. On the
+//! 64-bit machines alone.
+##include libs/sqlite/sqlite as sqlite
+##include libs/utility/utility as utility
+##basetype SQLiteBase
+##name sqlite.library
+##bias 4
+##public
+// Databases
+/// A database file opened, or made with SQLITE_OPEN_CREATE; null, with SQLite's code in `code`, when it cannot be.
+?*sqlite.Database OpenSQLDatabase([*:0]const u8 name, u32 flags, ?*i32 code)
+/// A database closed, its statements disposed of. Null does nothing.
+void CloseSQLDatabase(?*sqlite.Database database)
+/// The code of the database's last call that failed, its text in `message`; SQLITE_OK after one that did not.
+i32 SQLError(?*sqlite.Database database, ?*?[*:0]const u8 message)
+/// The row ID of the row the database last inserted; 0 before any.
+i64 LastSQLRowID(?*sqlite.Database database)
+/// How many rows the database's last INSERT, UPDATE or DELETE changed.
+i64 CountSQLChanges(?*sqlite.Database database)
+/// How long a call waits for a database locked by another before it answers SQLITE_BUSY: `milliseconds`, 0 not at all.
+i32 SetSQLBusyTime(?*sqlite.Database database, u32 milliseconds)
+// Statements
+/// The first statement of `text` compiled into `statement`; null there for text without one. `rest` is set past it.
+i32 PrepareSQL(?*sqlite.Database database, [*]const u8 text, i32 length, *?*sqlite.Statement statement, ?*?[*]const u8 rest)
+/// A statement run to its next row (SQLITE_ROW), to its end (SQLITE_DONE), or to an error.
+i32 StepSQL(?*sqlite.Statement statement)
+/// A statement made ready to run again from its start, its parameters kept.
+i32 ResetSQL(?*sqlite.Statement statement)
+/// A statement's parameters all made NULL.
+i32 ClearSQLBindings(?*sqlite.Statement statement)
+/// A statement given back. Null does nothing.
+void DisposeSQLStatement(?*sqlite.Statement statement)
+// Parameters
+/// The parameter `index`, from 1, given a whole number.
+i32 BindSQLInteger(?*sqlite.Statement statement, i32 index, i64 value)
+/// The parameter `index`, from 1, given a floating-point number.
+i32 BindSQLNumber(?*sqlite.Statement statement, i32 index, f64 value)
+/// The parameter `index`, from 1, given `length` bytes of UTF-8 (SQL_TERMINATED: up to its NUL), copied.
+i32 BindSQLText(?*sqlite.Statement statement, i32 index, [*]const u8 text, i32 length)
+/// The parameter `index`, from 1, given `length` bytes as a blob, copied.
+i32 BindSQLBlob(?*sqlite.Statement statement, i32 index, ?*const anyopaque data, i32 length)
+/// The parameter `index`, from 1, made NULL.
+i32 BindSQLNull(?*sqlite.Statement statement, i32 index)
+/// The number of the parameter called `name` (":name", "@name", "$name", "?7"); 0 for none.
+i32 FindSQLParameter(?*sqlite.Statement statement, [*:0]const u8 name)
+/// The largest number of a statement's parameters.
+i32 CountSQLParameters(?*sqlite.Statement statement)
+// Columns
+/// How many columns a statement's rows have.
+i32 CountSQLColumns(?*sqlite.Statement statement)
+/// The name of the column `column`, from 0; null past the last.
+?[*:0]const u8 GetSQLColumnName(?*sqlite.Statement statement, i32 column)
+/// What the row's column `column` holds: SQLITE_INTEGER, _FLOAT, _TEXT, _BLOB or _NULL.
+i32 GetSQLColumnType(?*sqlite.Statement statement, i32 column)
+/// The row's column `column` as a whole number.
+i64 GetSQLInteger(?*sqlite.Statement statement, i32 column)
+/// The row's column `column` as a floating-point number.
+f64 GetSQLNumber(?*sqlite.Statement statement, i32 column)
+/// The row's column `column` as UTF-8 text, its length in bytes into `length`; null for NULL.
+?[*:0]const u8 GetSQLText(?*sqlite.Statement statement, i32 column, ?*i32 length)
+/// The row's column `column` as bytes, their count into `length`; null for NULL or none.
+?*const anyopaque GetSQLBlob(?*sqlite.Statement statement, i32 column, ?*i32 length)
+// In one call
+/// Every statement of `text` run, `hook` called with each row's statement; SQLITE_OK, or the first failure.
+i32 ExecuteSQL(?*sqlite.Database database, [*:0]const u8 text, ?*utility.Hook hook)
+/// The version of SQLite in the library, "3.49.1" for instance.
+[*:0]const u8 GetSQLiteVersion()

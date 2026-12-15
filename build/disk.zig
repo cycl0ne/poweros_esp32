@@ -921,6 +921,13 @@ pub const MadeDiskImages = struct {
 /// each 64-bit chip, each filled with what its sets hold - the programs,
 /// the files, the catalogs, the fonts, the icons, the `disk/` tree and
 /// -Dextra - and the board's own installed.
+/// The disk package built for a 64-bit chip, given SQLite's amalgamation
+/// when it is at hand, which sqlite.library is built from.
+fn wideDiskDep(b: *std.Build, optimize: std.builtin.OptimizeMode, chip: Chip, tables: std.Build.LazyPath, sqlite_source: ?std.Build.LazyPath) *std.Build.Dependency {
+    if (sqlite_source) |source| return b.dependency("poweros_userland", .{ .optimize = optimize, .chip = chip, .unicode_tables = tables, .sqlite = source });
+    return b.dependency("poweros_userland", .{ .optimize = optimize, .chip = chip, .unicode_tables = tables });
+}
+
 pub fn addDiskImages(b: *std.Build, with: DiskImagesWith) MadeDiskImages {
     const board = with.board;
     const board_sets = with.board_sets;
@@ -1011,10 +1018,13 @@ pub fn addDiskImages(b: *std.Build, with: DiskImagesWith) MadeDiskImages {
             b.getInstallStep().dependOn(&b.addInstallBinFile(p4_disk_dep.namedLazyPath(program.disk), load_file).step);
         }
     }
-    const rv64_disk_dep = b.dependency("poweros_userland", .{ .optimize = optimize, .chip = Chip.rv64sbi, .unicode_tables = tables });
-    const a64_disk_dep = b.dependency("poweros_userland", .{ .optimize = optimize, .chip = Chip.a64psci, .unicode_tables = tables });
-    const x64_disk_dep = b.dependency("poweros_userland", .{ .optimize = optimize, .chip = Chip.x64uefi, .unicode_tables = tables });
-    const a64v80_disk_dep = b.dependency("poweros_userland", .{ .optimize = optimize, .chip = Chip.a64v80, .unicode_tables = tables });
+    // The 64-bit machines' programs, with sqlite.library when SQLite's
+    // amalgamation is at hand.
+    const sqlite_source = build_fetched.sqliteSource(b);
+    const rv64_disk_dep = wideDiskDep(b, optimize, .rv64sbi, tables, sqlite_source);
+    const a64_disk_dep = wideDiskDep(b, optimize, .a64psci, tables, sqlite_source);
+    const x64_disk_dep = wideDiskDep(b, optimize, .x64uefi, tables, sqlite_source);
+    const a64v80_disk_dep = wideDiskDep(b, optimize, .a64v80, tables, sqlite_source);
     // The ESP32s' disk is the flash past the kernel, the 64-bit machines'
     // a RAM disk of its own size.
     for (disks.runs, DiskImages.chips) |run, chip| {
@@ -1083,6 +1093,15 @@ pub fn addDiskImages(b: *std.Build, with: DiskImagesWith) MadeDiskImages {
         for (disks.runs, DiskImages.chips, disks.sets) |run, chip, sets| {
             if (!poweros_sdk.hasC(chip) or !poweros_userland.onDisk(sets, program.disk)) continue;
             run.addPrefixedFileArg(b.fmt("{s}=", .{program.disk}), chip_deps[@intFromEnum(chip)].namedLazyPath(program.disk));
+        }
+    }
+    // sqlite.library, on the disks of the chips libc.library is on, when
+    // it was built.
+    if (sqlite_source != null) {
+        const disk = poweros_userland.sqlite_library.disk;
+        for (disks.runs, DiskImages.chips, disks.sets) |run, chip, sets| {
+            if (!poweros_sdk.hasC(chip) or !poweros_userland.onDisk(sets, disk)) continue;
+            run.addPrefixedFileArg(b.fmt("{s}=", .{disk}), chip_deps[@intFromEnum(chip)].namedLazyPath(disk));
         }
     }
     // The ROM modules the flash boards load from their disk, built for
