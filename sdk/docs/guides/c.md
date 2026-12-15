@@ -120,6 +120,7 @@ them into `toolchain/` and build them for a chip:
 | `sys/stat.h`, `dirent.h`, `utime.h`, `pwd.h`, `sys/types.h` | `stat`, `fstat`, `mkdir`, `chmod`; `opendir`, `readdir`; `utime`; the one user there is |
 | `sys/socket.h`, `netinet/in.h`, `netinet/tcp.h`, `arpa/inet.h`, `netdb.h` | sockets on bsdsocket.library, addresses as text, `getaddrinfo` |
 | `sys/select.h`, `poll.h`, `sys/ioctl.h` | `select` and `poll` over sockets, files and consoles; `ioctl` for a socket |
+| `sqlite3.h` | SQLite's C API, on sqlite.library 1.1: opened at the program's first call of it ([guide](sqlite.md#c-programs)) |
 
 `stdarg.h`, `stddef.h`, `stdint.h`, `stdbool.h` and `float.h` are the
 compiler's own. Not there: `fenv.h`, `tgmath.h`, `complex.h`, the wide

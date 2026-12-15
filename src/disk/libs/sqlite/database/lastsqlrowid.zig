@@ -42,10 +42,10 @@ const c = @import("../_c.zig");
 /// `CountSQLChanges`, `StepSQL`
 pub fn LastSQLRowID(base: *SQLiteBase, database: ?*sqlite.Database) i64 {
     _ = base;
-    const db = _database.dbOf(database) orelse return 0;
+    const db = _database.raw(database) orelse return 0;
     return _database.run(db, rowIdOnStack, .{db});
 }
 
-fn rowIdOnStack(db: *_database.Db) i64 {
-    return c.sqlite3_last_insert_rowid(db.handle);
+fn rowIdOnStack(db: *c.sqlite3) i64 {
+    return c.sqlite3_last_insert_rowid(db);
 }

@@ -47,14 +47,14 @@ const c = @import("../_c.zig");
 /// `OpenSQLDatabase`, `StepSQL`, `ExecuteSQL`
 pub fn SQLError(base: *SQLiteBase, database: ?*sqlite.Database, message: ?*?[*:0]const u8) i32 {
     _ = base;
-    const db = _database.dbOf(database) orelse {
+    const db = _database.raw(database) orelse {
         if (message) |out| out.* = c.sqlite3_errstr(c.SQLITE_MISUSE);
         return sqlite.SQLITE_MISUSE;
     };
     return _database.run(db, errorOnStack, .{ db, message });
 }
 
-fn errorOnStack(db: *_database.Db, message: ?*?[*:0]const u8) i32 {
-    if (message) |out| out.* = c.sqlite3_errmsg(db.handle);
-    return c.sqlite3_errcode(db.handle);
+fn errorOnStack(db: *c.sqlite3, message: ?*?[*:0]const u8) i32 {
+    if (message) |out| out.* = c.sqlite3_errmsg(db);
+    return c.sqlite3_errcode(db);
 }

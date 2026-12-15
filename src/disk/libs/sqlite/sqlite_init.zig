@@ -34,7 +34,11 @@ pub const LIBRARY_VERSION = 1;
 // 0: SQLite 3.49.1 in a library: its databases on dos's files, locked by
 //    dos's record locks, its memory exec's, its mutexes exec's
 //    semaphores, each database's calls on a stack of its own.
-pub const LIBRARY_REVISION = 0;
+// 1: SQLite's C API under its own names, for C programs through
+//    sqlite3.h; the caller's SQL functions and collations through hooks,
+//    a database copied whole, blobs read and written in place. The
+//    handles are SQLite's own.
+pub const LIBRARY_REVISION = 1;
 const BUILD_DATE = "15.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

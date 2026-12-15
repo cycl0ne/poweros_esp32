@@ -515,7 +515,12 @@ fn addLoadFile(b: *std.Build, dep: *std.Build.Dependency, program: Program, c_st
         // held to the program's flags.
         const sdk_flags = std.mem.concat(b.allocator, []const u8, &.{ chip_flags, &.{ "-std=c11", "-Wall", "-Wextra" } }) catch @panic("OOM");
         module.addCSourceFile(.{ .file = dep.path("libc/variadic.c"), .flags = sdk_flags });
-        if (c_start) module.addCSourceFile(.{ .file = dep.path("libc/start.c"), .flags = sdk_flags });
+        if (c_start) {
+            module.addCSourceFile(.{ .file = dep.path("libc/start.c"), .flags = sdk_flags });
+            // sqlite3.h's calls of `...`: a C program's, beside the stubs
+            // of sqlite.library's names (libc/sqlite3.zig).
+            module.addCSourceFile(.{ .file = dep.path("libc/sqlite3.c"), .flags = sdk_flags });
+        }
         // What the root reaches the C library's names through.
         const crt = b.createModule(.{
             .root_source_file = dep.path("libc/crt.zig"),
@@ -612,6 +617,7 @@ fn addCStart(b: *std.Build, sdk: *std.Build.Module, chip: Chip) *std.Build.Step.
     const sdk_flags = std.mem.concat(b.allocator, []const u8, &.{ cFlags(chip), &.{ "-std=c11", "-Wall", "-Wextra" } }) catch @panic("OOM");
     module.addCSourceFile(.{ .file = b.path("libc/variadic.c"), .flags = sdk_flags });
     module.addCSourceFile(.{ .file = b.path("libc/start.c"), .flags = sdk_flags });
+    module.addCSourceFile(.{ .file = b.path("libc/sqlite3.c"), .flags = sdk_flags });
     const crt = b.createModule(.{
         .root_source_file = b.path("libc/crt.zig"),
         .target = target,

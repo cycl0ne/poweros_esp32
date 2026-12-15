@@ -50,8 +50,8 @@ const c = @import("../_c.zig");
 /// `BindSQLText`, `GetSQLBlob`
 pub fn BindSQLBlob(base: *SQLiteBase, statement: ?*sqlite.Statement, index: i32, data: ?*const anyopaque, length: i32) i32 {
     _ = base;
-    const stmt = _database.stmtOf(statement) orelse return sqlite.SQLITE_MISUSE;
+    const stmt = _database.rawStatement(statement) orelse return sqlite.SQLITE_MISUSE;
     const count = @max(length, 0);
-    if (data) |bytes| return _database.run(stmt.db, c.sqlite3_bind_blob, .{ stmt.handle, index, bytes, count, c.SQLITE_TRANSIENT });
-    return _database.run(stmt.db, c.sqlite3_bind_zeroblob, .{ stmt.handle, index, count });
+    if (data) |bytes| return _database.runStatement(stmt, c.sqlite3_bind_blob, .{ stmt, index, bytes, count, c.SQLITE_TRANSIENT });
+    return _database.runStatement(stmt, c.sqlite3_bind_zeroblob, .{ stmt, index, count });
 }

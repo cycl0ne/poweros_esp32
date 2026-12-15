@@ -47,12 +47,12 @@ const c = @import("../_c.zig");
 pub fn GetSQLBlob(base: *SQLiteBase, statement: ?*sqlite.Statement, column: i32, length: ?*i32) ?*const anyopaque {
     _ = base;
     if (length) |out| out.* = 0;
-    const stmt = _database.stmtOf(statement) orelse return null;
-    return _database.run(stmt.db, blobOnStack, .{ stmt, column, length });
+    const stmt = _database.rawStatement(statement) orelse return null;
+    return _database.runStatement(stmt, blobOnStack, .{ stmt, column, length });
 }
 
-fn blobOnStack(stmt: *_database.Stmt, column: i32, length: ?*i32) ?*const anyopaque {
-    const bytes = c.sqlite3_column_blob(stmt.handle, column);
-    if (length) |out| out.* = c.sqlite3_column_bytes(stmt.handle, column);
+fn blobOnStack(stmt: *c.sqlite3_stmt, column: i32, length: ?*i32) ?*const anyopaque {
+    const bytes = c.sqlite3_column_blob(stmt, column);
+    if (length) |out| out.* = c.sqlite3_column_bytes(stmt, column);
     return bytes;
 }

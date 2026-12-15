@@ -47,13 +47,13 @@ const c = @import("../_c.zig");
 /// `OpenSQLDatabase`, `DisposeSQLStatement`
 pub fn CloseSQLDatabase(base: *SQLiteBase, database: ?*sqlite.Database) void {
     _ = base;
-    const db = _database.dbOf(database) orelse return;
+    const db = _database.raw(database) orelse return;
     _database.run(db, closeOnStack, .{db});
-    _database.unmake(db);
 }
 
-fn closeOnStack(db: *_database.Db) void {
-    while (db.statements) |stmt| _database.dispose(stmt);
-    _ = c.sqlite3_close(db.handle);
-    db.handle = null;
+fn closeOnStack(db: *c.sqlite3) void {
+    while (c.sqlite3_next_stmt(db, null)) |statement| _ = c.sqlite3_finalize(statement);
+    // A blob or a backup still open keeps the connection until it is
+    // closed or finished; then it goes.
+    _ = c.sqlite3_close_v2(db);
 }

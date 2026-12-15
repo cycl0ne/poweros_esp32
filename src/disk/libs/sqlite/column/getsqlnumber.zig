@@ -41,6 +41,6 @@ const c = @import("../_c.zig");
 /// `GetSQLInteger`, `GetSQLColumnType`
 pub fn GetSQLNumber(base: *SQLiteBase, statement: ?*sqlite.Statement, column: i32) f64 {
     _ = base;
-    const stmt = _database.stmtOf(statement) orelse return 0;
-    return _database.run(stmt.db, c.sqlite3_column_double, .{ stmt.handle, column });
+    const stmt = _database.rawStatement(statement) orelse return 0;
+    return _database.runStatement(stmt, c.sqlite3_column_double, .{ stmt, column });
 }

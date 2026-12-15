@@ -60,16 +60,6 @@ const c = @import("../_c.zig");
 pub fn PrepareSQL(base: *SQLiteBase, database: ?*sqlite.Database, text: [*]const u8, length: i32, statement: *?*sqlite.Statement, rest: ?*?[*]const u8) i32 {
     _ = base;
     statement.* = null;
-    const db = _database.dbOf(database) orelse return sqlite.SQLITE_MISUSE;
-    return _database.run(db, prepareOnStack, .{ db, text, length, statement, rest });
-}
-
-fn prepareOnStack(db: *_database.Db, text: [*]const u8, length: i32, statement: *?*sqlite.Statement, rest: ?*?[*]const u8) i32 {
-    var handle: ?*c.sqlite3_stmt = null;
-    const answer = c.sqlite3_prepare_v2(db.handle, text, length, &handle, rest);
-    if (answer != c.SQLITE_OK) return answer;
-    const made = handle orelse return c.SQLITE_OK;
-    const stmt = _database.adopt(db, made) orelse return c.SQLITE_NOMEM;
-    statement.* = _database.statementOf(stmt);
-    return c.SQLITE_OK;
+    const db = _database.raw(database) orelse return sqlite.SQLITE_MISUSE;
+    return _database.run(db, c.sqlite3_prepare_v2, .{ db, text, length, @ptrCast(statement), rest });
 }

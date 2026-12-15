@@ -58,6 +58,6 @@ const c = @import("../_c.zig");
 /// `PrepareSQL`, `ResetSQL`, `GetSQLText`, `SetSQLBusyTime`
 pub fn StepSQL(base: *SQLiteBase, statement: ?*sqlite.Statement) i32 {
     _ = base;
-    const stmt = _database.stmtOf(statement) orelse return sqlite.SQLITE_MISUSE;
-    return _database.run(stmt.db, c.sqlite3_step, .{stmt.handle});
+    const stmt = _database.rawStatement(statement) orelse return sqlite.SQLITE_MISUSE;
+    return _database.runStatement(stmt, c.sqlite3_step, .{stmt});
 }

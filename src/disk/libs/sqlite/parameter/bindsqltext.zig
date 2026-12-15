@@ -51,6 +51,6 @@ const c = @import("../_c.zig");
 /// `BindSQLBlob`, `GetSQLText`
 pub fn BindSQLText(base: *SQLiteBase, statement: ?*sqlite.Statement, index: i32, text: [*]const u8, length: i32) i32 {
     _ = base;
-    const stmt = _database.stmtOf(statement) orelse return sqlite.SQLITE_MISUSE;
-    return _database.run(stmt.db, c.sqlite3_bind_text, .{ stmt.handle, index, text, length, c.SQLITE_TRANSIENT });
+    const stmt = _database.rawStatement(statement) orelse return sqlite.SQLITE_MISUSE;
+    return _database.runStatement(stmt, c.sqlite3_bind_text, .{ stmt, index, text, length, c.SQLITE_TRANSIENT });
 }

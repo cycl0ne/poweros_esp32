@@ -43,6 +43,6 @@ const c = @import("../_c.zig");
 /// `ClearSQLBindings`
 pub fn BindSQLNull(base: *SQLiteBase, statement: ?*sqlite.Statement, index: i32) i32 {
     _ = base;
-    const stmt = _database.stmtOf(statement) orelse return sqlite.SQLITE_MISUSE;
-    return _database.run(stmt.db, c.sqlite3_bind_null, .{ stmt.handle, index });
+    const stmt = _database.rawStatement(statement) orelse return sqlite.SQLITE_MISUSE;
+    return _database.runStatement(stmt, c.sqlite3_bind_null, .{ stmt, index });
 }

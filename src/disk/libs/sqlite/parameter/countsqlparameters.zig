@@ -40,6 +40,6 @@ const c = @import("../_c.zig");
 /// `FindSQLParameter`
 pub fn CountSQLParameters(base: *SQLiteBase, statement: ?*sqlite.Statement) i32 {
     _ = base;
-    const stmt = _database.stmtOf(statement) orelse return 0;
-    return _database.run(stmt.db, c.sqlite3_bind_parameter_count, .{stmt.handle});
+    const stmt = _database.rawStatement(statement) orelse return 0;
+    return _database.runStatement(stmt, c.sqlite3_bind_parameter_count, .{stmt});
 }

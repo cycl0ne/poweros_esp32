@@ -224,6 +224,7 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
         sqlite_test_mod.addImport("libc_library", sqlite_libc_mod);
         sqlite_test_mod.addIncludePath(sdk_dep.path("include"));
         sqlite_test_mod.addCSourceFile(.{ .file = sqlite_source, .flags = &poweros_userland.sqlite_flags });
+        sqlite_test_mod.addCSourceFile(.{ .file = disk_dep.path("libs/sqlite/_va.c"), .flags = &poweros_userland.sqlite_flags });
         // LLVM's backend: the stubs' setjmp is assembly the host's own
         // backend does not read.
         const run_sqlite_tests = b.addRunArtifact(b.addTest(.{ .root_module = sqlite_test_mod, .use_llvm = true }));
