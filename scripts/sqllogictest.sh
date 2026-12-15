@@ -28,6 +28,16 @@
 # of test/random - 37 files, 36 MB, which fit beside the system on the
 # disk image's System volume.
 #
+# Two settings from the environment, for a folder the machine reads from
+# elsewhere - a share, a stick:
+#
+#   SLT_AT=MEDIA:poweros/slt    where the machine sees <folder>/slt, for
+#                               the script's lines (SYS:slt)
+#   SLT_FILES=all               all 622 files, 1.1 GB, not the slice
+#
+#   SLT_AT=MEDIA:poweros/slt SLT_FILES=all \
+#       scripts/sqllogictest.sh x64 /mnt/media/poweros
+#
 # The runner's sources are taken as they are. Two things are said to
 # them on the compiler's command line: OMIT_ODBC (no ODBC here), and on
 # PowerOS that sqlite3_test_control - which the runner calls only for
@@ -65,6 +75,7 @@ host)
 rv64 | a64 | a64v80 | x64)
     chip=$1
     out=${2:-$root/zig-out/sqllogictest/$chip}/slt
+    at=${SLT_AT:-SYS:slt}
     (cd "$root/sdk" && ../zig build cc)
     cc="$root/sdk/zig-out/bin/poweros-$chip-cc"
     rm -rf "$out"
@@ -72,24 +83,26 @@ rv64 | a64 | a64v80 | x64)
     "$cc" -O2 -DOMIT_ODBC '-Dsqlite3_test_control(...)=SQLITE_ERROR' \
         "$slt/src/sqllogictest.c" "$slt/src/md5.c" -o "$out/sqllogictest"
     cd "$slt"
-    {
+    if [ "${SLT_FILES:-}" = all ]; then
+        find test -name '*.test' -size +0 | LC_ALL=C sort
+    else
         ls test/evidence/*.test test/select*.test
         for k in test/index/*/; do
             find "$k" -name '*.test' -size +0 -printf '%s %p\n' | LC_ALL=C sort -k1,1n -k2 | head -2 | cut -d' ' -f2
         done
         for d in test/random/*/; do ls "$d"*.test | sort -V | head -1; done
-    } > "$out/files"
+    fi > "$out/files"
     {
         echo "; sqllogictest's slice for sqlite.library (scripts/sqllogictest.sh)"
         while read -r f; do
             mkdir -p "$out/$(dirname "$f")"
             cp "$f" "$out/$f"
-            echo "SYS:slt/sqllogictest -verify -connection RAM:slt.db SYS:slt/$f"
+            echo "$at/sqllogictest -verify -connection RAM:slt.db $at/$f"
         done < "$out/files"
         echo "Delete RAM:slt.db QUIET"
     } > "$out/run"
     rm "$out/files"
-    echo "sqllogictest for $chip: $out (Execute SYS:slt/run, from disk/slt)"
+    echo "sqllogictest for $chip: $out (Execute $at/run)"
     ;;
 *)
     echo "usage: $0 host [<file.test> ...] | <rv64|a64|a64v80|x64> [<folder>]" >&2
