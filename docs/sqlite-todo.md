@@ -213,14 +213,23 @@ After SQLite's C API, named as json.library names its calls:
   PowerOS it is said to fail, on the compiler's command line. One file
   of the corpus is empty (`index/view/10/slt_good_0.test`) and is left
   out of the slice.
+- **The whole corpus on hardware**: on the NUC (x86-64, AMD), the 621
+  files read from an SMB share (`SLT_AT=MEDIA:poweros/slt SLT_FILES=all
+  scripts/sqllogictest.sh x64 <share>`, `Execute MEDIA:poweros/slt/run`)
+  - 5,939,879 records, 0 errors, each file's line the host's, in under
+  three minutes.
+- **A database on SMB** (smbfs, the NUC's `MEDIA:`): `select1.test`,
+  `C:test/csqlite` and `C:test/sqltest` - the record locks and two
+  processes on one file among it - pass with their databases on the
+  share, and the acceptance written there gives the host's sha256, its
+  file read back on Linux, `PRAGMA integrity_check` "ok".
 
 Still open:
 
-- The whole corpus on a machine: 1.1 GB, more than a disk image holds;
-  on a volume of its own, or by the network.
-
 - Whether `Flush` on FAT and on SMB writes through to the medium; posfs
-  does, by `ACTION_FLUSH`. No FAT or SMB volume was in the QEMU runs.
+  does, by `ACTION_FLUSH`. On SMB what is written arrives whole (the NUC,
+  above), but no connection was cut under a transaction; no FAT volume
+  was in the runs.
 - The AArch64 chip of ARMv8.0 (`a64v80`, the CM4 and the Pi 4B): built,
   not run; on hardware.
 - A check of the build that keeps the list of libc.library's calls above.
