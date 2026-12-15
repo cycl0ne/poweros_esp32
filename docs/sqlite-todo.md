@@ -122,8 +122,10 @@ After SQLite's C API, named as json.library names its calls:
 - **Host tests** of every call through the jump table, with `sqlite3.c`
   built for the host; skipped where it was not fetched, as css's and
   html's are.
-- **`scripts/fetch-sqllogictest.sh`**: SQLite's own corpus of tests, in
-  the public domain, pinned by its sha256 into `toolchain/`.
+- **`scripts/fetch-sqllogictest.sh`**: SQLite's own corpus of tests
+  (GPL, BSD, MIT or CC0, as its user likes), cloned with fossil, its
+  check-in and a sha256 of its files pinned, into `toolchain/`;
+  **`scripts/sqllogictest.sh`** runs it (1.1).
 - **`scripts/sql-compare.sh`**: files taken both ways against the host's
   `sqlite3`.
 - **`C:test/sqltest`** in QEMU on posfs, FAT and `RAM:`, two processes on one
@@ -194,16 +196,28 @@ After SQLite's C API, named as json.library names its calls:
   the acceptance (the same sha256 as 1.0's and the host's) with them.
 - **`sqlite3_blob_close`** answers the code of the last read or write
   that failed, as SQLite has it; said in `CloseSQLBlob`'s contract.
+- **sqllogictest**, 1.1's measure: sqlite.org hands its tarball only to
+  a browser, so `scripts/fetch-sqllogictest.sh` clones the fossil
+  repository (fossil has to be installed) and pins check-in
+  `ab599cbdd0` of 7.10.2026. Its runner, five files taken unchanged, is
+  built by `scripts/sqllogictest.sh`: on the host with the tree's
+  `sqlite3.c`, all 622 files - 5,939,879 records, 1,480,844 of them
+  skipped for SQLite by the corpus itself - pass in some 20 seconds; on
+  PowerOS by `poweros-cc` against `sqlite3.h`, a 21 KB program whose
+  SQLite is sqlite.library, with a slice of 37 files (36 MB, what fits
+  beside the system on the System volume: `evidence`, `select1` to
+  `select5`, two files of each kind of `index`, one of each group of
+  `random`) - 175,912 records, 0 errors, each file's line the host's, on
+  RISC-V 64, AArch64 and x86-64, four to five minutes each. The runner
+  calls `sqlite3_test_control` for `-parameters optimizer=N` alone; on
+  PowerOS it is said to fail, on the compiler's command line. One file
+  of the corpus is empty (`index/view/10/slt_good_0.test`) and is left
+  out of the slice.
 
 Still open:
 
-- **sqllogictest**, 1.1's measure in the table above: its corpus is not
-  fetched. sqlite.org hands its tarball only to a browser that passes a
-  check, and the repository is a fossil one; `fossil` is not installed
-  here. Open: fetch it with `fossil clone` or from a mirror pinned by
-  its sha256 (`scripts/fetch-sqllogictest.sh`), and run its `.test`
-  files - through the host's build and on the machines through
-  `sqlite3.h`.
+- The whole corpus on a machine: 1.1 GB, more than a disk image holds;
+  on a volume of its own, or by the network.
 
 - Whether `Flush` on FAT and on SMB writes through to the medium; posfs
   does, by `ACTION_FLUSH`. No FAT or SMB volume was in the QEMU runs.
