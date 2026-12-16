@@ -38,10 +38,14 @@
 //! has them. The character set apart is shaped with the ideograph beside
 //! it (`line.zig`'s `shapedAlike`), so drawn in those forms.
 //!
-//! A character is dropped only where its font has it narrower in its
-//! `halt` form (`trimmable`) - not where the block's font lacks it and
-//! another draws it, as Chrome 159 on Linux draws such text in a font
-//! with no `halt` (WenQuanYi Zen Hei) and drops nothing.
+//! A character is dropped only where the font that draws it has it
+//! narrower in its `halt` form (`trimmable`), and sorted by that font's
+//! glyphs: the block's font, or since 1.70 the fallback that draws a
+//! character it lacks - shaped with the face's features -, as Blink's
+//! `HanKerning` takes the font of the run the character is in (Chrome
+//! 159 drops a `）` that a fallback of `halt` draws after an Arial `1`;
+//! it drops none a fallback of no `halt` draws, as WenQuanYi Zen Hei on
+//! Linux). 1.66 to 1.69 looked at the block's own font alone.
 //!
 //! **Down a column** (since 1.67) a character standing upright is
 //! dropped to half in the font's `vhal` forms, sorted by its glyphs set

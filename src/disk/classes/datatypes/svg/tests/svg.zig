@@ -42,6 +42,8 @@ test {
     _ = @import("../filter.zig");
     _ = @import("../entity.zig");
     _ = @import("../text.zig");
+    _ = @import("trim_r32.zig");
+    _ = @import("review32a.zig");
     _ = @import("../loops.zig");
     _ = data;
     _ = @import("../address.zig");

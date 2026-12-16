@@ -2797,6 +2797,11 @@ const Finder = struct {
     /// its containing block is in their flow (`spreadShown`, since 1.56;
     /// `columns.brokenBy`, since 1.62).
     abs: ?*const Box = null,
+    /// The box found, of no height: where it is shown where a column
+    /// ends (`columns.emptyShown`) - at the top of the column after it
+    /// where a break before it is forced, not at the end of the one
+    /// before (`shownStart`; since 1.70).
+    empty: box_mod.EmptyAt = .end,
     /// What the ellipsis a line ends with is measured in, for it to be
     /// one of the node's rectangles (`endMark`); null for none. And
     /// whether the node is a `<br>`, which has no box but that.
@@ -2832,14 +2837,17 @@ const Finder = struct {
     /// `m`'s at the end of a column of one it is in is none of it, as
     /// Chrome 159 joins its fragments (since 1.63).
     fn showParts(f: *Finder, m: *const box_mod.Multicol, r: Rect, x: i32, y: i32, up: ?*const Up) void {
-        const d = box_mod.shiftOf(m, if (m.back) r.x -| x +| @max(r.width, 1) -| 1 else r.x -| x, r.y -| y);
+        // Of the innermost container's flow alone.
+        const empty = f.empty;
+        f.empty = .end;
+        const d = shownStart(m, r, x, y, empty);
         const start = Rect{ .x = r.x +| d[0], .y = r.y +| d[1], .width = r.width, .height = r.height };
         if (m.across or r.height <= 0) return f.showUp(up, start);
         const a = r.y -| y;
         const b = a +| r.height;
         var any = false;
         for (m.pieces, 0..) |p, i| {
-            if (!m.bandHolds(i, a, b)) continue;
+            if (!m.bandHolds(i, a, b) or box_mod.passesOver(p, a, b)) continue;
             var lo = if (i == 0) a else @max(a, p.top);
             var hi = if (i + 1 == m.pieces.len) b else @min(b, p.bottom);
             for (m.gaps) |g| {
@@ -2948,6 +2956,7 @@ const Finder = struct {
             f.found = f.seen(.{ .x = x, .y = y, .width = box.width, .height = box.height });
             f.done = true;
             f.abs = if (box.out.absolutely()) box else null;
+            f.empty = if (box.height <= 0) columns_mod.emptyShown(box) else .end;
             return;
         }
         if (box.kind == .block and splits(box, f.node)) f.add(.{ .x = x, .y = y, .width = box.width, .height = box.height });
@@ -2985,7 +2994,8 @@ const Finder = struct {
                 // too (`showParts`).
                 if (!placed and spread == null and outer != null) {
                     f.showParts(m, r, x, y, outer);
-                } else got = if (placed) r else spread orelse shownPieces(m, r, x, y, f.node);
+                } else got = if (placed) r else spread orelse shownPieces(m, r, x, y, f.node, f.empty);
+                f.empty = .end;
             }
             if (outer == null) {
                 if (f.final) |fin| got = if (got) |g| join(g, fin) else fin;
@@ -3798,6 +3808,17 @@ fn splits(block: *const Box, node: *const Node) bool {
     return !flat.isInclusiveAncestor(node, container);
 }
 
+/// How far where a rectangle `r` in the flow of a multi-column container
+/// whose border box is at (`x`, `y`) begins is shown moved
+/// (`box.shiftOf`): one of no height as Chrome 159 places it at a break
+/// (`box.shiftOfEmpty`; since 1.70) - as it is shown there, `empty`
+/// (`Finder.empty`).
+fn shownStart(m: *const box_mod.Multicol, r: Rect, x: i32, y: i32, empty: box_mod.EmptyAt) [2]i32 {
+    const along = if (m.back) r.x -| x +| @max(r.width, 1) -| 1 else r.x -| x;
+    if (r.height <= 0) return box_mod.shiftOfEmpty(m, along, r.y -| y, empty);
+    return box_mod.shiftOf(m, along, r.y -| y);
+}
+
 /// Where a rectangle `r` in the flow of a multi-column container whose
 /// border box is at (`x`, `y`) is shown: each part of it in a piece of
 /// the flow - the first reaching back and the last on without end -
@@ -3807,16 +3828,16 @@ fn splits(block: *const Box, node: *const Node) bool {
 /// where it begins - its right where the flow runs right to left (since
 /// 1.38) - for one no higher than nothing, or where the flow runs
 /// across.
-fn shownPieces(m: *const box_mod.Multicol, r: Rect, x: i32, y: i32, node: *const Node) Rect {
+fn shownPieces(m: *const box_mod.Multicol, r: Rect, x: i32, y: i32, node: *const Node, empty: box_mod.EmptyAt) Rect {
     // Saturating, as the layout's sizes are.
-    const d = box_mod.shiftOf(m, if (m.back) r.x -| x +| @max(r.width, 1) -| 1 else r.x -| x, r.y -| y);
+    const d = shownStart(m, r, x, y, empty);
     const start = Rect{ .x = r.x +| d[0], .y = r.y +| d[1], .width = r.width, .height = r.height };
     if (m.across or r.height <= 0) return start;
     const a = r.y -| y;
     const b = a +| r.height;
     var out: ?Rect = null;
     for (m.pieces, 0..) |p, i| {
-        if (!m.bandHolds(i, a, b)) continue;
+        if (!m.bandHolds(i, a, b) or box_mod.passesOver(p, a, b)) continue;
         var lo = if (i == 0) a else @max(a, p.top);
         var hi = if (i + 1 == m.pieces.len) b else @min(b, p.bottom);
         for (m.gaps) |g| {

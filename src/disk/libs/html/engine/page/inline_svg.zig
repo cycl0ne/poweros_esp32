@@ -14,7 +14,8 @@
 //! inherits where they differ from its parent's - the root's from CSS's
 //! initial values, so what it takes from the page reaches the picture -,
 //! the others where they differ from the initial ones, and any it has an
-//! attribute for. The root keeps its `width`, `height` and `viewBox` for
+//! attribute for - since 1.70 its `text-spacing-trim` too, inherited,
+//! which svg.datatype 1.24 sets a text by as Chrome 159 does. The root keeps its `width`, `height` and `viewBox` for
 //! the picture's natural size; its opacity, filter, clip and mask are its
 //! box's, and are not written into the picture again. A root without a
 //! `viewBox` is written without its `width` and `height` (since 1.61):
@@ -97,6 +98,7 @@ const pictures_mod = @import("pictures.zig");
 const svg_filter = @import("svg_filter.zig");
 const svg_space = @import("svg_space.zig");
 const langfont = @import("langfont.zig");
+const trim = @import("trim.zig");
 
 const Node = tree.Node;
 const Memory = memory_mod.Memory;
@@ -498,6 +500,10 @@ pub const Out = struct {
             try o.writeKeyword("visibility", @tagName(s.text.visibility));
         if (parent == null or !sameFont(s.font, parent.?.font) or given(node, "font-family") or given(node, "font-size") or given(node, "font-weight") or given(node, "font-style"))
             try o.writeFont(s.font);
+        // `text-spacing-trim` (since 1.70), which svg.datatype 1.24 sets
+        // a text by as Chrome 159 does: from the page's sheets too.
+        const spacing = trim.valueOf(s);
+        if (spacing != if (parent) |q| trim.valueOf(q) else .normal) try o.writeKeyword("text-spacing-trim", @tagName(spacing));
         if (root) {
             // Its user units zoomed by svg.datatype (since 1.64; a group
             // scaled by it before), its viewport's percentages theirs.

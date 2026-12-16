@@ -162,6 +162,11 @@
 //!     start is its right end - in a column its lower end - where its
 //!     `direction` is `rtl`.
 //!
+//! Since 1.24 `text-spacing-trim` drops the blank half of a fullwidth
+//! bracket or dot beside another, as Chrome 159 drops it in an SVG text
+//! - the text one line, each chunk's edges its own - in the font's
+//! `halt` forms, upright in a column its `vhal` ones (`trim.zig`).
+//!
 //! A glyph's outline is read into the work block. Since 1.5 one of
 //! more verbs or points than the block holds (`glyph_verbs`,
 //! `glyph_points`) is read into room of its own: `ext` allocates it
@@ -244,6 +249,7 @@ pub const styles = @import("styles.zig");
 const filter_ = @import("filter.zig");
 const loops = @import("loops.zig");
 const text_ = @import("text.zig");
+const trim_ = @import("trim.zig");
 const css = sdk.css;
 const truetype = sdk.truetype;
 const tts = sdk.truetypeshaping;
@@ -550,6 +556,9 @@ const Character = struct {
     dy: f32,
     rotate: f32,
     starts: bool,
+    /// Its blank half dropped by `text-spacing-trim` (since 1.24,
+    /// `trim.zig`).
+    trimmed: bool = false,
 };
 
 /// A cluster of glyphs - a character and its marks, or the letters of a
@@ -727,6 +736,9 @@ const Face = struct {
     /// so it is drawn at the weight set on it and never thicker.
     optical: bool = false,
     weighted: bool = false,
+    /// How it draws the characters `text-spacing-trim` sorts, across and
+    /// down a column, found as they are met (since 1.24).
+    trim: [2]trim_.FontData = .{ .{}, .{} },
 
     fn familyName(face: *const Face) []const u8 {
         return face.family[0..face.family_len];
@@ -927,6 +939,8 @@ const Style = struct {
     /// The language the text is in (`xml:lang`), as the tag fonts list
     /// it under; 0 for none said, or one no tag is known for.
     language: u32 = 0,
+    /// `text-spacing-trim` (since 1.24, `trim.zig`).
+    spacing_trim: css.TextSpacingTrim = .normal,
     // Not inherited.
     opacity: f32 = 1,
     shown: bool = true,
@@ -2784,6 +2798,7 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
         fn shapeChunk(p: *P, l: *Lay, first: u32, end: u32) void {
             const work = p.work;
             p.levelChunk(l, first, end);
+            p.trimChunk(l, first, end);
             var at = first;
             while (at < end) {
                 const leader = &work.runs[work.characters[at].run];
@@ -2795,7 +2810,10 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
                 // that stand upright shaped in the font's forms for a
                 // column: `vert` on them, first in the features - one
                 // for every other byte at most (`max_features`), so as
-                // many as there are.
+                // many as there are. Since 1.24 a character whose blank
+                // half is dropped and that does not stand upright shaped
+                // in its `halt` form, among them: a stretch ends where
+                // they would not fit.
                 var upright_count: usize = 0;
                 var stood = false;
                 while (next < end) : (next += 1) {
@@ -2803,12 +2821,16 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
                     var bytes: [4]u8 = undefined;
                     const count = utf8.encode(work.characters[next].code, &bytes);
                     if (length + count > max_stretch) break;
+                    if (next > at and upright_count + 1 >= max_features - 5) break;
                     const stands = l.vertical and p.standsUpright(next);
                     const last_byte = length + @as(u32, @intCast(count)) - 1;
                     if (stands and stood) {
                         work.features[upright_count - 1].last = last_byte;
                     } else if (stands) {
                         work.features[upright_count] = .{ .tag = tts.featureTag("vert"), .first = length, .last = last_byte };
+                        upright_count += 1;
+                    } else if (work.characters[next].trimmed) {
+                        work.features[upright_count] = .{ .tag = tts.featureTag("halt"), .first = length, .last = last_byte };
                         upright_count += 1;
                     }
                     stood = stands;
@@ -2839,6 +2861,167 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
             };
         }
 
+        /// The characters `first` to `end` of a chunk whose blank half
+        /// `text-spacing-trim` drops (since 1.24, `trim.zig`): an opening
+        /// bracket after one of the classes Blink's `ShouldKern` names,
+        /// or the text's first for `trim-start`; a closing bracket or a
+        /// dot before one `ShouldKernLast` names - each where its own
+        /// span's value is not `space-all` and the font that draws it has
+        /// it narrower in its `halt`, upright in a column its `vhal`,
+        /// form. A chunk's edges are a line's to it, as Chrome 159 has
+        /// them.
+        fn trimChunk(p: *P, l: *const Lay, first: u32, end: u32) void {
+            const work = p.work;
+            for (first..end) |at| {
+                const i: u32 = @intCast(at);
+                const character = &work.characters[i];
+                if (trim_.candidateIndex(character.code) == null) continue;
+                const style = &work.runs[character.run].style;
+                if (style.spacing_trim == .space_all) continue;
+                const drop = switch (p.classAt(l, i)) {
+                    .open => if (i == first) i == 0 and style.spacing_trim == .trim_start else trim_.opensAfter(p.classAt(l, i - 1)),
+                    .close, .dot => i + 1 < end and trim_.closesBefore(p.classAt(l, i + 1)),
+                    else => false,
+                };
+                if (drop and p.trimmable(character.face, character.code, l.vertical and p.standsUpright(i), style.language)) character.trimmed = true;
+            }
+        }
+
+        /// The class of the character `index` in the font that draws
+        /// it, as it is set: across, or upright down a column.
+        fn classAt(p: *P, l: *const Lay, index: u32) trim_.Class {
+            const character = &p.work.characters[index];
+            if (!trim_.mayMatter(character.code)) return .other;
+            const down = l.vertical and p.standsUpright(index);
+            return p.trimData(character.face, down, p.work.runs[character.run].style.language).classOf(character.code);
+        }
+
+        /// How `face` draws the characters whose class is its own in
+        /// `language`, across or `down` a column, found from its glyphs
+        /// the first time (Blink's `FontData`): the four dots one class
+        /// where each the font has has the advance and the class of the
+        /// first, the colon and the semicolon each its own; the
+        /// quotation marks fullwidth where the two opening ones open and
+        /// the two closing ones close.
+        fn trimData(p: *P, face: u8, down: bool, language: u32) *trim_.FontData {
+            const d = &p.work.faces[face].trim[@intFromBool(down)];
+            if (d.found and d.language == language) return d;
+            d.* = .{ .found = true, .language = language };
+            var dots: [4]trim_.Along = undefined;
+            for ([_]u32{ 0x3001, 0x3002, 0xFF0C, 0xFF0E }, &dots) |char, *along| along.* = p.alongOf(face, char, down, language);
+            d.dot = trim_.sorted(trim_.groupClass(&dots));
+            d.colon = trim_.sorted(trim_.groupClass(&.{p.alongOf(face, 0xFF1A, down, language)}));
+            d.semicolon = trim_.sorted(trim_.groupClass(&.{p.alongOf(face, 0xFF1B, down, language)}));
+            d.quotes_full = trim_.groupClass(&.{ p.alongOf(face, 0x201C, down, language), p.alongOf(face, 0x2018, down, language) }) == .open and
+                trim_.groupClass(&.{ p.alongOf(face, 0x201D, down, language), p.alongOf(face, 0x2019, down, language) }) == .close;
+            return d;
+        }
+
+        /// Whether `face` draws `char` narrower in its `halt` form - down
+        /// a column, `vhal` - after an ideograph of its own; found once.
+        fn trimmable(p: *P, face: u8, char: u32, down: bool, language: u32) bool {
+            const index = trim_.candidateIndex(char) orelse return false;
+            const d = p.trimData(face, down, language);
+            const bit = @as(u64, 1) << index;
+            if (d.known & bit == 0) {
+                d.known |= bit;
+                var room: [8]u8 = undefined;
+                if (p.afterHan(face, char, &room)) |text| {
+                    const plain = p.shapeLast(face, text, down, language, 0);
+                    const half = p.shapeLast(face, text, down, language, tts.featureTag(if (down) "vhal" else "halt"));
+                    if (plain != null and half != null and half.?.advance < plain.?.advance) d.trimmable |= bit;
+                }
+            }
+            return d.trimmable & bit != 0;
+        }
+
+        /// `char` after the first of `trim_.han_before` `face` has, in
+        /// UTF-8 in `room` - alone where it has none -, and how many of
+        /// its bytes are `char`'s; null for a character of no UTF-8.
+        const AfterHan = struct { bytes: []const u8, last: u32 };
+
+        fn afterHan(p: *P, face: u8, char: u32, room: *[8]u8) ?AfterHan {
+            var n: usize = 0;
+            for (trim_.han_before) |han| {
+                if (!p.hasGlyph(face, han)) continue;
+                n = utf8.encode(han, room[0..4]);
+                break;
+            }
+            const count = utf8.encode(char, room[n..][0..4]);
+            if (count == 0) return null;
+            return .{ .bytes = room[0 .. n + count], .last = @intCast(count) };
+        }
+
+        /// The last character of `text` shaped by `face` in `language`,
+        /// with the text before it, across or - `down` - upright down a
+        /// column in its forms for one, `feature` on it where not 0: its
+        /// glyph, its advance, and where its glyph is drawn from the
+        /// point, in the font's units. Null where it is drawn as more
+        /// than one glyph, or not shaped.
+        const Shaped = struct { glyph: u32, advance: i32, x_offset: i32, y_offset: i32 };
+
+        fn shapeLast(p: *P, face: u8, text: AfterHan, down: bool, language: u32, feature: u32) ?Shaped {
+            var features: [3]tts.Feature = .{ .{}, .{}, .{} };
+            var count: usize = 0;
+            const at: u32 = @intCast(text.bytes.len - text.last);
+            if (down) {
+                features[count] = .{ .tag = tts.featureTag("vert") };
+                count += 1;
+            }
+            if (feature != 0) {
+                features[count] = .{ .tag = feature, .first = at, .last = @intCast(text.bytes.len - 1) };
+                count += 1;
+            }
+            var glyphs: [8]tts.ShapedGlyph = undefined;
+            var shaped: tts.ShapedRun = .{ .glyphs = &glyphs, .room = glyphs.len };
+            const outline = p.work.faces[face].opened.?.outline;
+            const direction = if (down) tts.TTS_TOP_TO_BOTTOM else tts.TTS_LEFT_TO_RIGHT;
+            if (p.ext.ShapeText(outline, text.bytes, direction, language, if (count > 0) &features else null, &shaped) != tts.TTS_OK) return null;
+            var found: ?Shaped = null;
+            for (glyphs[0..@min(shaped.count, glyphs.len)]) |g| {
+                if (g.cluster != at) continue;
+                if (found != null) return null;
+                found = .{ .glyph = g.glyph, .advance = g.advance, .x_offset = g.x_offset, .y_offset = g.y_offset };
+            }
+            return found;
+        }
+
+        /// Where the ink of `char`'s glyph lies along the line, as `face`
+        /// draws it after an ideograph of its own: across from the left,
+        /// down a column from the top of its place; its advance the
+        /// font's for the glyph, across or down.
+        fn alongOf(p: *P, face: u8, char: u32, down: bool, language: u32) trim_.Along {
+            var room: [8]u8 = undefined;
+            const text = p.afterHan(face, char, &room) orelse return .{};
+            const shaped = p.shapeLast(face, text, down, language, 0) orelse return .{};
+            if (shaped.glyph == 0) return .{};
+            const outline = p.work.faces[face].opened.?.outline;
+            var m: sdk.truetype.GlyphMetrics = .{};
+            if (!p.ext.GlyphMetrics(outline, shaped.glyph, &m)) return .{};
+            const inked = m.x_max > m.x_min and m.y_max > m.y_min;
+            if (!down) return .{ .glyph = shaped.glyph, .advance = m.advance, .start = if (inked) m.x_min else 0, .end = if (inked) m.x_max else 0 };
+            var v: sdk.truetype.VerticalMetrics = undefined;
+            if (!p.ext.GlyphVerticalMetrics(outline, shaped.glyph, &v)) return .{};
+            return .{ .glyph = shaped.glyph, .advance = v.advance, .start = if (inked) v.origin_y - m.y_max else 0, .end = if (inked) v.origin_y - m.y_min else 0 };
+        }
+
+        /// An upright cluster whose blank half `text-spacing-trim` drops,
+        /// set by its `vhal` form (since 1.24): its advance down the
+        /// column, and its glyph moved up it, by what the form changes
+        /// of them - shaped down a column after an ideograph, as Blink
+        /// shapes it.
+        fn halveUpright(p: *P, cluster: *Cluster) void {
+            const character = &p.work.characters[cluster.character];
+            const language = p.work.runs[cluster.run].style.language;
+            var room: [8]u8 = undefined;
+            const text = p.afterHan(cluster.face, character.code, &room) orelse return;
+            const plain = p.shapeLast(cluster.face, text, true, language, 0) orelse return;
+            const half = p.shapeLast(cluster.face, text, true, language, tts.featureTag("vhal")) orelse return;
+            cluster.advance += @as(f32, @floatFromInt(half.advance - plain.advance)) * cluster.scale;
+            cluster.width = cluster.advance;
+            cluster.inner.e -= @as(f32, @floatFromInt(half.y_offset - plain.y_offset)) * cluster.scale;
+        }
+
         /// Whether a character of `run` goes on in a stretch `leader`
         /// started: in its font, at its size, in its language, with its
         /// spacing, kerning and capitals.
@@ -2855,7 +3038,8 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
         /// `upright` of the work's features are `vert` on the bytes that
         /// stand upright in a column: shaped in the font's forms for one
         /// (since 1.23), as Blink shapes a column's upright stretch from
-        /// the top down.
+        /// the top down - and since 1.24 `halt` on those of a character
+        /// `text-spacing-trim` drops half of (`trimChunk`).
         fn shapeStretch(p: *P, l: *Lay, length: u32, leader: *const Run, face: u8, level: u8, upright: usize) void {
             if (length == 0) return;
             const work = p.work;
@@ -2945,6 +3129,7 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
                     cluster.width = cluster.advance;
                     cluster.ascent = origin_x;
                     cluster.descent = -origin_x;
+                    if (p.work.characters[cluster.character].trimmed) p.halveUpright(cluster);
                 } else if (stands) {
                     cluster.inner = Matrix.translate(0, middle).then(rotateAt(-90, cluster.width / 2, -middle));
                     cluster.ascent = cluster.width / 2;
@@ -4978,6 +5163,7 @@ fn styleFrom(s: *Style, c: *const css.Style, parent: *const Style) void {
     };
     s.preserve = text.white_space_collapse != .collapse;
     s.rtl = text.direction == .rtl;
+    s.spacing_trim = trim_.valueOf(text, font);
     s.bidi = switch (box.unicode_bidi) {
         .normal => .normal,
         .embed => .embed,

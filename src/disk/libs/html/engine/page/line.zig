@@ -1530,6 +1530,12 @@ const Content = struct {
                     // Its word may go on in the next box's text.
                     if (final and onlyIgnorable(c.l.unicode_base, text[i + length ..])) c.sigma = @intCast(c.text.len);
                     try c.putTransformed(t, text[i..][0..length], read.char, title, final, i);
+                    // A fullwidth bracket or dot `full-width` made, set
+                    // apart as one written so is (since 1.70).
+                    if (!combining and !presents and try c.trimmedPut(b, st, face, v, &start, &run, i, length, written, before_space)) {
+                        i += length;
+                        continue;
+                    }
                 } else try c.text.appendSlice(m, text[i..][0..length]);
                 if (presents) try c.putSelector(st.font.variant_emoji, text, i, length, read.char, written);
                 i += length;
@@ -1779,6 +1785,38 @@ const Content = struct {
         start.* = @intCast(c.text.len);
         run.* = .{ .source = @intCast(i + read.length), .after_space = false };
         return read.length;
+    }
+
+    /// `trimmedChar` for a character text-transform put at `written`
+    /// in the text, from the `length` bytes at `i` of `b`'s text: the
+    /// one `full-width` makes of a `(` or a `.` set apart as a fullwidth
+    /// bracket or dot written so is, as Blink trims the text it shapes,
+    /// transformed (since 1.70; 1.66 to 1.69 dropped no half of a
+    /// transformed text's). False, the text as it was, for any other.
+    fn trimmedPut(c: *Content, b: *Box, st: *const css.Style, face: *const Face, v: Vertical, start: *u32, run: *Run, i: usize, length: usize, written: usize, before_space: bool) Error!bool {
+        const put = c.text.items()[written..];
+        const read = utf8.read(put);
+        if (read.broken or read.length != put.len or trim.candidateIndex(read.char) == null) return false;
+        const value = trim.valueOf(st);
+        if (value == .space_all) return false;
+        const down = c.standsDown(st);
+        if (!try c.l.trimmable(st.font, read.char, c.columnOf(st))) return false;
+        const class = (try c.l.hanKerning(st.font, down)).classOf(read.char);
+        if (class != .open and class != .close and class != .dot) return false;
+        const halted = try c.l.variant(st.font, if (down) .vertical_halt else .halt);
+        const m = c.l.memory;
+        var bytes: [4]u8 = undefined;
+        @memcpy(bytes[0..put.len], put);
+        const n = put.len;
+        c.text.len = @intCast(written);
+        try c.endRun(b, st, face, v, start.*, run.*);
+        const at: u32 = @intCast(c.text.len);
+        try c.text.appendSlice(m, bytes[0..n]);
+        const k = try c.addItem(.{ .kind = .text, .box = b, .style = st, .start = at, .end = @intCast(c.text.len), .face = face, .source = @intCast(i), .after_space = before_space }, v);
+        try c.trims.append(m, .{ .item = k, .class = class, .value = value, .plain = face, .halted = halted });
+        start.* = @intCast(c.text.len);
+        run.* = .{ .source = @intCast(i + length), .after_space = false };
+        return true;
     }
 
     /// The class (`trim.Class`) of the character beside text item `k`:
@@ -5717,8 +5755,9 @@ pub fn intrinsic(l: *Layout, block: *Box) Error!flow.Sizes {
     var line_gone: i32 = 0;
     // What of it the floats met on it take.
     var line_floats: i32 = 0;
-    const indent = l.length(block.style.text.text_indent.value, 0);
-    line_width = indent;
+    const indent_style = block.style.text.text_indent;
+    const indent = Indent{ .amount = l.length(indent_style.value, 0), .hanging = indent_style.hanging, .each_line = indent_style.each_line };
+    line_width = indent.of(true);
     // The places the word looked at may break at with a hyphen
     // (`hyphens: auto`), and the unit it ends before.
     var points: Points = .{};
@@ -5726,6 +5765,15 @@ pub fn intrinsic(l: *Layout, block: *Box) Error!flow.Sizes {
     // Where the line of the greatest width began: its opening bracket
     // of `text-spacing-trim` as wide as there (`Content.startDelta`).
     var line_first: u32 = 0;
+    // Where the run began, and whether a soft wrap began it: one that
+    // starts a line of the block's own - its first, or one after a
+    // forced break - has its opening bracket as wide as there too, as
+    // Chrome 159 measures it; one after a soft wrap as wide as in the
+    // text (since 1.70). Such a run is as far in as the block's
+    // `text-indent` sets its line, as Chrome 159 counts it (since 1.70).
+    var run_first: u32 = 0;
+    var run_soft = false;
+    run = indent.of(true);
     for (units.items(), 0..) |unit, index| {
         // Ideographic spaces at its end count, as Chrome counts them.
         var u = unit;
@@ -5754,6 +5802,8 @@ pub fn intrinsic(l: *Layout, block: *Box) Error!flow.Sizes {
             run = 0;
             run_hang = 0;
             run_pen = .{};
+            run_first = @intCast(index);
+            run_soft = !c.firstContent(units.items(), line_first, run_first);
         }
         run_hyphen = u.hyphen;
         const item = c.items.items()[u.item];
@@ -5777,7 +5827,7 @@ pub fn intrinsic(l: *Layout, block: *Box) Error!flow.Sizes {
             // A tab as wide as its stop makes it: on a line of its own
             // run for the least width, on its line for the greatest -
             // and a ruby column beside tabs as they make it.
-            const least = if (u.tab != null or u.hang_of != none) at else u.least;
+            const least = (if (u.tab != null or u.hang_of != none) at else u.least) +| if (run_soft) 0 else c.startDelta(units.items(), run_first, k, false);
             run +|= least;
             run_hang = hangAfter(u, least, run_hang);
         }
@@ -5787,15 +5837,17 @@ pub fn intrinsic(l: *Layout, block: *Box) Error!flow.Sizes {
         line_gone = if (u.kept and !u.edge) 0 else if (u.edge) line_gone else line_hang;
         if (u.forced) {
             line_first = k + 1;
+            run_first = k + 1;
+            run_soft = false;
             s.max = @max(s.max, line_width -| line_gone);
-            line_width = 0;
+            line_width = indent.of(indent.each_line);
             line_pen = .{};
             run_pen = .{};
             line_hang = 0;
             line_gone = 0;
             line_floats = 0;
             s.min = @max(s.min, run -| run_hang);
-            run = 0;
+            run = indent.of(indent.each_line);
         }
     }
     s.min = @max(s.min, run -| run_hang);

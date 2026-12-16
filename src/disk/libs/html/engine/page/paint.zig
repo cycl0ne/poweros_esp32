@@ -4710,13 +4710,25 @@ pub const Painter = struct {
                 }
             }
             // The outlines of what is shown in the piece, round what of
-            // it is: a box broken has one round each of its parts.
+            // it is: a box broken has one round each of its parts - one
+            // of no height in the piece it is in (since 1.70), where a
+            // column ends the one its box is found in (`box.pieceOfEmpty`,
+            // `columns.emptyShown`; since 1.70's review).
             var kept = outlined;
             for (p.outlines.items()[outlined..]) |o| {
                 const start = if (m.across) o.area.x else o.area.y;
                 const t = @max(start, from);
                 const b = @min(start +| (if (m.across) o.area.width else o.area.height), to);
-                if (b <= t) continue;
+                if (b < t) continue;
+                if (b == t) {
+                    if (start < from or start > to) continue;
+                    if (m.across or (start > from and start < to)) {
+                        if (start == to) continue;
+                    } else {
+                        const at = start -| y -| piece.dy;
+                        if (box_mod.pieceOfEmpty(m, at, columns_mod.emptyShown(o.box)) != i) continue;
+                    }
+                }
                 var part = o;
                 if (m.across) {
                     part.area.x = t;
@@ -5039,7 +5051,8 @@ pub const Painter = struct {
                 const lo = if (m.across) cx else cy;
                 var hi = lo +| (if (m.across) c.width else c.height);
                 const breaks = !c.flags.replaced and columns_mod.breakable(c);
-                if (breaks and !m.across) hi = @max(hi, cy +| columns_mod.lowestIn(c, 0));
+                // What overflows it - its floats too (since 1.70).
+                if (breaks and !m.across) hi = @max(hi, cy +| @max(columns_mod.lowestIn(c, 0), columns_mod.floatsLowIn(c, 0, false)));
                 if (breaks and (lo < sl[0] or hi > sl[1])) {
                     if (hi <= sl[0] or lo >= sl[1]) return;
                     try p.openLink(band);

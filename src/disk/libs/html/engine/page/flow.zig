@@ -207,6 +207,24 @@ pub const Layout = struct {
     /// where it is known: what its least and greatest widths' percentages
     /// and `stretch` are of as it is measured (`frame.zig`).
     crossing: Crossing = .{},
+    /// The orthogonal flows measured in their own frames while the page is
+    /// placed, or a flex or grid container laid out or measured
+    /// (`frame.crossingLaid`), each in the rooms and with the percentage
+    /// bases it was last measured in, and their widths along their own
+    /// lines (`frame.alongSizes`); and how deep in such layouts the
+    /// layout is: kept till it leaves the outermost (`enterMeasured`,
+    /// since 1.70). A grid measures an orthogonal item for its columns,
+    /// again in its rows, and its own widths so too: grids of crossing
+    /// writing modes nested eight deep measured their innermost thousands
+    /// of times over.
+    crossed: memory_mod.PointerMap([4]Crossed) = .{},
+    crossed_along: memory_mod.PointerMap(Sizes) = .{},
+    crossed_depth: u32 = 0,
+    /// The orthogonal flows measured for what they add to their
+    /// container's widths (`frame.crossingSizes`) while it is kept: a
+    /// flex item so measured has its flex base size of that measure, as
+    /// Blink keeps it (`flex.laidOf`).
+    crossed_sized: memory_mod.PointerMap(void) = .{},
     /// What the MathML box being laid out is stretched to by the box it
     /// is in, and the italic correction of the operator laid out last
     /// (`math/layout.zig`, since 1.53).
@@ -229,6 +247,36 @@ pub const Layout = struct {
         room: i32 = 0,
     };
 
+    /// An orthogonal flow measured (`crossed`): the room it was given
+    /// along its lines and its percentages' basis, its content-box height,
+    /// its content's and its borders' and paddings' down its blocks then
+    /// - the last four so measured kept: a grid's item is measured in no
+    /// room, in its rows as its grid's widths are found, and in them as
+    /// the grid is laid out.
+    pub const Crossed = struct {
+        known: ?i32 = null,
+        basis: i32 = 0,
+        height: i32 = 0,
+        content: i32 = 0,
+        edges: i32 = 0,
+        set: bool = false,
+    };
+
+    /// A flex or grid container's layout or measure entered: what its
+    /// orthogonal items are measured to is kept till the outermost is left
+    /// (`leaveMeasured`) - no box is made or freed within it.
+    pub fn enterMeasured(l: *Layout) void {
+        l.crossed_depth += 1;
+    }
+
+    pub fn leaveMeasured(l: *Layout) void {
+        l.crossed_depth -= 1;
+        if (l.crossed_depth > 0) return;
+        if (l.crossed.count > 0) l.crossed.clear();
+        if (l.crossed_along.count > 0) l.crossed_along.clear();
+        if (l.crossed_sized.count > 0) l.crossed_sized.clear();
+    }
+
     pub fn deinit(l: *Layout) void {
         for (l.face_list.items()) |f| {
             l.fonts.close(f.font);
@@ -241,6 +289,9 @@ pub const Layout = struct {
         l.waiting.deinit(l.memory);
         l.frames.deinit(l.memory);
         l.foreigns.deinit(l.memory);
+        l.crossed.deinit(l.memory);
+        l.crossed_along.deinit(l.memory);
+        l.crossed_sized.deinit(l.memory);
     }
 
     /// Stopped where the program asked (`AbortLayout`): before each
@@ -353,9 +404,11 @@ pub const Layout = struct {
     /// Whether the font group's face draws the candidate `char` of
     /// `text-spacing-trim` (`trim.candidateIndex`) narrower in its
     /// `halt` form - down a column standing upright (`column`'s
-    /// `central`) its `vhal` form, since 1.67 - where it has a glyph of
-    /// its own for it: measured once each, across and down (since
-    /// 1.66).
+    /// `central`) its `vhal` form, since 1.67 -: in the font that draws
+    /// it, its own or since 1.70 the fallback that has the character it
+    /// lacks, whose features are the face's (as Blink's `HanKerning`
+    /// asks the font of the run the character is in). Measured once
+    /// each, across and down (since 1.66).
     pub fn trimmable(l: *Layout, font: *const css.Font, char: u32, column: ?seam.Orientation) memory_mod.Error!bool {
         const index = trim.candidateIndex(char) orelse return false;
         const bit = @as(u64, 1) << index;
@@ -364,7 +417,7 @@ pub const Layout = struct {
         if (data.known & bit != 0) return data.trimmable & bit != 0;
         const plain = try l.face(font);
         var yes = false;
-        if (l.fonts.glyph(plain.font, char) != 0) {
+        {
             const halted = try l.variant(font, if (down) .vertical_halt else .halt);
             var bytes: [4]u8 = undefined;
             const n = std.unicode.utf8Encode(@intCast(char), &bytes) catch 0;
@@ -681,8 +734,11 @@ fn resolveWidth(l: *Layout, box: *Box, cb: Containing) Error!void {
     }
     const st = box.style;
     const bp = borderPadding(box, left, right);
+    // Its content's widths measured only where they are asked for: an
+    // inline block's of a width given are not, as Blink measures none -
+    // what it holds measured so is laid out as it was (`flex.laidOf`).
     var sizes: ?Sizes = null;
-    if (cb.shrink or needsSizes(st.box.width) or needsSizes(st.box.min_width) or needsSizes(st.box.max_width)) {
+    if (needsSizes(st.box.width) or needsSizes(st.box.min_width) or needsSizes(st.box.max_width)) {
         sizes = try intrinsic(l, box);
     }
     const margins = st.edges.margin;
@@ -716,6 +772,10 @@ fn resolveWidth(l: *Layout, box: *Box, cb: Containing) Error!void {
         }
     }
     if (width == null and cb.shrink) {
+        // Measured within its containing block's height where that is
+        // known: a percentage of it its own height, which the orthogonal
+        // flows it holds have along their lines (`frame.crossingSizes`).
+        if (sizes == null) sizes = if (cb.height) |h| try intrinsicIn(l, box, h, null) else try intrinsic(l, box);
         const s = sizes.?;
         const room = cb.width -| box.margin[left] -| box.margin[right] -| bp;
         // A ruby annotation as wide as its content, whatever the room
@@ -1362,28 +1422,34 @@ pub fn layoutRoot(l: *Layout, root: *Box, width: i32, height: i32) Error!void {
     // all is placed (`frame.zig`).
     const principal = frame_mod.principalOf(root);
     l.principal = principal;
-    if (principal.vertical()) {
-        errdefer frame_mod.restore(l, root);
-        try frame_mod.enter(l, root, principal);
-        l.viewport_width = height;
-        l.viewport_height = width;
-        try placeRoot(l, root, height, width);
-        l.viewport_width = width;
-        l.viewport_height = height;
-        try frame_mod.settleRoot(l, root, principal, width, height);
-    } else if (l.vertical) {
-        // A horizontal page that holds a vertical box: each box given its
-        // frame, what a vertical one's content leaves put back.
-        errdefer frame_mod.restore(l, root);
-        try frame_mod.enter(l, root, principal);
-        l.viewport_width = width;
-        l.viewport_height = height;
-        try placeRoot(l, root, width, height);
-        try frame_mod.settleRoot(l, root, principal, width, height);
-    } else {
-        l.viewport_width = width;
-        l.viewport_height = height;
-        try placeRoot(l, root, width, height);
+    // Its orthogonal flows measured once in each room while it is placed
+    // (`Layout.crossed`).
+    {
+        l.enterMeasured();
+        defer l.leaveMeasured();
+        if (principal.vertical()) {
+            errdefer frame_mod.restore(l, root);
+            try frame_mod.enter(l, root, principal);
+            l.viewport_width = height;
+            l.viewport_height = width;
+            try placeRoot(l, root, height, width);
+            l.viewport_width = width;
+            l.viewport_height = height;
+            try frame_mod.settleRoot(l, root, principal, width, height);
+        } else if (l.vertical) {
+            // A horizontal page that holds a vertical box: each box given its
+            // frame, what a vertical one's content leaves put back.
+            errdefer frame_mod.restore(l, root);
+            try frame_mod.enter(l, root, principal);
+            l.viewport_width = width;
+            l.viewport_height = height;
+            try placeRoot(l, root, width, height);
+            try frame_mod.settleRoot(l, root, principal, width, height);
+        } else {
+            l.viewport_width = width;
+            l.viewport_height = height;
+            try placeRoot(l, root, width, height);
+        }
     }
     // The foreignObjects the `<svg>`s draw, now that their sizes are
     // known.
@@ -1849,6 +1915,10 @@ pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
     const unsized = anonymous or replaced or cell or cb.unsized or box.foreign != null;
     const least: i32 = if (unsized) 0 else specified(l, box, st.box.min_height, cb.height, bp_given, null, 0) orelse 0;
     const most: ?i32 = if (unsized or st.box.max_height.kind == .none) null else specified(l, box, st.box.max_height, cb.height, bp_given, null, 0);
+    // Its height held in by its least and greatest: what what it holds
+    // takes percentages of, and a flex or grid container's size its items
+    // are laid out in (as Chrome 159 has them, its used block size).
+    const clamped: ?i32 = if (height) |h| clampSize(h, least, @max(least, most orelse no_limit)) else null;
 
     const flow_root = box.flags.flow_root;
     // A flow root's floats are its own, placed from its border box.
@@ -1930,7 +2000,7 @@ pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
         const clamp_start = l.webkit_clamp;
         var inner = Containing{
             .width = content_width,
-            .height = if (cell) (if (cb.cell_height) |h| @max(0, h -| bp_given -| bars.h) else null) else if (height != null and definite) @max(0, height.? -| bars.h) else null,
+            .height = if (cell) (if (cb.cell_height) |h| @max(0, h -| bp_given -| bars.h) else null) else if (clamped != null and definite) @max(0, clamped.? -| bars.h) else null,
             .rtl = rtl,
             .align_blocks = alignsWithin(box, cb.align_blocks),
             .justify_items = if (anonymous) css.Alignment{} else st.layout.justify_items,
@@ -1989,7 +2059,7 @@ pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
             const lay = st.layout;
             const column_lines = lay.flex_wrap != .nowrap and !lay.webkit_box and (lay.flex_direction == .column or lay.flex_direction == .column_reverse);
             const grows = ratio_grows and !column_lines;
-            const known: ?i32 = if (grows) null else if (height) |h| @max(0, h -| bars.h -| pushed) else null;
+            const known: ?i32 = if (grows) null else if (clamped) |h| @max(0, h -| bars.h -| pushed) else null;
             const floor = if (grows) @max(least, height.?) else least;
             content = try flex.layout(l, box, inner, known, @max(0, floor -| bars.h -| pushed), if (most) |m| @max(0, m -| bars.h -| pushed) else null);
             empty = false;
@@ -1997,7 +2067,7 @@ pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
             // Its items, in its rows sized in the height it is given or
             // as high as they make it, within its least and greatest
             // heights - a fieldset's below its legend.
-            const known: ?i32 = if (ratio_grows) null else if (height) |h| @max(0, h -| bars.h -| pushed) else null;
+            const known: ?i32 = if (ratio_grows) null else if (clamped) |h| @max(0, h -| bars.h -| pushed) else null;
             const floor = if (ratio_grows) @max(least, height.?) else least;
             const made = try grid.layout(l, box, inner, known, @max(0, floor -| bars.h -| pushed), if (most) |m| @max(0, m -| bars.h -| pushed) else null);
             content = made.height;
@@ -2923,8 +2993,21 @@ fn layoutChildren(l: *Layout, parent: *Box, inner: Containing, top_collapses: bo
     // What the block before left at its end for the next one's ruby
     // annotations (`Outcome.annotation_space`).
     var annotation_space: i32 = 0;
+    // A spanner placed last, nothing in the flow after it yet: and where
+    // what was placed before ends - a block whose margins meet where it
+    // is (`columns.zig`'s `Box.trailing`).
+    var after_span = false;
+    var last_end: i32 = 0;
     var child = parent.first;
     while (child) |c| : (child = c.next) {
+        // What follows a spanner begins the next column set: its margins
+        // collapse with none of the spanner's, as Chrome 159 lays it out
+        // (since 1.70).
+        if (after_span and (c.out.floats() or (c.out == .none and !(c.flags.spanner and inner.span_width != null)))) {
+            y +|= pending.sum();
+            pending = .{};
+            after_span = false;
+        }
         if (c.out.floats()) {
             if (at_top and adjoining == null) adjoining = l.bfc.floats.len;
             try placeFloat(l, c, inner, x0, y0, if (at_top) 0 else y +| pending.sum());
@@ -2966,7 +3049,28 @@ fn layoutChildren(l: *Layout, parent: *Box, inner: Containing, top_collapses: bo
         // its margin, whatever the margin, which would carry them down.
         var cleared = false;
         const clear = if (spans) float_mod.Clear.both else clearOf(c, inner.rtl);
-        if (clear != .none) {
+        if (spans) c.trailing = 0;
+        if (spans and !after_span) {
+            // A spanner below the column set before it - what it holds,
+            // the margins at its end, its floats -, its own top margin
+            // collapsed with none of them nor with its parent's, as Chrome
+            // 159 lays it out (since 1.70): those margins kept on it
+            // (`Box.trailing`). One right after another collapses with
+            // that one's bottom margin. First in its parent, the margins
+            // collapsed above the parent's top too, which end that set
+            // (since 1.70's review).
+            var edge: i32 = if (at_top) 0 else y +| pending.sum();
+            var held: i32 = if (at_top) @min(0, 0 -| inner.strut.sum()) else @max(y, last_end);
+            if (l.bfc.clearance(.both)) |low| {
+                const carried = if (adjoining) |from| l.bfc.clearanceFrom(.both, from) != null else false;
+                const below = if (carried) @max(low -| inner.bfc_y, 0) else low -| inner.bfc_y;
+                edge = @max(edge, below);
+                held = @max(held, below);
+            }
+            c.trailing = @max(0, edge -| held);
+            est = edge +| c.margin[top];
+            cleared = true;
+        } else if (clear != .none) {
             if (l.bfc.clearance(clear)) |low| {
                 const carried = if (adjoining) |from| l.bfc.clearanceFrom(clear, from) != null else false;
                 if (carried) {
@@ -3035,11 +3139,16 @@ fn layoutChildren(l: *Layout, parent: *Box, inner: Containing, top_collapses: bo
         c.x = x0 +| c.margin[left];
         // A spanner from its multi-column container's content box.
         if (spans) c.x +|= inner.span_x -| inner.bfc_x;
+        after_span = spans;
         // Margins that meet collapse on with what follows - but where
         // clearance put it below floats, it is where it was put.
-        if (o.through and !cleared) continue;
+        if (o.through and !cleared) {
+            last_end = at;
+            continue;
+        }
         at = c.y -| y0;
         y = at +| c.height;
+        last_end = y;
         pending = o.bottom;
         if (parent.first_baseline == null) {
             if (c.first_baseline) |b| parent.first_baseline = c.y +| b;
@@ -3069,6 +3178,13 @@ fn layoutChildren(l: *Layout, parent: *Box, inner: Containing, top_collapses: bo
         }
         // No float goes above a block before it.
         l.bfc.below(inner.bfc_y +| at);
+    }
+    // A spanner last in a block of the flow: its bottom margin collapses
+    // with none past the block's end, the next column set beginning
+    // below it, as Chrome 159 lays it out (since 1.70's review).
+    if (after_span and !parent.flags.multicol) {
+        y +|= pending.sum();
+        pending = .{};
     }
     r.height = y;
     r.bottom = pending;

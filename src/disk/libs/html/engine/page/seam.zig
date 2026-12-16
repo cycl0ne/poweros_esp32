@@ -306,10 +306,12 @@ pub const Fonts = struct {
         /// (`Along`), as Blink's `HanKerning` shapes the characters it
         /// sorts by their glyphs - after an ideograph of the font's
         /// (`han_before`), or `alone`, as a text of it alone is shaped.
-        /// False where the font has no glyph of its own for it - a
-        /// fallback draws it -, it is drawn as more than one, or the
-        /// seam tells none: the character is then sorted by its
-        /// character map's glyph across (since 1.67).
+        /// Since 1.70 the glyph of the font that draws it: the fallback
+        /// that has the character where the face's own font lacks it,
+        /// shaped with the face's features. False where it is drawn as
+        /// more than one, no font draws it, or the seam tells none: the
+        /// character is then sorted by its character map's glyph across
+        /// (since 1.67).
         along: ?*const fn (context: *anyopaque, font: *anyopaque, char: u32, down: bool, alone: bool, out: *Along) bool = null,
     };
 
@@ -423,10 +425,12 @@ pub const Fonts = struct {
         if (!find(f.context, font, which, &box)) return null;
         return box;
     }
-    /// The glyph `char` is drawn as in `font`, shaped in its language
-    /// - down a column (`down`) standing upright -, and where its ink
-    /// lies along the line (`VTable.along`); null where the font has no
-    /// glyph of its own for it, or the seam tells none.
+    /// The glyph `char` is drawn as in `font` - by the font that draws
+    /// it, a fallback's where the face's own lacks it (since 1.70) -,
+    /// shaped in its language - down a column (`down`) standing
+    /// upright -, and where its ink lies along the line
+    /// (`VTable.along`); null where none draws it as one glyph, or the
+    /// seam tells none.
     pub fn glyphAlong(f: Fonts, font: *anyopaque, char: u32, down: bool) ?Along {
         const find = f.vtable.along orelse return null;
         var out: Along = .{};

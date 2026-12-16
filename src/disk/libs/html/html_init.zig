@@ -509,8 +509,58 @@ pub const LIBRARY_VERSION = 1;
 /// positioned found by its box, and empty blocks at a break kept on the
 /// quick path (3,000 positioned boxes in 60 columns had laid out 28 %
 /// slower, 5,000 paragraphs after empty blocks 9 %).
-pub const LIBRARY_REVISION = 69;
-const BUILD_DATE = "15.12.2026";
+/// 70: orthogonal flows as Chrome 159 lays them out - a vertical item of a
+/// flex row or column, a grid item and a block's child of another writing
+/// mode sized in its container's definite height, else Blink's fallback
+/// (the initial containing block's height within the parent's fixed or
+/// greatest height), its min- and max-content contributions measured in
+/// its own frame; a flex row's orthogonal item no narrower than its
+/// content's height (its own width not counted), an orthogonal table there
+/// flexed to its basis, its percentage margins and paddings taken out of
+/// the room along its lines; a flex column's orthogonal items flexed from
+/// their max-content inline size, no smaller than their min-content one,
+/// their height percentages of the orthogonal fallback; an orthogonal flex
+/// item measured for the widths of a container as wide as its content asks
+/// laid out as so measured, its percentages of none and its border box
+/// kept, as Blink's layout cache keeps it; grid rows sized by orthogonal
+/// items' inline sizes, the columns measured again after them, in
+/// intrinsic sizing too; grids and flex containers measuring each
+/// orthogonal item once per room while a page is placed (nested ones no
+/// longer exponentially slow); a block's used height (held in by
+/// min-height and max-height) the percentage basis of its children and the
+/// size its flex and grid items stretch to; an inline block's content
+/// widths measured only where its width asks for them, within its
+/// containing block's height; self-start and self-end of flex and grid
+/// items by the item's own writing mode. text-spacing-trim judged in the
+/// font that draws the character, a fallback's too, and applied to the
+/// fullwidth brackets and dots text-transform: full-width makes; an inline
+/// svg's text-spacing-trim written into its file for svg.datatype 1.24; a
+/// block's least width counting its text-indent (hanging, each-line) and
+/// an opening bracket text-spacing-trim drops at a line's start. Columns
+/// as Chrome 159 breaks them: the margins at the end of a column set
+/// before a spanner truncated, the spanner's top margin collapsing with
+/// none of them, in a block of the flow too (those collapsed above the
+/// block where the spanner is first ending the set unless it holds
+/// nothing, its bottom margin collapsing with none past the block's end),
+/// a spanner with a top margin below zero shown over the end of the set
+/// before it; a column may end where floats push a line or a block down
+/// (class C), at the top of a float's room or between an item's lines
+/// rather than where a break between rows is avoided; orphans and widows
+/// that cannot both be had - lines pushed on for widows no further than
+/// orphans lets, balanced columns made higher where such a break follows a
+/// block's first line at a column's top; nested containers balanced by the
+/// least their row's last column lacks, laid out again where an inner one
+/// is shown past its columns - once for the innermost, not once per level
+/// -, one broken above its first break not avoided; a box of no height
+/// where a column ends found, and its outline painted, where Chrome 159
+/// shows it - at the next column's top after a forced break, where the
+/// break cut off a margin above it, the break after it is avoided or
+/// blocks it holds go on below it, in a spanner's piece for one in a
+/// spanner; a column set holding only boxes of no height laid out in a
+/// column, what overflows them painted; floats that overflow flex items in
+/// the columns' flow broken and painted across the columns.
+pub const LIBRARY_REVISION = 70;
+const BUILD_DATE = "16.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++

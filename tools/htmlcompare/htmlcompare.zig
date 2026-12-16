@@ -1446,8 +1446,10 @@ const Fonts = struct {
     /// shaped in its language where it is shaped, else by the
     /// character map; down a column (`down`), standing upright as
     /// truetypeshaping's code shapes it down one (`column.shapeDown`).
-    /// False where a fallback draws it, or it is drawn as more than one
-    /// glyph.
+    /// In the font of the chain that draws it - a fallback's where the
+    /// face's own lacks it, shaped with the face's features, as
+    /// html.library 1.70 measures it -; false where it is drawn as more
+    /// than one glyph, or none draws it.
     fn alongOf(_: *anyopaque, handle: *anyopaque, char: u32, down: bool, alone: bool, out: *seam.Fonts.Along) bool {
         const face: *const Face = @ptrCast(@alignCast(handle));
         if (face.em <= 0 or char > 0x10FFFF) return false;
@@ -1455,9 +1457,9 @@ const Fonts = struct {
         const n = std.unicode.utf8Encode(@intCast(char), &bytes) catch return false;
         var parts = Parts{};
         eachRun(face, bytes[0..n], &parts);
-        const own = parts.face orelse return false;
+        const part = parts.face orelse return false;
         if (parts.count != 1) return false;
-        if (own.fallback != null and faceFor(own, bytes[0..n]) != own) return false;
+        const own = if (part.fallback != null) faceFor(part, bytes[0..n]) orelse return false else part;
         const font = &own.font;
         const em = own.em;
         const upem = font.units_per_em;

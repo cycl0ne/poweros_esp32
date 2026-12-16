@@ -245,6 +245,9 @@ const Item = struct {
     virtual: ?usize = null,
     sub_index: u32 = 0,
     inner: u32 = 0,
+    /// An orthogonal flow's least and greatest widths along its own
+    /// lines, found once for the grid (`alongOf`).
+    along: ?Sizes = null,
 
     const none: u32 = std.math.maxInt(u32);
 
@@ -551,6 +554,9 @@ pub const Made = struct {
 };
 
 pub fn layout(l: *Layout, box: *Box, inner: Containing, height_in: ?i32, least: i32, most: ?i32) Error!Made {
+    // Its orthogonal items measured once in each room (`Layout.crossed`).
+    l.enterMeasured();
+    defer l.leaveMeasured();
     const mark = l.waiting.len;
     // A height given, held in by the least and greatest.
     const height: ?i32 = if (height_in) |h| @max(least, if (most) |m| @min(h, m) else h) else null;
@@ -633,6 +639,8 @@ pub fn layout(l: *Layout, box: *Box, inner: Containing, height_in: ?i32, least: 
 /// A grid container's least and greatest content widths (§12.1): its
 /// columns sized under a min-content constraint, and a max-content one.
 pub fn intrinsic(l: *Layout, box: *Box) Error!Sizes {
+    l.enterMeasured();
+    defer l.leaveMeasured();
     const st = box.style;
     var g = Grid{ .l = l, .box = box, .st = st, .rtl = st.text.direction == .rtl, .frame = frameFor(l, box) };
     defer g.deinit();
@@ -671,10 +679,69 @@ pub fn intrinsic(l: *Layout, box: *Box) Error!Sizes {
     containedSizes(&g, column);
     var s = Sizes{};
     try sizeTracks(&g, column, null, .min_content, 0, null);
+    // An orthogonal item's width hangs on its rows' height: the rows
+    // sized in the height given, it measured in them, the columns once
+    // more (as Blink's additional pass has them; since 1.70).
+    const crossed = hasCrossing(&g);
+    // The columns the rows were sized at: under the max-content
+    // constraint the rows sized again only where the columns are not
+    // those, which would size them as they are.
+    var rows_at: List(i32) = .{};
+    defer rows_at.deinit(l.memory);
+    if (crossed) {
+        try keepColumns(&g, &rows_at);
+        if (try rowsThenColumns(&g)) try sizeTracks(&g, column, null, .min_content, 0, null);
+    }
     s.min = g.axes[column].total();
     try sizeTracks(&g, column, null, .max_content, 0, null);
+    if (crossed and !sameColumns(&g, rows_at.items())) {
+        if (try rowsThenColumns(&g)) try sizeTracks(&g, column, null, .max_content, 0, null);
+    }
     s.max = @max(s.min, g.axes[column].total());
     return s;
+}
+
+/// The columns' sizes as they are, kept in `into`.
+fn keepColumns(g: *Grid, into: *List(i32)) Error!void {
+    into.clear();
+    for (g.axes[column].tracks.items()) |t| try into.append(g.l.memory, t.base);
+}
+
+/// Whether the columns' sizes are those `kept`.
+fn sameColumns(g: *Grid, kept: []const i32) bool {
+    const tracks = g.axes[column].tracks.items();
+    if (tracks.len != kept.len) return false;
+    for (tracks, kept) |t, v| {
+        if (t.base != v) return false;
+    }
+    return true;
+}
+
+/// Whether a grid has an item that is an orthogonal flow, its rows not
+/// all fixed.
+fn hasCrossing(g: *Grid) bool {
+    for (g.items.items()) |*it| {
+        if (it.virtual != null or it.sub[column] or it.sub[row]) continue;
+        if (fixedRows(g, it) == null and frame_mod.crossing(g.l, it.box)) return true;
+    }
+    return false;
+}
+
+/// As a grid's widths are found (`intrinsic`): its rows sized at the
+/// columns sized last, in the height its style gives, and the items whose
+/// widths hang on them measured again; whether one changed.
+fn rowsThenColumns(g: *Grid) Error!bool {
+    const st = g.st;
+    const bp_h = fixedEdges(st, top, bottom, false);
+    const least = fixedSize(st, st.box.min_height, bp_h) orelse 0;
+    const most = fixedSize(st, st.box.max_height, bp_h);
+    const height: ?i32 = if (fixedSize(st, st.box.height, bp_h)) |h| @max(least, if (most) |m| @min(h, m) else h) else null;
+    try rowContributions(g);
+    containedSizes(g, row);
+    try sizeTracks(g, row, height, .layout, least, most);
+    if (!try remeasure(g)) return false;
+    containedSizes(g, column);
+    return true;
 }
 
 /// Size containment: the tracks along what is contained sized as if the
@@ -800,7 +867,7 @@ fn explicitGrid(g: *Grid, a: usize, room: ?i32, least: ?i32, basis: ?i32) Error!
                 .repeat => {
                     var end = i +| 1;
                     while (end < items.len and items[end].kind != .repeat_end) end +|= 1;
-                    const body = items[i +| 1 .. end];
+                    const body = items[i +| 1..end];
                     const times: i32 = if (item.repeat == .count) @intCast(@max(1, @min(item.times, @as(u32, most_lines)))) else repeats;
                     if (item.repeat == .auto_fit) ax.fit_first = line -| 1;
                     var n: i32 = 0;
@@ -1329,7 +1396,7 @@ fn subNames(g: *Grid, sub: *Sub, a: usize) Error!void {
                     const count: i32 = if (item.repeat == .count) @intCast(@max(1, @min(item.times, @as(u32, most_lines)))) else repeats;
                     var k: i32 = 0;
                     while (k < count and line <= n +| 1) : (k +|= 1) {
-                        for (items[i +| 1 .. end]) |b| {
+                        for (items[i +| 1..end]) |b| {
                             if (b.kind != .names or line > n +| 1) continue;
                             try addLineNames(memory, names, b, line);
                             line +|= 1;
@@ -1671,7 +1738,11 @@ fn remeasure(g: *Grid) Error!bool {
     }
     for (g.items.items()) |*it| {
         if (it.virtual != null or it.sub[column] or it.sub[row]) continue;
-        if (fixedRows(g, it) != null or !hangsOnRows(it)) continue;
+        // An orthogonal flow's widths hang on its rows' height, its room
+        // along its lines (since 1.70) - not measured again where its
+        // columns are all fixed, which take nothing of it.
+        if (fixedRows(g, it) != null or !(hangsOnRows(it) or frame_mod.crossing(g.l, it.box))) continue;
+        if (fixedSpan(g, column, it) != null) continue;
         const area_h = rows.spanned(it.start[row], it.span[row]);
         const k = try columnContribution(g, it, measureIn(g, it, area_h));
         const was = it.contribution[column];
@@ -1754,9 +1825,15 @@ fn measureIn(g: *const Grid, it: *Item, area_h: ?i32) flow.Measure {
 /// How tall the rows an item spans are, where each has a fixed size;
 /// null where one has not.
 fn fixedRows(g: *Grid, it: *const Item) ?i32 {
-    const tracks = g.axes[row].tracks.items();
-    const first: usize = @intCast(it.start[row]);
-    const n: usize = @intCast(it.span[row]);
+    return fixedSpan(g, row, it);
+}
+
+/// How long the tracks an item spans along axis `a` are, where each has
+/// a fixed size; null where one has not.
+fn fixedSpan(g: *Grid, a: usize, it: *const Item) ?i32 {
+    const tracks = g.axes[a].tracks.items();
+    const first: usize = @intCast(it.start[a]);
+    const n: usize = @intCast(it.span[a]);
     if (first +| n > tracks.len) return null;
     var v: i32 = 0;
     for (tracks[first..][0..n], 0..) |t, i| {
@@ -1802,21 +1879,42 @@ fn rowContributions(g: *Grid) Error!void {
         g.l.subgrid = if (sub) |sb| &sb.frame else null;
         const w = try itemWidth(g, it, area_w, null);
         it.width = w;
+        const h_given = if (c.flags.anonymous) false else heightGiven(c.style.box.height);
+        // An orthogonal flow's height not given: its least and greatest
+        // widths along its own lines, which run down the rows (as Blink
+        // sizes them; since 1.70) - a vertical item of an `auto` row as
+        // high as its text on one line where the grid's height is not
+        // known. Its edges are its own (`itemWidth`): it is not laid out
+        // for what a layout would make of its height, but where its
+        // baseline is shared along its row - laid out once each time the
+        // grid is, not once for each time the rows are sized.
+        const along = sub == null and !h_given and frame_mod.crossing(g.l, c);
+        const shares = it.align_y.place == .baseline or it.align_y.place == .last_baseline;
         const kept = c.margin;
-        try layOutItem(g, it, w, area_w, null, null, false, true);
+        if (!along or shares) try layOutItem(g, it, w, area_w, null, null, false, true);
         c.margin = kept;
         const margins = c.margin[top] +| c.margin[bottom];
-        const outer = c.height +| margins;
-        var k = Contribution{ .min = outer, .max = outer, .content = outer, .scrolls = scrollsIn(c, row) };
-        k.floor = margins +| c.border[top] +| c.border[bottom] +| c.padding[top] +| c.padding[bottom];
+        const bp = c.border[top] +| c.border[bottom] +| c.padding[top] +| c.padding[bottom];
+        var outer = c.height +| margins;
+        var k = Contribution{ .scrolls = scrollsIn(c, row) };
+        k.floor = margins +| bp;
+        k.definite = h_given;
         if (!c.flags.anonymous) {
             const st = c.style;
-            const h = st.box.height;
-            k.definite = (h.kind == .length_percentage and h.value.kind == .length) or flow.needsSizes(h);
-            const bp = c.border[top] +| c.border[bottom] +| c.padding[top] +| c.padding[bottom];
             if (fixedSize(st, st.box.min_height, bp)) |v| {
                 k.least = v +| k.floor;
             } else if (st.box.min_height.kind != .auto) k.least = k.floor;
+        }
+        if (along) {
+            const s = try alongOf(g, it);
+            if (!shares) outer = s.min +| k.floor;
+            k.min = s.min +| k.floor;
+            k.max = @max(s.min, s.max) +| k.floor;
+            k.content = k.min;
+        } else {
+            k.min = outer;
+            k.max = outer;
+            k.content = outer;
         }
         it.contribution[row] = k;
         it.ascent = c.margin[top] +| (c.first_baseline orelse box_mod.madeUpBaseline(g.box, c));
@@ -1847,6 +1945,22 @@ fn rowContributions(g: *Grid) Error!void {
         it.contribution[row].max +|= it.shim;
         it.contribution[row].content +|= it.shim;
     }
+}
+
+/// Whether an item's contribution down is its height given: a length,
+/// or a keyword that asks for what it holds.
+fn heightGiven(h: css.Size) bool {
+    return (h.kind == .length_percentage and h.value.kind == .length) or flow.needsSizes(h);
+}
+
+/// An orthogonal flow's least and greatest widths along its own lines
+/// (`frame.alongSizes`): what it holds alone makes them, so found once
+/// for the grid however often its rows are sized.
+fn alongOf(g: *Grid, it: *Item) Error!Sizes {
+    if (it.along) |s| return s;
+    const s = try frame_mod.alongSizes(g.l, it.box);
+    it.along = s;
+    return s;
 }
 
 /// Whether an item takes part in its rows' baseline groups: not a
@@ -2494,7 +2608,7 @@ fn alignTracks(g: *Grid, a: usize, size: i32) void {
         if (given.len == tracks.len and tracks.len > 0) {
             for (tracks, given) |*t, v| t.at = v;
             // Its gaps what its tracks leave between them.
-            for (tracks[0 .. tracks.len -| 1], tracks[1..]) |*t, next| t.gap_after = next.at -| t.at -| t.base;
+            for (tracks[0..tracks.len -| 1], tracks[1..]) |*t, next| t.gap_after = next.at -| t.at -| t.base;
             return;
         }
     }
@@ -2523,8 +2637,12 @@ fn alignOf(g: *const Grid, item: *const Box, a: usize) Alignment {
     }
     // A field drawn whole stretches as a box with no ratio does.
     const ratio = (item.flags.replaced and (item.field == .none or flow.naturalRatio(item) != null)) or flow.ratioOf(item) != null;
+    // `self-start` and `self-end` the item's own sides along that axis:
+    // an orthogonal flow's along a column its block's, along a row its
+    // lines' (since 1.70).
     const item_rtl = item.style.text.direction == .rtl;
-    const self_turned = a == column and item_rtl != g.rtl;
+    const lie = frame_mod.axisFrom(item.frame, g.box.frame, a);
+    const self_turned = (lie.flipped != (a == column and g.rtl)) != (lie.axis == column and item_rtl);
     const p: Place = switch (al.kind) {
         .normal => if (ratio) .start else .stretch,
         .stretch => .stretch,

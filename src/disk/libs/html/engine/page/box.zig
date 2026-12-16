@@ -659,6 +659,13 @@ pub const Box = struct {
     /// (`columns.Pusher.pushFloat`, `flow.putFloat`; since 1.69); 0 for
     /// any other, and once the container is laid out.
     pushed: i32 = 0,
+    /// A spanner (`column-span: all`): how far its top margin edge is
+    /// below where what the column set before it holds ends - the
+    /// margins at the end of that set's flow, which collapse with none of
+    /// its own (`flow.zig`) -: the columns are balanced with them, but
+    /// they need not fit a column, as Chrome 159 truncates them at the
+    /// end of one (`columns.Set.endsOf`; since 1.70). 0 for any other.
+    trailing: i32 = 0,
     /// A multi-column container's columns as laid out (`columns.zig`):
     /// where the pieces of its flow are shown, and its rules; null where
     /// it holds nothing.
@@ -1020,6 +1027,64 @@ pub fn shiftOf(m: *const Multicol, x: i32, y: i32) [2]i32 {
     }
     const last = m.pieces[m.pieces.len - 1];
     return .{ last.dx, last.dy };
+}
+
+/// Where a box of no height at (`x`, `y`) in a multi-column container's
+/// flow is shown (`shiftOf`), as Chrome 159 places one at a break - as
+/// it is shown there (`EmptyAt`, `columns.emptyShown`): in a column that
+/// holds nothing else, at its top - the break taken before it -; else at
+/// the end of the column that ends there, not at the top of the next, as
+/// Blink keeps what ends no lower than a column's end in it - not in a
+/// spanner's piece that begins there (since 1.70).
+pub fn shiftOfEmpty(m: *const Multicol, x: i32, y: i32, at: EmptyAt) [2]i32 {
+    if (m.across or m.pieces.len == 0) return shiftOf(m, x, y);
+    const p = m.pieces[pieceOfEmpty(m, y, at)];
+    return .{ p.dx, p.dy };
+}
+
+/// Where a box of no height is shown where a column ends (`shiftOfEmpty`;
+/// since 1.70's review): at its `end`; at the top of the `next` - a
+/// column that begins there, else the piece after it -; or in the piece
+/// its place is `in`, a spanner's for one in a spanner.
+pub const EmptyAt = enum { end, next, in };
+
+/// The piece a box of no height at `y` down a multi-column container's
+/// flow - which runs down it - is shown in (`shiftOfEmpty`), by its
+/// place in the pieces: what `paint.zig` paints its outline in (since
+/// 1.70's review).
+pub fn pieceOfEmpty(m: *const Multicol, y: i32, at: EmptyAt) usize {
+    switch (at) {
+        .end => {
+            for (m.pieces, 0..) |p, i| {
+                if (p.height > 0 and p.top == y and p.bottom == y) return i;
+            }
+            for (m.pieces, 0..) |p, i| {
+                if (p.height > 0 and p.top < y and p.bottom == y) return i;
+            }
+        },
+        .next => for (m.pieces, 0..) |p, i| {
+            if (p.height > 0 and p.top == y) return i;
+        },
+        .in => {},
+    }
+    return pieceAt(m, y);
+}
+
+/// The piece `y` down a multi-column container's flow - which runs down
+/// it - is in (`shiftOf`), by its place in the pieces.
+fn pieceAt(m: *const Multicol, y: i32) usize {
+    for (m.pieces, 0..) |p, i| {
+        if (y < p.bottom) return i;
+    }
+    return m.pieces.len -| 1;
+}
+
+/// Whether the part of a box from `a` to `b` down a multi-column
+/// container's flow is none of the piece `p` though it reaches over it:
+/// a spanner's, which a box that holds the spanner has no fragment of,
+/// as Chrome 159 joins its fragments (since 1.70).
+pub fn passesOver(p: Piece, a: i32, b: i32) bool {
+    return p.height == 0 and (a < p.top or b > p.bottom);
 }
 
 /// The piece a point shown at (`x`, `y`) in a multi-column container's

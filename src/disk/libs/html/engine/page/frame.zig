@@ -425,17 +425,20 @@ fn icbAlong(l: *const Layout, f: Frame) i32 {
 /// and greatest heights; where none is known, that block's greatest
 /// height, no less than its least, within the initial containing
 /// block's along its lines - else the initial containing block's (as
-/// web-platform-tests' available-size tests have it). A flex or grid
-/// item's block is its line or area, which its container's style does
-/// not give. Percentages of the flow's width are of that room - but a
-/// flex or grid item's where its line or area is not known yet, as it is
-/// measured, where they are none (`Room.known`). A box positioned
-/// absolutely has what its containing block's height and its insets
-/// leave it.
+/// web-platform-tests' available-size tests have it). A flex item's
+/// the same of its container's (Blink's available inline size, and its
+/// orthogonal fallback, since 1.70); a grid item's block is its area,
+/// which its container's style does not give. Percentages of the flow's
+/// width are of that room - a flex item's too, as Chrome 159 takes a
+/// `height: 50%` of a vertical item of a row of no height as 300 pixels
+/// of a viewport 600 high -, but a grid item's where its area is not
+/// known yet, as it is measured, where they are none (`Room.known`). A
+/// box positioned absolutely has what its containing block's height and
+/// its insets leave it.
 fn roomAlong(l: *Layout, b: *Box, known: ?i32) Room {
     const icb = icbAlong(l, b.frame);
     const p = position.containerOf(b) orelse return .{ .width = known orelse icb };
-    if (b.out.absolutely() or box_mod.isFlexContainer(p) or box_mod.isGridContainer(p)) return .{ .width = known orelse icb, .known = known != null };
+    if (b.out.absolutely() or box_mod.isGridContainer(p)) return .{ .width = known orelse icb, .known = known != null };
     // Seen in the frame `b` is laid out in, which `p` lays out in.
     const st = p.style.box;
     const bp = flow.fixedBorderPadding(p.style, top, bottom);
@@ -445,6 +448,14 @@ fn roomAlong(l: *Layout, b: *Box, known: ?i32) Room {
     if (given) |h| return .{ .width = @max(if (most) |m| @min(h, m) else h, least) };
     if (most) |m| return .{ .width = @min(@max(m, least), icb) };
     return .{ .width = icb };
+}
+
+/// The room an orthogonal flow has along its lines where its block does
+/// not give it one as it is laid out (`roomAlong`): what percentages of
+/// its own width are of - in a flex column of no height, its height's
+/// (since 1.70).
+pub fn roomOf(l: *Layout, b: *Box) i32 {
+    return roomAlong(l, b, null).width;
 }
 
 const Room = struct {
@@ -624,6 +635,36 @@ fn acrossOuter(b: *Box, cb: flow.Containing) void {
 /// alike (CSS Writing Modes 3's 7.3) - its paddings and borders down
 /// not counted. Its edges are left as they were.
 pub fn crossingSizes(l: *Layout, b: *Box) Error!flow.Sizes {
+    // The room it has where that is known: one its containing block
+    // gives it (`position.layOut`), else the height of the block it is
+    // in as it is measured.
+    const known: ?i32 = if (l.crossing.box == b) l.crossing.room else if (l.measure.box == b) l.measure.own_basis else null;
+    const h = (try crossingLaid(l, b, known, 0)).height;
+    if (l.crossed_depth > 0) try l.crossed_sized.put(l.memory, b, {});
+    return .{ .min = h, .max = h };
+}
+
+/// An orthogonal flow laid out in its own frame as `crossingSizes` lays
+/// it out: its content-box height, and as its content alone makes it -
+/// its own height, least and greatest not applied (Blink's intrinsic
+/// block size): what its content cannot go below along a flex row, whose
+/// main axis runs down its blocks (`flex.automaticLeast`, since 1.70) -;
+/// and its borders and paddings down its blocks as it was so laid out.
+pub const Laid = struct { height: i32, content: i32, edges: i32 = 0 };
+
+/// An orthogonal flex item laid out so (`Laid`), in the room `room` its
+/// container's height gives it along its lines, else the room it has
+/// (`roomAlong`); its percentages of the width of its container `basis`
+/// - its margins and paddings, which leave its lines the less room
+/// (Chrome 159 lays an item with `padding: 5%` of a row 100 high out in
+/// columns 20 high, the row 800 wide).
+pub fn crossingItem(l: *Layout, b: *Box, room: ?i32, basis: i32) Error!Laid {
+    return crossingLaid(l, b, room orelse if (l.measure.box == b) l.measure.own_basis else null, basis);
+}
+
+/// `crossingSizes`' layout, in room `known` along its lines where that is
+/// known, its percentages of `basis`.
+fn crossingLaid(l: *Layout, b: *Box, known: ?i32, basis: i32) Error!Laid {
     const kept = .{ b.width, b.height, b.margin, b.border, b.padding };
     defer {
         b.width = kept[0];
@@ -640,14 +681,22 @@ pub fn crossingSizes(l: *Layout, b: *Box) Error!flow.Sizes {
     defer l.spans = spans;
     const waiting_mark = l.waiting.len;
     defer l.waiting.len = waiting_mark;
-    // The room it has where that is known: one its containing block
-    // gives it (`position.layOut`), else the height of the block it is
-    // in as it is measured.
-    const known: ?i32 = if (l.crossing.box == b) l.crossing.room else if (measure.box == b) measure.own_basis else null;
     l.measure = .{};
     // A subgrid measured in the tracks its grid gives it (since 1.38).
     l.subgrid = if (subgrid) |f| (if (f.box == b) f else null) else null;
     l.spans = null;
+    // Measured so before while the flex or grid container it is in is
+    // laid out or measured: as it was then (`Layout.crossed`, since
+    // 1.70) - not a subgrid in its grid's tracks, nor a MathML box
+    // stretched, nor in a block `-webkit-line-clamp` counts the lines of.
+    const memo = l.crossed_depth > 0 and l.subgrid == null and l.math_target.box == null and l.webkit_clamp.container == null;
+    if (memo) {
+        if (l.crossed.get(b)) |last| {
+            for (last) |e| {
+                if (e.set and e.known == known and e.basis == basis) return .{ .height = e.height, .content = e.content, .edges = e.edges };
+            }
+        }
+    }
     const seen = b.style;
     b.style = try l.frames.turn(l.memory, seen, b.frame);
     defer b.style = seen;
@@ -658,12 +707,54 @@ pub fn crossingSizes(l: *Layout, b: *Box) Error!flow.Sizes {
     _ = try flow.layoutBlock(l, b, .{
         .width = room.width,
         .unknown_width = !room.known,
-        .percent_basis = 0,
+        .percent_basis = basis,
         .shrink = true,
         .rtl = b.style.text.direction == .rtl,
     });
-    const h = b.height -| b.border[top] -| b.border[bottom] -| b.padding[top] -| b.padding[bottom];
-    return .{ .min = h, .max = h };
+    const edges = b.border[top] +| b.border[bottom] +| b.padding[top] +| b.padding[bottom];
+    const h = b.height -| edges;
+    const content = @max(0, l.natural);
+    if (memo) {
+        var held: [4]Layout.Crossed = if (l.crossed.get(b)) |last| last.* else @splat(.{});
+        std.mem.copyBackwards(Layout.Crossed, held[1..], held[0..3]);
+        held[0] = .{ .known = known, .basis = basis, .height = h, .content = content, .edges = edges, .set = true };
+        try l.crossed.put(l.memory, b, held);
+    }
+    return .{ .height = h, .content = content, .edges = edges };
+}
+
+/// An orthogonal flow's least and greatest sizes along its own lines -
+/// its min- and max-content widths in its own frame, its paddings and
+/// borders not counted -: what it adds to the rows of a grid it is an
+/// item of, which run along them (CSS Grid 2's 11.5, as Blink sizes
+/// them; since 1.70). Its edges are left as they were.
+pub fn alongSizes(l: *Layout, b: *Box) Error!flow.Sizes {
+    const measure = l.measure;
+    defer l.measure = measure;
+    l.measure = .{};
+    const crossing_kept = l.crossing;
+    defer l.crossing = crossing_kept;
+    l.crossing = .{};
+    // A formatting context of its own: no spanner in it spans a
+    // multi-column container it is in, no subgrid's frame its.
+    const subgrid = l.subgrid;
+    defer l.subgrid = subgrid;
+    l.subgrid = null;
+    const spans = l.spans;
+    defer l.spans = spans;
+    l.spans = null;
+    // Found before while the page is placed: as they were then
+    // (`Layout.crossed_along`).
+    const memo = l.crossed_depth > 0 and l.math_target.box == null and l.webkit_clamp.container == null;
+    if (memo) {
+        if (l.crossed_along.get(b)) |s| return s.*;
+    }
+    const seen = b.style;
+    b.style = try l.frames.turn(l.memory, seen, b.frame);
+    defer b.style = seen;
+    const s = try flow.intrinsic(l, b);
+    if (memo) try l.crossed_along.put(l.memory, b, s);
+    return s;
 }
 
 // --- the put-back --------------------------------------------------------

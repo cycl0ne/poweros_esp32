@@ -119,6 +119,7 @@ test {
     _ = @import("tests/columns_order.zig");
     _ = @import("tests/columns_leftovers.zig");
     _ = @import("tests/columns_pinned.zig");
+    _ = @import("tests/columns_r32.zig");
     _ = @import("tests/huge_boxes.zig");
     _ = @import("tests/sticky_hit.zig");
     _ = @import("tests/paint_order.zig");
@@ -149,5 +150,8 @@ test {
     _ = @import("tests/zoomed_controls.zig");
     _ = @import("tests/raster_scale.zig");
     _ = @import("tests/prefs_changed.zig");
+    _ = @import("tests/vwrite_r32.zig");
+    _ = @import("tests/review32a.zig");
+    _ = @import("tests/review32b.zig");
     _ = @import("tests/page.zig");
 }

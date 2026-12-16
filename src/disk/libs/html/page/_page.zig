@@ -824,9 +824,12 @@ fn glyphBoxOf(context: *anyopaque, font: *anyopaque, glyph: u32, box: *seam.Font
 /// column; measured in the glyph's outline at its em, across from the
 /// point (`GlyphMetrics`), down from the top of its place in a column
 /// (`GlyphVerticalMetrics`), each side on the nearest 64th
-/// (`scaledBox`). False where a fallback draws it, it is laid out as
-/// more than one glyph, in a font of bitmaps, or without
-/// truetype.library.
+/// (`scaledBox`). In the font of the chain that draws it: its own, or
+/// since 1.70 the fallback that has the character the face's font lacks
+/// - shaped with the face's features, as diskfont shapes its fallbacks -,
+/// as Blink's `HanKerning` sorts the characters of a run by the font
+/// that draws it. False where it is laid out as more than one glyph, in
+/// a font of bitmaps, or without truetype.library.
 fn alongOf(context: *anyopaque, font: *anyopaque, char: u32, down: bool, alone: bool, out: *seam.Fonts.Along) bool {
     const h: *Held = @ptrCast(@alignCast(context));
     const face: *const Face = @ptrCast(@alignCast(font));
@@ -837,20 +840,6 @@ fn alongOf(context: *anyopaque, font: *anyopaque, char: u32, down: bool, alone: 
     var it = _runs.runs(h, face, bytes[0..n]);
     const run = it.next() orelse return false;
     if (run.text.len != n) return false;
-    // After an ideograph of the run's font, so it is shaped as Han
-    // (`seam.Fonts.han_before`).
-    h.math_outlines.open(h, run.font, run.font);
-    var han: ?u21 = null;
-    if (!alone) if (h.math_outlines.of(run.font)) |own| {
-        for (seam.Fonts.han_before) |c| {
-            if (tb.GlyphIndex(own.held.?.outline, c) == 0) continue;
-            han = c;
-            break;
-        }
-    };
-    var text_room: [8]u8 = undefined;
-    const text = seam.Fonts.afterHan(&text_room, han, bytes[0..n]);
-    const at: u32 = @intCast(text.len - n);
     const tags = [_]utility.TagItem{
         .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(run.font) },
         .{ .tag = graphics.RPTAG_TextStyle, .data = run.soft },
@@ -863,6 +852,24 @@ fn alongOf(context: *anyopaque, font: *anyopaque, char: u32, down: bool, alone: 
     if (down) h.gb.SetRPAttrs(h.rp, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_TextOrientation, .data = @intFromEnum(seam.Orientation.upright) }, .{} });
     defer if (down) h.gb.SetRPAttrs(h.rp, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_TextOrientation, .data = graphics.TEXTORIENT_HORIZONTAL }, .{} });
     var room: [8]graphics.TextGlyph = undefined;
+    // The font of the chain that draws it, laid out alone.
+    const alone_count = h.gb.TextGlyphs(h.rp, &bytes, @intCast(n), &room, room.len);
+    if (alone_count != 1) return false;
+    const drawn = room[0].font;
+    // After an ideograph of that font, so it is shaped as Han
+    // (`seam.Fonts.han_before`).
+    h.math_outlines.open(h, drawn, run.font);
+    var han: ?u21 = null;
+    if (!alone) if (h.math_outlines.of(drawn)) |own| {
+        for (seam.Fonts.han_before) |c| {
+            if (tb.GlyphIndex(own.held.?.outline, c) == 0) continue;
+            han = c;
+            break;
+        }
+    };
+    var text_room: [8]u8 = undefined;
+    const text = seam.Fonts.afterHan(&text_room, han, bytes[0..n]);
+    const at: u32 = @intCast(text.len - n);
     const count = h.gb.TextGlyphs(h.rp, text.ptr, @intCast(text.len), &room, room.len);
     if (count > room.len) return false;
     var g: graphics.TextGlyph = undefined;
@@ -873,7 +880,7 @@ fn alongOf(context: *anyopaque, font: *anyopaque, char: u32, down: bool, alone: 
         found += 1;
     }
     if (found != 1) return false;
-    if (g.font != run.font or g.flags & (graphics.GLYPHREQ_TURNED_RIGHT | graphics.GLYPHREQ_TURNED_LEFT) != 0) return false;
+    if (g.font != drawn or g.flags & (graphics.GLYPHREQ_TURNED_RIGHT | graphics.GLYPHREQ_TURNED_LEFT) != 0) return false;
     h.math_outlines.open(h, g.font, run.font);
     const o = h.math_outlines.of(g.font) orelse return false;
     const outline = o.held.?.outline;

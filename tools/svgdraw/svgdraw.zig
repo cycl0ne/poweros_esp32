@@ -473,6 +473,23 @@ pub const Sources = struct {
     fn variantOf(context: *anyopaque, char: u32, selector: u32) u32 {
         return tt.outline.glyphVariant(fontIn(context), char, selector);
     }
+    /// A glyph's measures upright in a column, as truetype.library's
+    /// `GlyphVerticalMetrics` gives them to a column's shaping.
+    fn columnOf(context: *anyopaque, glyph: u32) truetype.VerticalMetrics {
+        const font = fontIn(context);
+        if (glyph >= font.glyph_count) return .{};
+        var box: truetype.GlyphMetrics = .{ .advance = tt.outline.advanceOf(font, glyph) };
+        if (tt.vertical.needsBox(font)) {
+            const b = tt.outline.boxOf(font, glyph);
+            box.left_bearing = tt.outline.leftBearingOf(font, glyph);
+            box.x_min = b[0];
+            box.y_min = b[1];
+            box.x_max = b[2];
+            box.y_max = b[3];
+        }
+        const measures: truetype.FontMetrics = .{ .units_per_em = font.units_per_em, .ascender = font.ascender, .descender = font.descender };
+        return tt.vertical.measure(font, glyph, &box, &measures);
+    }
     fn tableOf(font: *const tt.outline.Font, comptime letters: *const [4]u8) []const u8 {
         const table = tt.outline.findTableByTag(font, truetype.tableTag(letters)) orelse return &.{};
         return (font.data + table.at)[0..table.len];
@@ -500,9 +517,13 @@ pub const Sources = struct {
                 .kerningFn = kerningOf,
                 .glyphFn = glyphOf,
                 .variantFn = variantOf,
+                .columnFn = columnOf,
             },
             .bytes = text,
             .backward = direction == tts.TTS_RIGHT_TO_LEFT,
+            // A stretch upright down a column, as the library shapes one
+            // (`TTS_TOP_TO_BOTTOM`): svg.datatype 1.24's `vhal`.
+            .down = direction == tts.TTS_TOP_TO_BOTTOM,
             .language = language,
             .features = if (features) |list| list[0..feature_count] else &.{},
         };

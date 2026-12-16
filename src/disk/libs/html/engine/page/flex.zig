@@ -78,6 +78,7 @@ const memory_mod = @import("../memory.zig");
 const List = memory_mod.List;
 const box_mod = @import("box.zig");
 const flow = @import("flow.zig");
+const frame_mod = @import("frame.zig");
 const position = @import("position.zig");
 const seam = @import("seam.zig");
 const table = @import("table.zig");
@@ -214,6 +215,12 @@ const Item = struct {
     // the main axis, from its line's cross-start across ---
     main_at: i32 = 0,
     cross_at: i32 = 0,
+    // --- an orthogonal flow's, found once for the container ---
+    /// Laid out in its own frame in the room its container gives it
+    /// (`laidOf`), and its least and greatest widths along its own
+    /// lines (`alongOf`).
+    laid: ?frame_mod.Laid = null,
+    along: ?Sizes = null,
 
     fn outerMain(it: Item, size: i32) i32 {
         return size +| it.bp_main +| it.captions +| it.margin_main[0] +| it.margin_main[1];
@@ -308,6 +315,9 @@ const Flex = struct {
 /// and `most` its least and greatest content heights. The answer is how
 /// high its content is.
 pub fn layout(l: *Layout, box: *Box, inner: Containing, height: ?i32, least: i32, most: ?i32) Error!i32 {
+    // Its orthogonal items measured once in each room (`Layout.crossed`).
+    l.enterMeasured();
+    defer l.leaveMeasured();
     const st = box.style;
     var f = Flex{
         .l = l,
@@ -417,7 +427,7 @@ fn sizeItem(f: *Flex, it: *Item) Error!void {
     var basis: css.Size = if (anonymous) .{} else cst.layout.flex_basis;
     if (basis.kind == .auto) basis = main_prop;
     var base: ?i32 = null;
-    if (basis.kind == .length_percentage) base = flow.specifiedSize(l, c, basis, f.mainBasis(), it.bp_main);
+    if (basis.kind == .length_percentage) base = flow.specifiedSize(l, c, basis, if (cst.layout.flex_basis.kind == .auto) mainBasisOf(f, it) else f.mainBasis(), it.bp_main);
     it.main_definite = base != null;
     var measured: ?i32 = null;
     if (base == null and basis.kind == .auto and !c.flags.replaced) {
@@ -438,30 +448,45 @@ fn sizeItem(f: *Flex, it: *Item) Error!void {
         const least_prop = if (axes.horizontal) b.min_width else b.min_height;
         const most_prop = if (axes.horizontal) b.max_width else b.max_height;
         if (flow.needsSizes(most_prop)) {
-            it.most = flow.specified(l, c, most_prop, f.mainBasis(), it.bp_main, try mainSizes(f, it, measured), f.mainSize() orelse infinite) orelse infinite;
+            it.most = flow.specified(l, c, most_prop, mainBasisOf(f, it), it.bp_main, try mainSizes(f, it, measured), f.mainSize() orelse infinite) orelse infinite;
         } else {
-            it.most = flow.specifiedSize(l, c, most_prop, f.mainBasis(), it.bp_main) orelse infinite;
+            it.most = flow.specifiedSize(l, c, most_prop, mainBasisOf(f, it), it.bp_main) orelse infinite;
         }
         if (least_prop.kind == .auto) {
             // None in a `-webkit-box` (1.55).
             it.least = if (f.box.style.layout.webkit_box) 0 else try automaticLeast(f, it, main_prop, measured);
         } else if (flow.needsSizes(least_prop)) {
-            it.least = flow.specified(l, c, least_prop, f.mainBasis(), it.bp_main, try mainSizes(f, it, measured), f.mainSize() orelse infinite) orelse 0;
+            it.least = flow.specified(l, c, least_prop, mainBasisOf(f, it), it.bp_main, try mainSizes(f, it, measured), f.mainSize() orelse infinite) orelse 0;
         } else {
-            it.least = flow.specifiedSize(l, c, least_prop, f.mainBasis(), it.bp_main) orelse 0;
+            it.least = flow.specifiedSize(l, c, least_prop, mainBasisOf(f, it), it.bp_main) orelse 0;
         }
     } else {
         it.least = if (f.box.style.layout.webkit_box) 0 else try automaticLeast(f, it, main_prop, measured);
     }
-    // A table is no narrower than its columns let it be.
-    if (c.part == .wrapper and axes.horizontal) it.least = @max(it.least, (try widths(f, it)).min);
+    // A table is no narrower than its columns let it be - not one whose
+    // columns run down a row, an orthogonal flow's (as Chrome 159 sizes
+    // a `vertical-lr` table of a row by its `flex-basis`; since 1.70).
+    if (c.part == .wrapper and axes.horizontal and !frame_mod.crossing(l, c)) it.least = @max(it.least, (try widths(f, it)).min);
     it.hypothetical = @max(0, it.clampMain(it.base));
+}
+
+/// What an item's height, least and greatest heights' percentages are
+/// of along the main axis: the container's (`Flex.mainBasis`) - but an
+/// orthogonal flow's in a column of no height the room it has along its
+/// lines, as a block's of no height has it (`frame.roomOf`): Chrome 159
+/// makes a vertical item's `height: 50%` there 300 pixels of a viewport
+/// 600 high (since 1.70). Its `flex-basis` is the container's.
+fn mainBasisOf(f: *Flex, it: *Item) ?i32 {
+    const b = f.mainBasis();
+    if (b != null or f.axes.horizontal or !frame_mod.crossing(f.l, it.box)) return b;
+    return frame_mod.roomOf(f.l, it.box);
 }
 
 /// An item's least and greatest content sizes along the main axis: its
 /// widths in a row, its height as it is laid out in a column.
 fn mainSizes(f: *Flex, it: *Item, measured: ?i32) Error!Sizes {
     if (f.axes.horizontal) return widths(f, it);
+    if (frame_mod.crossing(f.l, it.box)) return alongOf(f, it);
     const h = measured orelse try measureHeight(f, it);
     return .{ .min = h, .max = h };
 }
@@ -471,7 +496,16 @@ fn mainSizes(f: *Flex, it: *Item, measured: ?i32) Error!Sizes {
 /// greatest width without end - a table's whose columns' percentages
 /// leave no room - the room the container has.
 fn widths(f: *Flex, it: *Item) Error!Sizes {
-    var s = try flow.intrinsic(f.l, it.box);
+    // An orthogonal flow's room along its lines the container's height
+    // where that is definite - a row's line's, which it stretches in or
+    // fits its content to -, else the initial containing block's (CSS
+    // Writing Modes 3's 7.3; Blink's available inline size, its
+    // orthogonal fallback). Chrome 159 lays a vertical item of a row 100
+    // high out in columns 100 high.
+    var s = if (frame_mod.crossing(f.l, it.box)) crossed: {
+        const h = (try laidOf(f, it)).height;
+        break :crossed Sizes{ .min = h, .max = h };
+    } else try flow.intrinsic(f.l, it.box);
     const bp = if (f.axes.horizontal) it.bp_main else it.bp_cross;
     if (it.box.part == .wrapper) {
         s.min = @max(0, s.min -| bp);
@@ -481,6 +515,40 @@ fn widths(f: *Flex, it: *Item) Error!Sizes {
         const margins = if (f.axes.horizontal) it.margin_main[0] +| it.margin_main[1] else it.margin_cross[0] +| it.margin_cross[1];
         s.max = @max(s.min, f.width -| margins -| bp);
     }
+    return s;
+}
+
+/// An orthogonal item laid out in its own frame (`frame.crossingItem`)
+/// in the room `widths` gives it - its margins and paddings percentages
+/// of the container's width -, once for the container: its height and
+/// its content's (`automaticLeast`). One measured before for what it
+/// adds to the container's widths (`Layout.crossed_sized`), where the
+/// container is as wide as its content asks, is laid out as it was then,
+/// its percentages of none, and its border box kept, its paddings now
+/// within it: Blink keeps that layout, its cache blind to the basis of
+/// percentages of the item's width - Chrome 159 makes a vertical item
+/// with `padding: 10%` of an `inline-flex` 20 wide, as its text alone.
+fn laidOf(f: *Flex, it: *Item) Error!frame_mod.Laid {
+    if (it.laid) |v| return v;
+    const kept = f.l.crossed_sized.get(it.box) != null;
+    var v = try frame_mod.crossingItem(f.l, it.box, f.height, if (kept) 0 else f.width);
+    if (kept) {
+        const bp = if (f.axes.horizontal) it.bp_main else it.bp_cross;
+        v.height = @max(0, v.height +| v.edges -| bp);
+        v.content = @max(0, v.content +| v.edges -| bp);
+    }
+    it.laid = v;
+    return v;
+}
+
+/// An orthogonal item's least and greatest widths along its own lines
+/// (`frame.alongSizes`), once for the container: in a column, whose main
+/// axis runs along them, its min- and max-content sizes there (as
+/// Blink's `MainAxisIsInlineAxis` has them, since 1.70).
+fn alongOf(f: *Flex, it: *Item) Error!Sizes {
+    if (it.along) |s| return s;
+    const s = try frame_mod.alongSizes(f.l, it.box);
+    it.along = s;
     return s;
 }
 
@@ -500,7 +568,17 @@ fn measureHeight(f: *Flex, it: *Item) Error!i32 {
 fn contentMain(f: *Flex, it: *Item, basis: css.Size) Error!i32 {
     const c = it.box;
     if (c.flags.replaced) return replacedMain(f, it);
-    if (!f.axes.horizontal) return measureHeight(f, it);
+    if (!f.axes.horizontal) {
+        // An orthogonal flow's height in a column its width along its
+        // own lines: its greatest, as its content asks, not what its
+        // lines make of the room it is laid out in (Chrome 159 makes a
+        // vertical item of a column 100 high, its text 280 long, 280
+        // high before it flexes).
+        if (!frame_mod.crossing(f.l, c)) return measureHeight(f, it);
+        const s = try alongOf(f, it);
+        if (flow.needsSizes(basis)) return flow.specified(f.l, c, basis, f.mainBasis(), it.bp_main, s, f.mainSize() orelse infinite) orelse s.max;
+        return s.max;
+    }
     const s = try widths(f, it);
     if (flow.needsSizes(basis)) return flow.specified(f.l, c, basis, f.width, it.bp_main, s, f.width) orelse s.max;
     if (f.box.style.layout.webkit_box and basis.kind == .auto) {
@@ -578,7 +656,19 @@ fn automaticLeast(f: *Flex, it: *Item, main_prop: css.Size, measured: ?i32) Erro
     if (c.flags.replaced) {
         content = replacedMain(f, it);
     } else {
-        content = if (f.axes.horizontal) (try widths(f, it)).min else measured orelse try measureHeight(f, it);
+        // An orthogonal flow's in a row its height as its content makes
+        // it, its own not applied (Blink's intrinsic block size; since
+        // 1.70): a `vertical-lr` box 500 wide of nothing flexes to its
+        // basis of 100, as Chrome 159 flexes it.
+        // In a column its least width along its own lines, which run
+        // down it (its min-content size).
+        const crossed = frame_mod.crossing(f.l, c);
+        content = if (f.axes.horizontal)
+            (if (crossed) (try laidOf(f, it)).content else (try widths(f, it)).min)
+        else if (crossed)
+            (try alongOf(f, it)).min
+        else
+            measured orelse try measureHeight(f, it);
         // A box with a ratio no smaller than that makes of a size across
         // known before its line is; held in by its least and greatest
         // sizes across through it.
@@ -595,7 +685,7 @@ fn automaticLeast(f: *Flex, it: *Item, main_prop: css.Size, measured: ?i32) Erro
         }
     }
     content = @min(content, it.most);
-    if (flow.specifiedSize(f.l, c, main_prop, f.mainBasis(), it.bp_main)) |given| content = @min(content, given);
+    if (flow.specifiedSize(f.l, c, main_prop, mainBasisOf(f, it), it.bp_main)) |given| content = @min(content, given);
     return @max(0, content);
 }
 
@@ -657,9 +747,13 @@ fn alignOf(f: *const Flex, item: *const Box) Alignment {
     const axes = f.axes;
     // `start` and `end` are the container's own sides across, which
     // `wrap-reverse` turns from its lines'; `self-start` and `self-end`
-    // the item's.
+    // the item's - an orthogonal flow's across a row its lines', across
+    // a column its block's (since 1.70).
     const turned = axes.wrap_reverse;
-    const self_turned = if (axes.horizontal) turned else turned != ((item.style.text.direction == .rtl) != axes.rtl);
+    const cross: usize = if (axes.horizontal) 1 else 0;
+    const lie = frame_mod.axisFrom(item.frame, f.box.frame, cross);
+    const self_flipped = (lie.flipped != (cross == 0 and axes.rtl)) != (lie.axis == 0 and item.style.text.direction == .rtl);
+    const self_turned = turned != self_flipped;
     const p: Place = switch (a.kind) {
         .normal, .stretch => .stretch,
         // `flow-start` and `flow-end` (css.library 1.27) as `flex-start`
