@@ -11,7 +11,7 @@ in a shell: a window opens with what to record and how. Typed with
 arguments it records from the shell instead, without a window:
 
 ```
-Recorder TO <file or drawer> [WINDOW <title>] [BOX <left,top,width,height>]
+Recorder TO <file or drawer> [WINDOW <title or pattern>] [BOX <left,top,width,height>]
          [PICK WINDOW|BOX] [SECONDS <n>] [FPS <n>] [QUALITY <n>]
          [KIND MP4|MKV|WEBM] [CODEC H264|H265|AV1]
          [NOSOUND] [FLAT] [MIC] [MICLEVEL <percent>] [POINTER] [QUIET]
@@ -19,10 +19,11 @@ Recorder TO <file or drawer> [WINDOW <title>] [BOX <left,top,width,height>]
 
 - `TO` is the film's file, or a drawer: then the film is named in it by
   the moment it started, as the window names them.
-- `WINDOW` records the window of the front screen with that title, `BOX`
-  that part of the display, `PICK WINDOW` the window clicked and `PICK BOX`
-  the part dragged out, as the window picks them. Without any of them the
-  whole display is recorded.
+- `WINDOW` records the window with that title - the whole title, case not
+  counted - or the frontmost one a pattern matches (`WINDOW "Shell#?"`),
+  on any screen; `BOX` that part of the display, `PICK WINDOW` the window
+  clicked and `PICK BOX` the part dragged out, as the window picks them.
+  Without any of them the whole display is recorded.
 - `SECONDS` ends the recording after that long; Ctrl-C ends it at any time.
 - `FPS` is the most pictures a second, 1 to 60 (30); `QUALITY` 1 to 100
   (70).

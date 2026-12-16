@@ -23,9 +23,11 @@
 //! **From a shell** TO is the film, or a drawer the film is named in;
 //! the kind is the name's (`.mp4`, `.mkv`, `.webm`) where KIND is not
 //! given. Without WINDOW, BOX or PICK the whole display is recorded;
-//! WINDOW names a window of the front screen by its title, BOX a part of
-//! the display as left,top,width,height, and PICK WINDOW or PICK BOX has
-//! it picked as the window does. SECONDS ends it, as Ctrl-C does any
+//! WINDOW names a window by its title or a pattern of it, case not
+//! counted - "Shell#?" - the frontmost that matches on any screen
+//! (intuition's `FindWindowTitle`), BOX a part of the display as
+//! left,top,width,height, and PICK WINDOW or PICK BOX has it picked as
+//! the window does. SECONDS ends it, as Ctrl-C does any
 //! time; FPS is the most pictures a second (30), QUALITY 1 to 100 (70),
 //! CODEC H264, H265 or AV1. The sound the machine plays is recorded
 //! unless NOSOUND - as played, the listener's volume and equalizer in
@@ -91,8 +93,8 @@ const Codec = settings_file.Codec;
 const What = settings_file.What;
 
 pub const COMMAND_NAME = "Recorder";
-const VERSION = "1.1";
-const DATE = "13.12.2026";
+const VERSION = "1.2";
+const DATE = "16.12.2026";
 const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (" ++ DATE ++ ")\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 const SCREEN_TITLE = COMMAND_NAME ++ " " ++ VERSION;
@@ -174,24 +176,16 @@ fn boxOf(text: [*:0]const u8) ?rtg.RtgRect {
     return .{ .x = numbers[0], .y = numbers[1], .width = numbers[2], .height = numbers[3] };
 }
 
-/// The window of the front screen whose title is `title`: its number.
+/// The frontmost window whose title `title` matches - the title or a
+/// pattern of it, case not counted: its number, which the recording
+/// finds it by.
 fn windowNamed(ib: *IntuitionBase, title: [*:0]const u8) ?u32 {
     const lock = ib.LockIBase(0);
     defer ib.UnlockIBase(lock);
-    var at = ib.NextWindow(null);
-    while (at) |window| : (at = ib.NextWindow(window)) {
-        var shown: usize = 0;
-        var number: usize = 0;
-        ib.GetWindowAttrs(window, &[_]TagItem{
-            .{ .tag = wn.WA_Title, .data = @intFromPtr(&shown) },
-            .{ .tag = wn.WA_Number, .data = @intFromPtr(&number) },
-            .{},
-        });
-        if (shown == 0) continue;
-        const name: [*:0]const u8 = @ptrFromInt(shown);
-        if (sameText(name, title)) return @intCast(number);
-    }
-    return null;
+    const window = ib.FindWindowTitle(null, title) orelse return null;
+    var number: usize = 0;
+    ib.GetWindowAttrs(window, &[_]TagItem{ .{ .tag = wn.WA_Number, .data = @intFromPtr(&number) }, .{} });
+    return @intCast(number);
 }
 
 fn sameText(left: [*:0]const u8, right: [*:0]const u8) bool {

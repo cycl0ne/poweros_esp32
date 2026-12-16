@@ -54,6 +54,7 @@ Generated from the source by `./zig build autodoc`.
 - [EraseImage](#eraseimage) - Erases what an image covers.
 - [FindClass](#findclass) - Finds a public class by name.
 - [FindWindowNumber](#findwindownumber) - The open window with a number, or null once it has closed.
+- [FindWindowTitle](#findwindowtitle) - The open window whose title a pattern matches - the frontmost, or the next one behind another, for a walk through all of them.
 - [FreeClass](#freeclass) - Frees a class.
 - [FreeMenus](#freemenus) - Gives back a strip, or a panel's items, that CreateMenusA made.
 - [FreeScreenBuffer](#freescreenbuffer) - Gives back a buffer from `AllocScreenBuffer`.
@@ -2734,6 +2735,90 @@ const ask = [_]TagItem{ .{ .tag = WA_Layer, .data = @intFromPtr(&layer) }, .{} }
 ib.GetWindowAttrs(window, &ask);
 layers_base.LockLayer(@ptrFromInt(layer));
 ib.UnlockIBase(held);
+```
+
+## FindWindowTitle
+
+The open window whose title a pattern matches - the frontmost, or the next one behind another, for a walk through all of them.
+
+**SYNOPSIS**
+
+```zig
+fn FindWindowTitle(ib: *IntuitionBase, after: ?*Window, pattern: [*:0]const u8) ?*Window
+```
+
+**SINCE**
+
+1.132. LVO -572.
+
+**INPUTS**
+
+- `after` - the window found last, to go on from; null to start at the
+  front.
+- `pattern` - a title, in UTF-8, or a pattern of utility.library's:
+  `?` one character, `#?` any text, `(a|b)` either, `[a-z]` one of a
+  class, `~x` anything `x` is not, `'x` the character itself; `*` as
+  `#?` while `SetWildStar` makes it a wildcard.
+
+**RESULT**
+
+The first window after `after` whose title the pattern matches. Null
+when none does, when the pattern does not parse - IoErr
+`ERROR_BAD_TEMPLATE` for a process - or when there was no memory for
+it.
+
+**BEHAVIOR**
+
+The whole title has to match, and case does not count: the title and
+the pattern are compared by Unicode's simple case folding, as names
+are. "Shell" finds a window called "shell" but not "Shell 1";
+"Shell#?" finds both.
+
+Every screen of every display is looked through, the screens in their
+order, front to back, and on each its windows front to back as
+`NextWindow` walks them. The first answer is the frontmost window that
+matches; given back as `after`, each answer gives the next one, down
+to null. A window put away (`WA_Hidden`) is found like any other; a
+window without a title never is.
+
+**CONTEXT**
+
+- Waits: yes, for the screens' semaphore, and in `AllocVec`.
+- Interrupts: no.
+- Locks: no spinlock may be held.
+- Process: a Task will do; only a process gets the IoErr.
+
+**OWNERSHIP**
+
+The window is its opener's. It stays open only while the caller holds
+`LockIBase`, which also keeps the order still for a walk: `after` must
+be a window found under the same hold. Its number (`WA_Number`) finds
+it again with `FindWindowNumber` once the lock is let go.
+
+**NOTES**
+
+- The pattern is parsed at each call. A walk through many windows with
+  one pattern parses it once for each answer, which is little next to
+  the walk.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`NextWindow`, `FindWindowNumber`, `GetWindowAttrs`, `LockIBase`,
+utility.library's `ParsePatternNoCase`
+
+**EXAMPLES**
+
+```zig
+// The number of the frontmost shell window, to keep past the lock.
+const held = ib.LockIBase(0);
+defer ib.UnlockIBase(held);
+const window = ib.FindWindowTitle(null, "Shell#?") orelse return null;
+var number: usize = 0;
+ib.GetWindowAttrs(window, &[_]TagItem{ .{ .tag = WA_Number, .data = @intFromPtr(&number) }, .{} });
 ```
 
 ## FreeClass

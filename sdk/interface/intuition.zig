@@ -165,6 +165,7 @@ pub const LVO = struct {
     pub const ReturnActivation = libraries.lvo(139);
     pub const ScreenToBoard = libraries.lvo(140);
     pub const GetDeskPlace = libraries.lvo(141);
+    pub const FindWindowTitle = libraries.lvo(142);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -308,6 +309,7 @@ pub const Fn = struct {
     pub const ReturnActivation = *const fn (*IntuitionBase, *intuition.Window) callconv(.c) bool;
     pub const ScreenToBoard = *const fn (*IntuitionBase, *intuition.Screen, *rtg.RtgBoard) callconv(.c) bool;
     pub const GetDeskPlace = *const fn (*IntuitionBase, *rtg.RtgBoard, *intuition.screens.DeskPlace) callconv(.c) bool;
+    pub const FindWindowTitle = *const fn (*IntuitionBase, ?*intuition.Window, [*:0]const u8) callconv(.c) ?*intuition.Window;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -1175,5 +1177,13 @@ pub const IntuitionBase = opaque {
     /// desk - no screen on it, no monitor, or the board gone.
     pub fn GetDeskPlace(self: *IntuitionBase, board: *rtg.RtgBoard, place: *intuition.screens.DeskPlace) bool {
         return libraries.call(self, LVO.GetDeskPlace, Fn.GetDeskPlace, .{ board, place });
+    }
+
+    /// The open window whose title a pattern of utility.library's matches,
+    /// case not counted - the frontmost for null, else the next one behind
+    /// `after`, every screen front to back - or null. The caller holds
+    /// LockIBase to keep it open while it uses it.
+    pub fn FindWindowTitle(self: *IntuitionBase, after: ?*intuition.Window, pattern: [*:0]const u8) ?*intuition.Window {
+        return libraries.call(self, LVO.FindWindowTitle, Fn.FindWindowTitle, .{ after, pattern });
     }
 };
