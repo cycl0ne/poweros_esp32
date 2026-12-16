@@ -161,6 +161,7 @@ const HideControl = @import("window/hidecontrol.zig").HideControl;
 const ReturnActivation = @import("window/returnactivation.zig").ReturnActivation;
 const ScreenToBoard = @import("screen/screentoboard.zig").ScreenToBoard;
 const GetDeskPlace = @import("screen/getdeskplace.zig").GetDeskPlace;
+const FindWindowTitle = @import("window/findwindowtitle.zig").FindWindowTitle;
 
 /// Its functions, as the SDK has them (sdk/fd/intuition_lib.fd).
 const interface = sdk.interface.intuition;
@@ -298,6 +299,7 @@ const contract_files = [_][]const u8{
     @embedFile("window/returnactivation.zig"),
     @embedFile("screen/screentoboard.zig"),
     @embedFile("screen/getdeskplace.zig"),
+    @embedFile("window/findwindowtitle.zig"),
     @embedFile("window/getimsg.zig"),
     @embedFile("window/replyimsg.zig"),
     @embedFile("window/waitimsg.zig"),
@@ -744,6 +746,9 @@ fn lvoScreenToBoard(ib: *IntuitionBase, screen: *intuition.Screen, board: *sdk.r
 fn lvoGetDeskPlace(ib: *IntuitionBase, board: *sdk.rtg.RtgBoard, place: *intuition.screens.DeskPlace) callconv(.c) bool {
     return GetDeskPlace(ib, board, place);
 }
+fn lvoFindWindowTitle(ib: *IntuitionBase, after: ?*intuition.Window, pattern: [*:0]const u8) callconv(.c) ?*intuition.Window {
+    return @ptrCast(FindWindowTitle(ib, @ptrCast(@alignCast(after)), pattern));
+}
 
 pub const vectors = [_]*const anyopaque{
     vec(exec.libOpen),
@@ -889,6 +894,7 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoReturnActivation),
     vec(lvoScreenToBoard),
     vec(lvoGetDeskPlace),
+    vec(lvoFindWindowTitle),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------

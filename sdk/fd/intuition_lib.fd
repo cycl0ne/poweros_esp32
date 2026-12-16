@@ -468,4 +468,9 @@ bool ScreenToBoard(*intuition.Screen screen, *rtg.RtgBoard board)
 /// its top left in pixels and its size. False while it is not on the
 /// desk - no screen on it, no monitor, or the board gone.
 bool GetDeskPlace(*rtg.RtgBoard board, *intuition.screens.DeskPlace place)
+/// The open window whose title a pattern of utility.library's matches,
+/// case not counted - the frontmost for null, else the next one behind
+/// `after`, every screen front to back - or null. The caller holds
+/// LockIBase to keep it open while it uses it.
+?*intuition.Window FindWindowTitle(?*intuition.Window after, [*:0]const u8 pattern)
 ##end

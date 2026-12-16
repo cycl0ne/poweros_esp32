@@ -405,8 +405,10 @@ pub const LIBRARY_VERSION = 1;
 /// hover's hit test handed them to whatever the pointer passed over,
 /// which gave them up at the next event while the line went on showing
 /// its cursor.
-pub const LIBRARY_REVISION = 131;
-const BUILD_DATE = "11.12.2026";
+/// 132: FindWindowTitle - an open window found by its title or a pattern
+/// of utility.library's, case not counted, every screen front to back.
+pub const LIBRARY_REVISION = 132;
+const BUILD_DATE = "16.12.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++

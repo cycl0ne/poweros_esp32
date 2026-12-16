@@ -1818,6 +1818,19 @@ fn windowAttr(ib: *IntuitionBase, w: *intuition.Window, tag: utility.Tag) usize 
     return value;
 }
 
+/// A window of 40 by 30 called `title`, on `screen` or on the default one.
+fn openTitled(ib: *IntuitionBase, title: [*:0]const u8, screen: ?*intuition.Screen) ?*intuition.Window {
+    const wn = intuition.windows;
+    const tags = [_]TagItem{
+        .{ .tag = wn.WA_Width, .data = 40 },
+        .{ .tag = wn.WA_Height, .data = 30 },
+        .{ .tag = wn.WA_Title, .data = @intFromPtr(title) },
+        .{ .tag = if (screen == null) utility.TAG_IGNORE else wn.WA_CustomScreen, .data = @intFromPtr(screen) },
+        .{},
+    };
+    return ib.iface().OpenWindowTagList(&tags);
+}
+
 /// Every message waiting on a window's port, replied, as their classes in
 /// the order they came.
 fn drainClasses(ib: *IntuitionBase, w: *intuition.Window, out: []u32) usize {
@@ -2504,6 +2517,69 @@ test "windows: a number each, never given again, found while the window is open"
     it.CloseWindow(third);
     it.CloseWindow(second);
     try testing.expectEqual(@as(?*intuition.Window, null), it.FindWindowNumber(@intCast(second_number)));
+    try testing.expect(it.CloseScreen(screen));
+    display.down(ib);
+    try tearDown(ib);
+}
+
+test "windows: found by a title or a pattern of it, case not counted, front to back across the screens (FindWindowTitle)" {
+    const ib = try setUp();
+    defer kexec.deinit();
+    const wn = intuition.windows;
+    const sc = intuition.screens;
+    const display = try Display.up(ib);
+    const it = ib.iface();
+    const none: ?*intuition.Window = null;
+
+    // Each opened in front of the last: front to back the untitled one,
+    // Notepad, Shell 2, Shell 1 - and on a screen behind, Shell 3.
+    const shell_1 = openTitled(ib, "Shell 1", null).?;
+    const shell_2 = openTitled(ib, "Shell 2", null).?;
+    const notepad = openTitled(ib, "Notepad", null).?;
+    const untitled = it.OpenWindowTagList(&[_]TagItem{
+        .{ .tag = wn.WA_Width, .data = 40 },
+        .{ .tag = wn.WA_Height, .data = 30 },
+        .{},
+    }).?;
+    const screen: *intuition.Screen = @ptrFromInt(windowAttr(ib, shell_1, wn.WA_Screen));
+    const behind = it.OpenScreenTagList(&[_]TagItem{ .{ .tag = sc.SA_Behind, .data = 1 }, .{} }).?;
+    const shell_3 = openTitled(ib, "Shell 3", behind).?;
+
+    const held = it.LockIBase(0);
+    // A pattern walks every match: the frontmost first, then each one
+    // behind it, then the screen behind.
+    try testing.expectEqual(@as(?*intuition.Window, shell_2), it.FindWindowTitle(null, "shell#?"));
+    try testing.expectEqual(@as(?*intuition.Window, shell_1), it.FindWindowTitle(shell_2, "shell#?"));
+    try testing.expectEqual(@as(?*intuition.Window, shell_3), it.FindWindowTitle(shell_1, "shell#?"));
+    try testing.expectEqual(none, it.FindWindowTitle(shell_3, "shell#?"));
+    // A plain title, case not counted, the whole of it.
+    try testing.expectEqual(@as(?*intuition.Window, notepad), it.FindWindowTitle(null, "NOTEPAD"));
+    try testing.expectEqual(none, it.FindWindowTitle(null, "Shell"));
+    try testing.expectEqual(@as(?*intuition.Window, shell_1), it.FindWindowTitle(null, "shell (1|9)"));
+    try testing.expectEqual(@as(?*intuition.Window, shell_3), it.FindWindowTitle(null, "shell [3-9]"));
+    // Every window with a title, the one without never.
+    var count: usize = 0;
+    var found = it.FindWindowTitle(null, "#?");
+    while (found) |window| : (found = it.FindWindowTitle(window, "#?")) {
+        try testing.expect(window != untitled);
+        count += 1;
+    }
+    try testing.expectEqual(@as(usize, 4), count);
+    // A pattern that does not parse finds nothing.
+    try testing.expectEqual(none, it.FindWindowTitle(null, "(Shell"));
+    it.UnlockIBase(held);
+
+    // A window put away is open still, and found.
+    it.HideWindow(notepad);
+    try testing.expectEqual(@as(?*intuition.Window, notepad), it.FindWindowTitle(null, "notepad"));
+
+    it.CloseWindow(shell_3);
+    try testing.expect(it.CloseScreen(behind));
+    it.CloseWindow(untitled);
+    it.CloseWindow(notepad);
+    it.CloseWindow(shell_2);
+    it.CloseWindow(shell_1);
+    try testing.expectEqual(none, it.FindWindowTitle(null, "#?"));
     try testing.expect(it.CloseScreen(screen));
     display.down(ib);
     try tearDown(ib);

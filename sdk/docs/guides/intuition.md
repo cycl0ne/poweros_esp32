@@ -511,6 +511,13 @@ if (ib.WindowUnderPointer()) |under| {
   gives the frontmost window of the front screen of the pointer's
   display, a window gives the one immediately behind it, and null again
   ends the walk.
+- `FindWindowTitle(after, pattern)` finds a window by its title: the
+  whole title, case not counted, or a pattern of utility.library's
+  (`Shell#?`, `(Notepad|MultiView)#?`; `*` while `SetWildStar` makes it a
+  wildcard). Null for `after` gives the frontmost match, a window the
+  next one behind it; every screen is looked through, front to back, and
+  a window without a title is never found. The number (`WA_Number`)
+  keeps what it found past the lock.
 - `FrontScreen` is the front screen of the display the pointer is on.
 - `WA_Task` is the task that opened a window, read with `GetWindowAttrs`:
   which program a window belongs to. A `dos.Process` says so in its node
