@@ -185,8 +185,8 @@ const looks = intuition.style;
 const Pen = graphics.Pen;
 
 pub const COMMAND_NAME = "Prefs";
-const VERSION = "1.34";
-const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (15.12.2026)\r\n";
+const VERSION = "1.35";
+const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (16.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 /// What the screen's bar says while one of its windows is active.
 const SCREEN_TITLE = COMMAND_NAME ++ " " ++ VERSION;
@@ -2459,7 +2459,11 @@ fn buttonLooks(colour: Pen) [4]TagItem {
 }
 
 /// `colour` at `opacity` percent over `under`, both `0xRRGGBB`.
-fn mixed(colour: Pen, under: Pen, opacity: u32) Pen {
+///
+/// Kept out of line: inlined into `showCaptionPreview`, whose colours are
+/// constants, its channels fold into a load of 0xFFFFFF that the S3's
+/// compiler cannot select, and the build stops there.
+noinline fn mixed(colour: Pen, under: Pen, opacity: u32) Pen {
     const a = @min(opacity, 100);
     var out: Pen = 0;
     var shift: u5 = 0;
@@ -2545,11 +2549,11 @@ fn firstFamily(family: []const u8, into: []u8) []const u8 {
 /// as html.library takes them; null for a family's own name.
 fn genericFamily(name: []const u8) ?u32 {
     const generics = [_]struct { []const u8, u32 }{
-        .{ "serif", diskfont.GENERIC_SERIF },          .{ "ui-serif", diskfont.GENERIC_SERIF },
-        .{ "fangsong", diskfont.GENERIC_SERIF },       .{ "sans-serif", diskfont.GENERIC_SANS },
-        .{ "system-ui", diskfont.GENERIC_SANS },       .{ "ui-sans-serif", diskfont.GENERIC_SANS },
-        .{ "ui-rounded", diskfont.GENERIC_SANS },      .{ "monospace", diskfont.GENERIC_MONO },
-        .{ "ui-monospace", diskfont.GENERIC_MONO },    .{ "cursive", diskfont.GENERIC_CURSIVE },
+        .{ "serif", diskfont.GENERIC_SERIF },       .{ "ui-serif", diskfont.GENERIC_SERIF },
+        .{ "fangsong", diskfont.GENERIC_SERIF },    .{ "sans-serif", diskfont.GENERIC_SANS },
+        .{ "system-ui", diskfont.GENERIC_SANS },    .{ "ui-sans-serif", diskfont.GENERIC_SANS },
+        .{ "ui-rounded", diskfont.GENERIC_SANS },   .{ "monospace", diskfont.GENERIC_MONO },
+        .{ "ui-monospace", diskfont.GENERIC_MONO }, .{ "cursive", diskfont.GENERIC_CURSIVE },
         .{ "fantasy", diskfont.GENERIC_FANTASY },
     };
     for (generics) |g| {
