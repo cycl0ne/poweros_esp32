@@ -56,6 +56,7 @@ const grammar = @import("grammar.zig");
 const properties = @import("properties.zig");
 const computed = @import("computed.zig");
 const fontrules = @import("fontrules.zig");
+const counter_styles = @import("counter_styles.zig");
 const custom = @import("custom.zig");
 const intern = @import("intern.zig");
 const element = @import("element.zig");
@@ -1891,6 +1892,9 @@ pub const Cascade = struct {
     /// `@font-palette-values` that hold, read when the sheets are put in
     /// order (1.12).
     font_rules: fontrules.FontRules,
+    /// The sheets' `@counter-style` rules that hold and the predefined
+    /// styles, worked out as they are asked for (1.41).
+    counter_rules: counter_styles.Rules,
     groups: Groups = .{},
     sheets: List(*Sheet) = .{},
     /// Selector lists on their own whose look-ahead questions the walk
@@ -1970,6 +1974,7 @@ pub const Cascade = struct {
             .arena = .{ .backing = m },
             .kept = .{ .table = tables },
             .font_rules = fontrules.FontRules.init(m),
+            .counter_rules = counter_styles.Rules.init(m),
             .names = .{ .memory = m },
             .walk = undefined,
             .ahead = .{ .gathered = .{ .stack = .{ .backing = m, .piece = Gathered.piece } } },
@@ -1994,6 +1999,7 @@ pub const Cascade = struct {
         c.ahead.jobs.deinit(m);
         c.index.deinit(m);
         c.font_rules.clear();
+        c.counter_rules.clear();
         c.groups.deinit(c.tables);
         c.custom_groups.deinit(c.tables);
         c.custom_maps.deinit(c.tables);
@@ -2568,6 +2574,7 @@ pub const Cascade = struct {
         for (c.added.items()) |standalone| try c.ask(&standalone.list, null);
         try c.register();
         try c.readFontRules();
+        c.counter_rules.clear();
         c.index.built = true;
     }
 
@@ -2723,6 +2730,34 @@ pub const Cascade = struct {
         try c.build();
         if (index >= c.font_rules.faces.len) return null;
         return &c.font_rules.faces.items()[index];
+    }
+
+    /// The counter style `name` names (1.41): the strongest of the
+    /// sheets' `@counter-style` rules of the name that holds and that its
+    /// system can do with, else the predefined style; the anonymous
+    /// style of a `symbols()` function; null for a name nothing defines.
+    /// Kept until the sheets are put in order again.
+    pub fn counterStyle(c: *Cascade, name: []const u8) Error!?*const css.CounterStyle {
+        try c.build();
+        if (!c.counter_rules.gathered) try c.gatherCounterRules();
+        return c.counter_rules.style(name);
+    }
+
+    /// The sheets' `@counter-style` rules that hold, in their order, each
+    /// with its origin's and its layer's strength, as `keyframesOf` ranks
+    /// them; a shadow tree's are left out, as the fonts' are.
+    fn gatherCounterRules(c: *Cascade) Error!void {
+        for (c.index.occurrences.items()) |*occurrence| {
+            if (!occurrence.active or occurrence.tree != 0) continue;
+            for (occurrence.sheet.kept.items()) |*rule| {
+                if (rule.kind != .counter_style) continue;
+                if (!c.conditionsHold(occurrence, rule.condition)) continue;
+                const layer_node = if (rule.layer == none) occurrence.base_layer else c.index.layer_map.items()[occurrence.layer_map + rule.layer];
+                const rank = (@as(u32, @intFromEnum(occurrence.origin)) << 16) | c.index.layers.items()[layer_node].rank;
+                try c.counter_rules.add(&occurrence.sheet.declared.values, rule.prelude, rule.block, rank);
+            }
+        }
+        c.counter_rules.gathered = true;
     }
 
     /// A sheet placed: its imports first, then its own rules. `tree_of`
@@ -6720,5 +6755,8 @@ test {
     _ = @import("tests/ruby_overhang.zig");
     _ = @import("tests/spacing_trim.zig");
     _ = @import("tests/text_justify.zig");
+    _ = @import("tests/text_box.zig");
     _ = @import("tests/font_script.zig");
+    _ = @import("tests/counter_styles.zig");
+    _ = @import("tests/review33b.zig");
 }

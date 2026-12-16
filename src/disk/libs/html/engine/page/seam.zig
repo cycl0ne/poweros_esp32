@@ -72,6 +72,12 @@ pub const Metrics = struct {
     /// The heights of a lower-case x and of a capital.
     x_height: i32 = 0,
     cap_height: i32 = 0,
+    /// The same on the nearest 64th, the half up - not down to one -, as
+    /// Blink takes them for `text-box-edge: ex` and `cap`
+    /// (`LayoutUnit::FromFloatRound`, since 1.71); 0 where the font tells
+    /// none (`edgeOf`).
+    ex_edge: i32 = 0,
+    cap_edge: i32 = 0,
     /// How far below the baseline an underline's top is, and how thick
     /// it is.
     underline_offset: i32 = 0,
@@ -119,6 +125,15 @@ pub const Metrics = struct {
         return .{ above, size - above };
     }
 };
+
+/// `units` of a font's own, of `units_per_em` to the em, at an em of
+/// `em` 64ths, on the nearest 64th, the half up (`Metrics.ex_edge`,
+/// `cap_edge`, since 1.71); 0 for none.
+pub fn edgeOf(units: i32, em: i32, units_per_em: i32) i32 {
+    if (units <= 0 or units_per_em <= 0 or em <= 0) return 0;
+    const scaled = @as(i64, units) * em;
+    return @intCast(@min(@divFloor(2 * scaled + units_per_em, 2 * @as(i64, units_per_em)), std.math.maxInt(i32) / 2));
+}
 
 /// The part of an em of `size` 64ths above the baseline of a font whose
 /// typographic line is `ascender` up and `descender` (negative) down,
@@ -932,6 +947,13 @@ pub const Styler = struct {
         /// False where the cascade cannot. Without it, a track's own
         /// sheets are passed over (`cues.zig`).
         attachCueSheets: ?*const fn (context: *anyopaque, cascade: *css.Cascade, sheets: []const *css.Sheet) bool = null,
+        /// The counter style `name` names for the cascade - a page's
+        /// `@counter-style`, a predefined style, a `symbols()` - into
+        /// `found`, null for a name nothing defines (`decimal`)
+        /// (css.library 1.41's `CounterStyle`, since 1.71). False where
+        /// the cascade cannot tell. Without it, or false, the styles are
+        /// those `counters.zig` knows its own.
+        counterStyle: ?*const fn (context: *anyopaque, cascade: *css.Cascade, name: [*:0]const u8, found: *?*const css.CounterStyle) bool = null,
     };
 };
 
@@ -990,6 +1012,8 @@ pub const Fixed = struct {
             .line_gap = @divTrunc(size * f.gap, unit),
             .x_height = roundPixels(@divTrunc(size, 2)),
             .cap_height = ascent,
+            .ex_edge = roundPixels(@divTrunc(size, 2)),
+            .cap_edge = ascent,
             .underline_offset = roundPixels(@divTrunc(size, 10)),
             .underline_thickness = unit,
             .strikeout_offset = roundPixels(@divTrunc(size * 3, 10)),

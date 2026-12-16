@@ -1899,11 +1899,13 @@ pub fn drawWidget(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, w: Wi
             const points: Points = if (w.column != .across)
                 (if (w.checked) (if (w.column == .leftward) .left else .right) else if (w.rtl) .up else .down)
             else if (w.checked) .down else if (w.rtl) .left else .right;
+            // Blink's corners (`GetCanonicalDisclosurePath`, since
+            // html.library 1.71).
             const pts: [3][2]f32 = switch (points) {
-                .down => .{ .{ 0, 0.1 }, .{ 1, 0.1 }, .{ 0.5, 0.97 } },
-                .up => .{ .{ 0, 0.9 }, .{ 1, 0.9 }, .{ 0.5, 0.03 } },
-                .left => .{ .{ 0.9, 0 }, .{ 0.03, 0.5 }, .{ 0.9, 1 } },
-                .right => .{ .{ 0.1, 0 }, .{ 0.97, 0.5 }, .{ 0.1, 1 } },
+                .down => .{ .{ 0, 0.07 }, .{ 0.5, 0.93 }, .{ 1, 0.07 } },
+                .up => .{ .{ 0, 0.93 }, .{ 0.5, 0.07 }, .{ 1, 0.93 } },
+                .left => .{ .{ 1, 0 }, .{ 0.14, 0.5 }, .{ 1, 1 } },
+                .right => .{ .{ 0, 0 }, .{ 0.86, 0.5 }, .{ 0, 1 } },
             };
             vb.ClearPath(path);
             vb.MoveTo(path, x + pts[0][0] * w.width, y + pts[0][1] * w.height);

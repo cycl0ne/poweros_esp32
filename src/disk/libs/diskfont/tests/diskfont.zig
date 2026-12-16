@@ -100,7 +100,7 @@ pub const Rig = struct {
     /// Memory for a test of a large file: the disk's copy of it and the
     /// one diskfont.library reads come out of this, being the region
     /// MEMF_ANY tries first. Given back, whole, by `deinit`.
-    fn lend(rig: *Rig) !void {
+    pub fn lend(rig: *Rig) !void {
         rig.region = rig.sysLib().AddMemList(lent.len, exec.MEMF_ANY, 0, &lent, "lent") orelse return error.NoRegion;
     }
 

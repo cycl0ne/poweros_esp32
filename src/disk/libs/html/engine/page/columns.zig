@@ -82,6 +82,7 @@ const flow = @import("flow.zig");
 const flex = @import("flex.zig");
 const position = @import("position.zig");
 const float_mod = @import("float.zig");
+const text_box = @import("text_box.zig");
 
 const Box = box_mod.Box;
 const Layout = flow.Layout;
@@ -237,6 +238,10 @@ const Mark = enum(u8) {
     widowed,
     lined_widowed,
     row,
+    /// Between two boxes in a flow, the one before it ending at its last
+    /// line trimmed (`text_box.endCut`), which it is made to where the
+    /// column ends at it (`text_box.trimAtEnd`; 1.71's review).
+    trimmed,
 
     fn aboveLine(m: Mark) bool {
         return m == .lined or m == .lined_widowed;
@@ -255,7 +260,7 @@ comptime {
 /// A break taken: where its column ends, where what follows it begins -
 /// the box that does, where it begins above the end (`Break.from`) -,
 /// and how far down what is left in the column overflows (`Break.keep`).
-const Cut = struct { end: i32, start: i32, from: ?*Box = null, keep: i32 = std.math.minInt(i32) };
+const Cut = struct { end: i32, start: i32, from: ?*Box = null, keep: i32 = std.math.minInt(i32), trims: bool = false };
 
 /// What the breaks inside a box are under: whether a box around it, or
 /// it, avoids a break in it, and the room the boxes around it that
@@ -263,9 +268,11 @@ const Cut = struct { end: i32, start: i32, from: ?*Box = null, keep: i32 = std.m
 const Under = struct { avoid: bool = false, reserve: i32 = 0, within: i32 = std.math.maxInt(i32) };
 
 /// What the breaks inside `c`, its border box `cy` down the container's,
-/// are under, inside a box whose are `u`.
+/// are under, inside a box whose are `u` - none of an anonymous block's
+/// own (`ownStyle`).
 fn under(u: Under, c: *const Box, cy: i32) Under {
     var v = u;
+    if (!ownStyle(c)) return v;
     if (avoidsInside(c.style.columns.break_inside)) v.avoid = true;
     if (c.style.columns.decoration_clone) {
         v.reserve +|= c.border[bottom] +| c.padding[bottom];
@@ -529,6 +536,13 @@ fn layOnce(l: *Layout, box: *Box, inner: flow.Containing, known: ?i32, most: ?i3
     cb.span_width = room;
     cb.span_x = inner.bfc_x;
     const laid = try flow.layoutFlow(l, box, cb);
+    // Its flow broken where what is positioned relatively in it is
+    // without its offset, each offset again after (`unshift`).
+    var rel: List(box_mod.Rel) = .{};
+    defer rel.deinit(l.memory);
+    if (!box.frame.vertical()) try unshift(l, &rel, box);
+    var reshifted = false;
+    defer if (!reshifted) reshift(rel.items());
     var spanners: List(*Box) = .{};
     defer spanners.deinit(l.memory);
     try spannersIn(l, &spanners, box);
@@ -705,9 +719,20 @@ fn layOnce(l: *Layout, box: *Box, inner: flow.Containing, known: ?i32, most: ?i3
         @memcpy(kept.gaps, gaps.items());
     }
     kept.overflows = set.overflows;
+    reshift(rel.items());
+    reshifted = true;
+    if (rel.len > 0) {
+        std.sort.heap(box_mod.Rel, rel.items(), {}, relBefore);
+        kept.rel = l.pool.alloc(box_mod.Rel, rel.len) orelse return error.OutOfMemory;
+        @memcpy(kept.rel, rel.items());
+    }
     box.multicol = kept;
-    // Its last line's baseline where it is shown.
-    if (box.last_baseline) |b| box.last_baseline = b +| box_mod.shiftOf(kept, 0, b)[1];
+    // Its last line's baseline where it is shown - where the breaks moved
+    // it in the flow (since 1.71: not where it was before them).
+    if (box.last_baseline != null) {
+        const b = flow.lastBaselineIn(box) orelse box.last_baseline.?;
+        box.last_baseline = b +| box_mod.shiftOf(kept, 0, b)[1];
+    }
     const held = if (wrapped != null) wrapped_held else if (last_given) last_shown +| set.used -| y0 else shown -| y0;
     return .{ .height = shown -| y0, .empty = false, .held = held };
 }
@@ -747,6 +772,40 @@ fn inColumns(box: *const Box) bool {
     return false;
 }
 
+/// The boxes in the flow of the multi-column container `box` positioned
+/// relatively - or put out of an inline box positioned so -, not those in
+/// a multi-column container in it, nor what is positioned absolutely:
+/// each moved back to where the flow put it, and into `list` with how far
+/// (`box.Rel`) - its flow broken so, as Blink fragments a flow before it
+/// offsets what is in it, each shown in the column the flow puts it in,
+/// moved from there as far (`reshift`, `box.relDown`): a block after a
+/// break that begins a column below its top - above it, for an offset
+/// up -, where it would be at the top (text-box-trim-multicol-004/009-
+/// ref), and the line after one moved down to below the column's end
+/// pushed to the next (text-box-trim-multicol-007-ref; since 1.71's
+/// review).
+fn unshift(l: *Layout, list: *List(box_mod.Rel), box: *Box) Error!void {
+    var child = box.first;
+    while (child) |c| : (child = c.next) {
+        if (c.kind != .block or c.out.absolutely()) continue;
+        const dy = offsetDown(l, c, box);
+        if (dy != 0) {
+            c.y -|= dy;
+            try list.append(l.memory, .{ .box = c, .dy = dy });
+        }
+        if (!c.flags.multicol) try unshift(l, list, c);
+    }
+}
+
+/// What `unshift` moved, moved where it is positioned again.
+fn reshift(list: []const box_mod.Rel) void {
+    for (list) |r| @constCast(r.box).y +|= r.dy;
+}
+
+fn relBefore(_: void, a: box_mod.Rel, b: box_mod.Rel) bool {
+    return @intFromPtr(a.box) < @intFromPtr(b.box);
+}
+
 /// How far down a box in a flow - `cb` the block whose flow it is in -
 /// is from where the flow put it: positioned relatively, or put out of
 /// an inline box positioned so (`flow.flowTop`).
@@ -779,25 +838,7 @@ fn gather(l: *Layout, list: *List(Break), box: *const Box, floated: ?*bool) Erro
     var seen: Seen = .{};
     defer seen.deinit(l);
     try collect(l, list, box, 0, .{}, &seen);
-    // What overflows a box, where no box in the flow it overflows into
-    // is that may not break there (since 1.56).
-    for (seen.spill.items()) |b| {
-        if (b.slack == 0 and !strictlyIn(seen.blocked.items(), b.end)) try list.append(l.memory, b);
-    }
-    const blocked = try joinStretches(l, seen.blocked.items());
-    for (seen.spill.items()) |b| {
-        if (b.slack == 0) continue;
-        const first = list.len;
-        try uncovered(l, list, blocked, b.end, b.end +| b.slack);
-        for (list.items()[first..]) |*k| {
-            const at = k.end;
-            const slack = k.slack;
-            k.* = b;
-            k.end = at;
-            k.start = at;
-            k.slack = slack;
-        }
-    }
+    try spilled(l, list, &seen);
     var floats: List(Floated) = .{};
     defer floats.deinit(l.memory);
     var scratch: List(Break) = .{};
@@ -858,6 +899,45 @@ fn gather(l: *Layout, list: *List(Break), box: *const Box, floated: ?*bool) Erro
     return true;
 }
 
+/// What overflows a box (`Seen.spill`) into `list`, where no box in the
+/// flow it overflows into is that may not break there (since 1.56).
+fn spilled(l: *Layout, list: *List(Break), seen: *Seen) Error!void {
+    // Nothing overflows: the stretches blocked not sorted for nothing,
+    // for each item a column's breaks are looked for in (1.71's review).
+    if (seen.spill.len == 0) return;
+    for (seen.spill.items()) |b| {
+        if (b.slack == 0 and !strictlyIn(seen.blocked.items(), b.end)) try list.append(l.memory, b);
+    }
+    const blocked = try joinStretches(l, seen.blocked.items());
+    for (seen.spill.items()) |b| {
+        if (b.slack == 0) continue;
+        const first = list.len;
+        try uncovered(l, list, blocked, b.end, b.end +| b.slack);
+        for (list.items()[first..]) |*k| {
+            const at = k.end;
+            const slack = k.slack;
+            k.* = b;
+            k.end = at;
+            k.start = at;
+            k.slack = slack;
+        }
+    }
+}
+
+/// The places the flow in a box side by side with others - an item, a
+/// cell, a float -, its border box `cy` down, may break (`collect`), what
+/// overflows a box in it breaking it only where no box in the flow it
+/// overflows into may not break, as the container's flow is broken
+/// (`gather`): a break in a box that overflows its block above one that
+/// avoids breaks is no break there (single-line-row-flex-fragmentation-
+/// 039; since 1.71).
+fn collectIn(l: *Layout, list: *List(Break), c: *const Box, cy: i32, u: Under) Error!void {
+    var seen: Seen = .{ .cover = false };
+    defer seen.deinit(l);
+    try collect(l, list, c, cy, u, &seen);
+    try spilled(l, list, &seen);
+}
+
 /// What collecting the breaks of a multi-column container's flow sees
 /// (`collect`): the stretches lines and boxes that do not break take
 /// (`covered`); those of the boxes in the flow it may not break inside -
@@ -868,6 +948,11 @@ const Seen = struct {
     covered: List([2]i32) = .{},
     blocked: List([2]i32) = .{},
     spill: List(Break) = .{},
+    /// Whether `covered` is kept: not where what overflows alone is
+    /// looked for (`collectIn`), a stretch for each line - 2,000 flex
+    /// containers in 60 columns laid out 14 % slower for them (1.71's
+    /// review).
+    cover: bool = true,
 
     fn deinit(s: *Seen, l: *Layout) void {
         s.covered.deinit(l.memory);
@@ -970,9 +1055,15 @@ pub fn lowestIn(box: *const Box, oy: i32) i32 {
     while (child) |c| : (child = c.next) {
         if (c.kind != .block or c.out != .none or c.flags.clamped) continue;
         low = @max(low, oy +| c.y +| c.height);
-        if (breakable(c)) low = @max(low, lowestIn(c, oy +| c.y));
+        if (breakable(c) and !clipsDown(c)) low = @max(low, lowestIn(c, oy +| c.y));
     }
     return low;
+}
+
+/// Whether a box cuts what overflows it down off (`overflow-y` `clip`;
+/// `hidden` scrolls, monolithic): what does, not broken past its end.
+fn clipsDown(c: *const Box) bool {
+    return c.flags.clips and c.style.box.overflow_y != .visible;
 }
 
 /// How far down the border box of `box`, its border box `oy` down the
@@ -1902,12 +1993,25 @@ const Set = struct {
                 }
                 row_violated = true;
             }
-            const c = Cut{ .end = at.end +| lift, .start = at.start +| lift, .from = at.from, .keep = at.keep +| lift };
+            const c = Cut{ .end = at.end +| lift, .start = at.start +| lift, .from = at.from, .keep = at.keep +| lift, .trims = at.trims };
             if (check_lifted and !fresh) try s.checkLifted(t, to, fit, h, c, spanner, all[first..], lift);
             used = @max(used, @min(h, c.end -| t));
-            const next = @max(@max(t +| h, c.end), c.keep);
+            const held = @max(@max(t +| h, c.end), c.keep);
+            // The line the next column begins with trimmed at its start
+            // (`text-box-trim`, since 1.71): what follows higher by as
+            // much, the column beginning at its trimmed top
+            // (`text_box.zig`).
+            const trim_cut = text_box.startCut(l, s.box, c.start);
+            const next = text_box.columnStart(held, c.start, trim_cut);
+            const dest = next -| trim_cut;
             var pusher = Pusher{ .l = l, .top = t, .over = next -| (t +| h), .gaps = s.gaps, .from = c.from, .end = if (spanner != null) to else std.math.maxInt(i32), .multicol = s.box, .pushed = s.pushed, .floats = s.floated, .fresh = s.shift, .waits = &s.waits };
-            const moved = try pusher.inside(s.box, 0, c.start, next, t +| h);
+            const moved = try pusher.inside(s.box, 0, c.start, dest, t +| h);
+            text_box.trimMoved(s.box, dest, trim_cut);
+            // The block before it ending at its last line trimmed.
+            if (c.trims) text_box.trimAtEnd(l, s.box, c.end, t +| h);
+            // Or one it begins with after a break before a block, trimmed
+            // where it is, what follows it higher (1.71's review).
+            const pulled = if (trim_cut == 0) text_box.trimAtStart(l, s.box, next) else 0;
             if (pusher.pushed_any) {
                 if (s.again) |again| again.* = true;
             }
@@ -1918,17 +2022,17 @@ const Set = struct {
                 nested = true;
             }
             if (k_col +| 1 == (cap orelse s.shape.count)) leave = col_short;
-            s.shift +|= moved.after;
-            try s.column(k_col, t, next, next, shown, h);
+            s.shift +|= moved.after -| pulled;
+            try s.column(k_col, t, next, held, shown, h);
             t = next;
             k_col +|= 1;
-            const pushed = next -| c.start;
-            if (simple and pusher.plain and moved.after == pushed and c.start >= c.end) {
+            const pushed = dest -| c.start;
+            if (pulled == 0 and simple and pusher.plain and moved.after == pushed and c.start >= c.end) {
                 lift +|= pushed;
                 to = @max(t, to +| pushed);
                 fit = @max(t, fit +| pushed);
                 fresh = false;
-            } else if (simple and pusher.uniform and c.start >= c.end and pusher.dirty != null and
+            } else if (pulled == 0 and simple and pusher.uniform and c.start >= c.end and pusher.dirty != null and
                 try s.mend(&breaks, &first, lift +| moved.after, pusher.dirty.?))
             {
                 // A row of boxes side by side broken, all else after the
@@ -2221,7 +2325,7 @@ const Set = struct {
         defer again.deinit(l.memory);
         var prev: ?Row = null;
         while (i < all.len and d.oy +| all[i].y < d.bottom) {
-            const r = rowAt(all, i);
+            const r = rowAt(d.box, all, i);
             for (all[r.first..r.end]) |c| {
                 const cy = d.oy +| c.y;
                 if (c.part == .cell and c.cell.rows > 1) return false;
@@ -2237,7 +2341,7 @@ const Set = struct {
         if (i < all.len) {
             const n = d.next orelse return false;
             if (d.oy +| all[i].y != n) return false;
-            try rowsBetween(l, &again, all, p, rowAt(all, i), d.oy, u);
+            try rowsBetween(l, &again, all, p, rowAt(d.box, all, i), d.oy, u);
         } else if (d.next != null) return false;
         for (again.items()) |*b| {
             if (b.reach > b.end) return false;
@@ -2641,7 +2745,7 @@ fn nextCut(breaks: []const Break, from_i: usize, s: i32, to: i32, h: i32, strict
     else
         return if (strict) .never else .fits;
     const b = breaks[take];
-    var cut = Cut{ .end = b.end, .start = b.start, .from = b.from, .keep = b.keep };
+    var cut = Cut{ .end = b.end, .start = b.start, .from = b.from, .keep = b.keep, .trims = b.mark == .trimmed };
     if (b.slack > 0) {
         const at = if (take == best) best_at else if (take == kept) kept_at else if (take == avoided) avoided_at else b.end;
         cut = .{ .end = at, .start = at };
@@ -2690,16 +2794,38 @@ fn higher(_: void, a: *Box, b: *Box) bool {
 /// `bottom` down it.
 const Row = struct { first: usize, end: usize, top: i32, bottom: i32 };
 
-/// The row of `items` that begins with the one at `first`: it and those
-/// after it that begin above where the row reaches.
-fn rowAt(items: []const *Box, first: usize) Row {
+/// The row of `items` of `box` that begins with the one at `first`: it
+/// and those after it that begin above where the row reaches. A flex
+/// container's: a flex line - all its items where it is single-line -,
+/// from the top of its items' margin boxes to their bottom, as Chrome 159
+/// breaks a flex line, an item's margins kept with it (since 1.71).
+fn rowAt(box: *const Box, items: []const *Box, first: usize) Row {
+    const line = flexLine(box);
     const a = items[first];
-    var r = Row{ .first = first, .end = first +| 1, .top = a.y, .bottom = a.y +| a.height };
-    while (r.end < items.len and items[r.end].y < r.bottom) : (r.end +|= 1) {
+    var r = Row{ .first = first, .end = first +| 1, .top = rowTop(a, line), .bottom = rowBottom(a, line) };
+    const single = line and (box.style.layout.flex_wrap == .nowrap or box.style.layout.webkit_box);
+    while (r.end < items.len and (single or rowTop(items[r.end], line) < r.bottom)) : (r.end +|= 1) {
         const c = items[r.end];
-        r.bottom = @max(r.bottom, c.y +| c.height);
+        r.top = @min(r.top, rowTop(c, line));
+        r.bottom = @max(r.bottom, rowBottom(c, line));
     }
     return r;
+}
+
+/// Whether the rows of the boxes side by side in `box` are flex lines
+/// (`rowAt`): a row of flex items.
+fn flexLine(box: *const Box) bool {
+    return box_mod.isFlexContainer(box) and lieOf(box) == .rows;
+}
+
+/// Where a box in a row begins and ends down its box (`rowAt`): its
+/// margin box in a flex line, else its border box.
+fn rowTop(c: *const Box, line: bool) i32 {
+    return if (line) c.y -| @max(0, c.margin[top]) else c.y;
+}
+
+fn rowBottom(c: *const Box, line: bool) i32 {
+    return if (line) c.y +| c.height +| @max(0, c.margin[bottom]) else c.y +| c.height;
 }
 
 /// The places the flow in `box` may break, its border box `oy` down the
@@ -2734,11 +2860,15 @@ fn collect(l: *Layout, list: *List(Break), box: *const Box, oy: i32, u: Under, s
         // leaves above its first line no room to break in, as Chrome 158
         // breaks no row there (since 1.57).
         const aligned = if (box.part == .cell) box.cell.aligned else 0;
+        // Where its lines end trimmed at a column's end (`text-box-trim`).
+        const end_edge = text_box.endEdgeOf(l, box);
         var prev: ?box_mod.Line = null;
         var index: u32 = 0;
         for (shown, 0..) |ln, k| {
             if (ln.height <= 0) continue;
-            if (seen) |sn| try sn.covered.append(l.memory, .{ cy +| ln.top, cy +| ln.top +| ln.height });
+            if (seen) |sn| {
+                if (sn.cover) try sn.covered.append(l.memory, .{ cy +| ln.top, cy +| ln.top +| ln.height });
+            }
             // Above a line floats push down, room the break may be
             // anywhere in, as Chrome 158 breaks it (since 1.56).
             const above = if (prev) |p| cy +| p.top +| p.height else cy +| aligned;
@@ -2767,9 +2897,11 @@ fn collect(l: *Layout, list: *List(Break), box: *const Box, oy: i32, u: Under, s
                 }
             }
             const ow_alone = ow and !u.avoid;
-            if (cy +| ln.top > above) try list.append(l.memory, .{ .end = above, .start = above, .slack = cy +| ln.top -| above, .mark = if (widowed) .lined_widowed else .lined, .avoid = avoid, .reserve = u.reserve, .within = u.within, .orphan_top = orphan_top, .ow = ow_alone, .few = few });
-            if (prev) |p| try list.append(l.memory, .{
-                .end = cy +| p.top +| p.height,
+            const room: ?Break = if (cy +| ln.top > above) .{ .end = above, .start = above, .slack = cy +| ln.top -| above, .mark = if (widowed) .lined_widowed else .lined, .avoid = avoid, .reserve = u.reserve, .within = u.within, .orphan_top = orphan_top, .ow = ow_alone, .few = few } else null;
+            const pair: ?Break = if (prev) |p| .{
+                // Its line before trimmed at a column's end
+                // (`text-box-trim`, since 1.71).
+                .end = cy +| p.top +| p.height -| text_box.cutAt(p, end_edge),
                 .start = cy +| ln.top,
                 .avoid = avoid,
                 .reserve = u.reserve,
@@ -2778,14 +2910,29 @@ fn collect(l: *Layout, list: *List(Break), box: *const Box, oy: i32, u: Under, s
                 .ow = ow_alone,
                 .few = few,
                 .mark = if (widowed) .widowed else .none,
-            });
+            } else null;
+            // Where the line before ends trimmed above the room, the
+            // break there first: the breaks as `gather` sorts them, not
+            // sorted again for each column - 60 columns of paragraphs
+            // trimmed laid out 20 % slower for that (1.71's review).
+            if (pair != null and room != null and pair.?.end < room.?.end) {
+                try list.append(l.memory, pair.?);
+                try list.append(l.memory, room.?);
+            } else {
+                if (room) |r| try list.append(l.memory, r);
+                if (pair) |q| try list.append(l.memory, q);
+            }
             prev = ln;
             index +|= 1;
         }
         // Its room below its last line, or all of it where its lines
         // take no height.
         if (!box.flags.multicol) {
-            try roomOf(l, list, box, oy, if (prev) |p| cy +| p.top +| p.height else begins, u);
+            // One whose height is given from its last line trimmed at a
+            // column's end, as Chrome 159 breaks it below that line
+            // trimmed, not shrunk (`text_box.lastLineOf`; 1.71's review).
+            const end_cut = if (prev) |p| if (text_box.heightGiven(box)) @max(0, text_box.cutAt(p, end_edge)) else 0 else 0;
+            try roomOf(l, list, box, oy, if (prev) |p| cy +| p.top +| p.height -| end_cut else begins, u);
         }
         return;
     }
@@ -2798,10 +2945,12 @@ fn collect(l: *Layout, list: *List(Break), box: *const Box, oy: i32, u: Under, s
         var prev: ?Row = null;
         var i: usize = 0;
         while (i < all.len) {
-            const r = rowAt(all, i);
+            const r = rowAt(box, all, i);
             // A grid's room above its first row - where its items are
-            // aligned down their area -, a break anywhere in it.
-            if (prev == null and box_mod.isGridContainer(box) and oy +| r.top > begins) {
+            // aligned down their area -, a break anywhere in it; a flex
+            // container's above its first line - its items aligned down
+            // it, the line below the start (since 1.71).
+            if (prev == null and (box_mod.isGridContainer(box) or flexLine(box)) and oy +| r.top > begins) {
                 try list.append(l.memory, .{ .end = begins, .start = begins, .avoid = u.avoid, .slack = oy +| r.top -| begins, .reserve = u.reserve, .within = u.within });
             }
             if (prev) |p| try rowsBetween(l, list, all, p, r, oy, u);
@@ -2811,35 +2960,67 @@ fn collect(l: *Layout, list: *List(Break), box: *const Box, oy: i32, u: Under, s
             i = r.end;
         }
     } else {
-        var prev: ?*const Box = null;
+        const stack = lieOf(box) == .stack;
+        var prev: ?*Box = null;
         for (all) |c| {
             end = @max(end, oy +| c.y +| c.height);
             if (c.flags.spanner) {
                 prev = null;
                 continue;
             }
+            // A column of flex items: an item's margin above it room a
+            // break may be anywhere in, the item below where it is in the
+            // next column - not cut off, as Chrome 159 breaks a column of
+            // flex items, what is between the item before and its margin
+            // - that one's margin, a gap - cut off at the break before it
+            // (single-line-column-flex-fragmentation-033/034; since 1.71).
+            // Above the first, all the room down to it - where the items
+            // are aligned down the container (`justify-content`), the
+            // first by where it is for `column-reverse` - alike, as
+            // Chrome 159 breaks it; not what is between two items, which
+            // is cut off (1.71's review).
+            if (stack) {
+                const from = if (prev == null) @min(begins, oy +| c.y) else oy +| c.y -| c.margin[top];
+                if (oy +| c.y > from) {
+                    const asks = if (prev) |a| asksAfter(a).join(asksBefore(c)) else Asks.nothing;
+                    try list.append(l.memory, .{ .end = from, .start = from, .slack = oy +| c.y -| from, .avoid = u.avoid or asks == .avoid, .reserve = u.reserve, .within = u.within });
+                }
+            }
             if (prev) |a| {
                 const asks = asksAfter(a).join(asksBefore(c));
                 const forced = asks == .forced;
                 const a_end = oy +| a.y +| a.height;
-                const c_start = oy +| c.y -| if (forced) c.margin[top] else 0;
+                // Its margin kept after a forced break - a flex item's after
+                // any, what is above it cut off (`stack`).
+                const c_start = oy +| c.y -| if (forced or stack) c.margin[top] else 0;
                 const zero = a.height == 0 and c_start == a_end;
+                // Its last line trimmed at its end (`text-box-trim`): the
+                // column ending there, what it holds reaching no lower
+                // where nothing overflows it - the break taken where that
+                // line trimmed fits, as Chrome 159 breaks it, and the
+                // flow one of blocks and lines still (`gather`), its
+                // breaks not gathered again for each column: 60 columns
+                // of paragraphs trimmed laid out 1.7 times slower for it
+                // (1.71's review).
+                const a_cut = text_box.endCut(l, a);
+                const a_reach = if (a.part == .row) try rowReach(l, a, oy +| a.y) else if (breakable(a)) lowestIn(a, oy +| a.y) else std.math.minInt(i32);
                 try list.append(l.memory, .{
-                    .end = a_end,
+                    .end = a_end -| a_cut,
                     .start = c_start,
                     // Where the flow put them, not moved where they are
-                    // positioned relatively (since 1.61). After a box of
-                    // no height right above it: that box left in the
-                    // column, as Blink places what ends no lower than
-                    // the fragmentainer's end in it (monolithic-with-
-                    // overflow; since 1.69).
-                    .from = if (c_start -| offsetDown(l, c, box) < a_end -| offsetDown(l, a, box) or zero) c else null,
+                    // positioned relatively (since 1.61; `unshift` since
+                    // 1.71's review). After a box of no height right
+                    // above it: that box left in the column, as Blink
+                    // places what ends no lower than the fragmentainer's
+                    // end in it (monolithic-with-overflow; since 1.69).
+                    .from = if (c_start < a_end or zero) c else null,
                     .keep = if (zero and !breakable(a)) lowestIn(a, oy +| a.y) else std.math.minInt(i32),
                     .forced = forced,
                     .avoid = u.avoid or asks == .avoid,
                     .reserve = u.reserve,
                     .within = u.within,
-                    .reach = if (a.part == .row) try rowReach(l, a, oy +| a.y) else if (breakable(a)) lowestIn(a, oy +| a.y) else std.math.minInt(i32),
+                    .reach = if (a_cut > 0 and a_reach <= a_end) @min(a_reach, a_end -| a_cut) else a_reach,
+                    .mark = if (a_cut > 0) .trimmed else .none,
                 });
             }
             const cy = oy +| c.y;
@@ -2850,6 +3031,19 @@ fn collect(l: *Layout, list: *List(Break), box: *const Box, oy: i32, u: Under, s
                     if (cu.avoid and !u.avoid) try sn.blocked.append(l.memory, .{ cy, cy +| c.height });
                 }
                 try collect(l, list, c, cy, cu, seen);
+                // What overflows a box that clips it down not broken: in
+                // its last column, as Chrome 159 lays it out (single-
+                // line-column-flex-fragmentation-024; since 1.71).
+                if (clipsDown(c)) {
+                    const e = cy +| c.height;
+                    var n = first;
+                    for (list.items()[first..]) |b| {
+                        if (b.end > e) continue;
+                        list.items()[n] = b;
+                        n += 1;
+                    }
+                    list.len = n;
+                }
                 // What overflows the box, past its end, apart: the flow
                 // goes on below it there. The multi-column container's
                 // own end is not yet known.
@@ -2885,7 +3079,7 @@ fn collect(l: *Layout, list: *List(Break), box: *const Box, oy: i32, u: Under, s
                     if (avoid and !u.avoid) try sn.blocked.append(l.memory, .{ cy, cy +| c.height });
                 }
             } else if (seen) |sn| {
-                try sn.covered.append(l.memory, .{ cy, cy +| c.height });
+                if (sn.cover) try sn.covered.append(l.memory, .{ cy, cy +| c.height });
                 try sn.blocked.append(l.memory, .{ cy, cy +| c.height });
             }
             prev = c;
@@ -2915,21 +3109,31 @@ fn rowsBetween(l: *Layout, list: *List(Break), all: []const *Box, p: Row, r: Row
 
 /// The breaks inside row `r` of the boxes side by side in `box`, `all`,
 /// its border box `oy` down the container's (`collect`): below where
-/// each of its boxes may break first - in a grid, before an item that
-/// begins below the row's top, one spanning rows beside it, pushed whole
-/// then, as Chrome 158 breaks it (since 1.56) -, anywhere down to its
-/// end; a table row's cells as high as it, a break in a cell's
+/// each of its boxes at the row's top may break first - one below it,
+/// in a grid's row below by one spanning rows beside it, where the
+/// column ends above it in a later column as it is, where in it broken
+/// or pushed whole (`Pusher.rows`, `Pusher.below`), as Chrome 159
+/// breaks the rows above it (since 1.56; 1.71's review) -, anywhere
+/// down to its end; a table row's cells as high as it, a break in a cell's
 /// block-end padding and border - or right before them - a last resort,
 /// as Blink has it (`FinishFragmentation`), the row pushed whole where
 /// another break is (since 1.57). The stretch above them into `seen`.
 fn rowInside(l: *Layout, list: *List(Break), box: *const Box, all: []const *Box, r: Row, oy: i32, u: Under, seen: ?*Seen) Error!void {
     const grid = box_mod.isGridContainer(box);
+    const line = flexLine(box);
     var lo = oy +| r.top;
     // Where it may break taking breaks avoided in its boxes too.
     var lo_any = lo;
     for (all[r.first..r.end]) |c| {
         const cy = oy +| c.y;
-        var first: [2]i32 = if (grid and c.y > r.top and !u.avoid) .{ cy, cy } else if (u.avoid) .{ cy +| c.height, cy +| c.height } else try firstBreaksOf(l, c, cy, under(u, c, cy));
+        // A flex item below its line's top - by its margin, aligned down
+        // it -: where the column ends above it, in a later column as it
+        // is; where in it and it may not break there, pushed whole to the
+        // next, as Chrome 159 breaks a flex line (since 1.71). A grid's
+        // item below the row's top - in a row further down, an item
+        // spanning rows beside it - alike, as Chrome 159 breaks the rows
+        // above it, not the grid pushed whole (1.71's review).
+        var first: [2]i32 = if ((grid or line) and c.y > r.top and !u.avoid) .{ lo, lo_any } else if (u.avoid) .{ cy +| c.height, cy +| c.height } else try firstBreaksOf(l, c, cy, under(u, c, cy));
         // A table cell's content where the row breaks at its top, not
         // aligned down it (`Pusher.rows`; since 1.57).
         for (&first) |*f| {
@@ -2939,12 +3143,17 @@ fn rowInside(l: *Layout, list: *List(Break), box: *const Box, all: []const *Box,
         lo_any = @max(lo_any, first[1]);
         try forcedIn(l, list, c, cy, under(u, c, cy));
     }
-    if (seen) |sn| try sn.covered.append(l.memory, .{ oy +| r.top, @min(lo, oy +| r.bottom) });
+    if (seen) |sn| {
+        if (sn.cover) try sn.covered.append(l.memory, .{ oy +| r.top, @min(lo, oy +| r.bottom) });
+    }
     var whole = oy +| r.bottom;
     if (box.part == .row) {
         for (all[r.first..r.end]) |c| whole = @min(whole, oy +| c.y +| c.height -| c.border[bottom] -| c.padding[bottom]);
     }
-    if (lo < whole) try list.append(l.memory, .{ .end = lo, .start = lo, .slack = whole -| lo, .avoid = u.avoid, .reserve = u.reserve, .within = u.within });
+    // In a grid a column may end at its top too: each item broken where
+    // it may first, as Chrome 159 breaks a grid's row right below its
+    // items' first lines - not a flex line (since 1.71).
+    if (lo < whole) try list.append(l.memory, .{ .end = lo, .start = lo, .slack = whole -| lo, .avoid = u.avoid, .reserve = u.reserve, .within = u.within, .mark = if (box_mod.isGridContainer(box)) .row else .none });
     if (lo_any < @min(lo, whole)) try list.append(l.memory, .{ .end = lo_any, .start = lo_any, .slack = @min(lo, whole) -| lo_any, .avoid = true, .reserve = u.reserve, .within = u.within, .mark = .row });
     const resort = @max(lo, whole);
     if (resort < oy +| r.bottom) try list.append(l.memory, .{ .end = resort, .start = resort, .avoid = u.avoid, .reserve = u.reserve, .within = u.within, .last = true });
@@ -3040,7 +3249,7 @@ fn firstBreaksIn(l: *Layout, scratch: *List(Break), c: *const Box, cy: i32, u: U
     const end = cy +| c.height;
     if (u.avoid or !breaksInside(c)) return .{ end, end };
     scratch.clear();
-    try collect(l, scratch, c, cy, u, null);
+    try collectIn(l, scratch, c, cy, u);
     var first = end;
     var any = end;
     for (scratch.items()) |b| {
@@ -3149,7 +3358,7 @@ fn avoidedBefore(b: *const Box) bool {
     var asks: Asks = .nothing;
     var at: *const Box = b;
     while (true) {
-        asks = asks.join(Asks.of(at.style.columns.break_before));
+        if (ownStyle(at)) asks = asks.join(Asks.of(at.style.columns.break_before));
         const parent = at.parent orelse return asks == .avoid;
         var prev: ?*const Box = null;
         var child = parent.first;
@@ -3159,7 +3368,7 @@ fn avoidedBefore(b: *const Box) bool {
         }
         if (prev) |a| return asks.join(asksAfter(a)) == .avoid;
         if (parent.flags.multicol) return asks == .avoid;
-        if (avoidsInside(parent.style.columns.break_inside)) return true;
+        if (ownStyle(parent) and avoidsInside(parent.style.columns.break_inside)) return true;
         at = parent;
     }
 }
@@ -3171,7 +3380,7 @@ fn avoidedBefore(b: *const Box) bool {
 /// one avoided; avoided too since 1.61, as Blink joins them - a cell's
 /// `break-before: avoid` keeping its row with the one above it.
 fn asksBefore(c: *const Box) Asks {
-    const own = Asks.of(c.style.columns.break_before);
+    const own = if (ownStyle(c)) Asks.of(c.style.columns.break_before) else Asks.nothing;
     if (own == .forced or !breakable(c) or c.lines != null) return own;
     if (lieOf(c) == .flow) {
         var child = c.first;
@@ -3192,7 +3401,7 @@ fn asksBefore(c: *const Box) Asks {
 /// What is asked of a break after a box: by its own `break-after`, and
 /// its last child's in the flow - any of the last row's (`asksBefore`).
 fn asksAfter(c: *const Box) Asks {
-    const own = Asks.of(c.style.columns.break_after);
+    const own = if (ownStyle(c)) Asks.of(c.style.columns.break_after) else Asks.nothing;
     if (own == .forced or !breakable(c) or c.lines != null) return own;
     if (lieOf(c) == .flow) {
         var last: ?*const Box = null;
@@ -3328,10 +3537,20 @@ fn edgeRow(c: *const Box, first: bool) ?[2]i32 {
     return row;
 }
 
+/// Whether the properties of `b`'s style that are not inherited are its
+/// own: not for an anonymous block, which has its parent's style
+/// (`build.zig`) but none of its height, `max-height`, `clear`, breaks or
+/// `box-decoration-break` - whose blocks after it were not moved by the
+/// lines it pushed to the next column, as it grew none where its parent's
+/// height was given (text-box-trim-multicol-001/003-ref; 1.71's review).
+fn ownStyle(b: *const Box) bool {
+    return !b.flags.anonymous;
+}
+
 /// How high a box's style makes it whatever it holds: its `height` a
 /// length - not one of a table's parts, whose rows make theirs.
 fn heightGiven(b: *const Box) bool {
-    if (b.part != .none) return false;
+    if (b.part != .none or !ownStyle(b)) return false;
     const hgt = b.style.box.height;
     if (hgt.kind != .length_percentage) return false;
     if (hgt.value.kind == .length) return true;
@@ -3378,6 +3597,7 @@ fn rowsGiven(b: *const Box) bool {
 /// The most a box's border box may be high, where its `max-height` is
 /// a length.
 fn mostHeightOf(b: *const Box) ?i32 {
+    if (!ownStyle(b)) return null;
     const m = b.style.box.max_height;
     if (m.kind != .length_percentage or m.value.kind != .length) return null;
     const v = seam.fromPx(m.value.px);
@@ -3612,6 +3832,22 @@ const Pusher = struct {
         }
     }
 
+    /// Whether `c` is positioned absolutely from the top of a containing
+    /// block in the flow (`top` given), laid out already - not waiting
+    /// (`Waits`): where it is is where that block's top and its `top` put
+    /// it as the block is broken, not moved with the flow - but by as
+    /// much as the next column begins past the column's end where it is
+    /// below that end -, as Blink places it in its containing block's
+    /// fragments (single-line-row-flex-fragmentation-011; since 1.71).
+    fn anchored(p: *Pusher, c: *Box) bool {
+        if (!c.out.absolutely() or c.style.position.inset[top].kind != .length_percentage) return false;
+        if (p.waits) |w| return w.find(p.l, c) == .none;
+        for (p.l.waiting.items()) |x| {
+            if (x.box == c) return false;
+        }
+        return true;
+    }
+
     /// What is pushed moved other than all after the break alike.
     fn bend(p: *Pusher) void {
         p.plain = false;
@@ -3655,7 +3891,7 @@ const Pusher = struct {
             if (b.height > old) try p.gaps.append(p.l.memory, .{ .box = b, .top = content_end, .bottom = content_end +| (b.height -| old) });
             return b.height -| old;
         }
-        const clone = b.style.columns.decoration_clone;
+        const clone = ownStyle(b) and b.style.columns.decoration_clone;
         // A break in the margin below what it holds - its last box's,
         // an item's -: the rest of it cut off at the break, what is
         // below it moved to the next column's top, as Chrome 158
@@ -3740,7 +3976,13 @@ const Pusher = struct {
                 if (cy +| ln.top >= at) ln.top +|= to -| at;
             }
             for (ls.lines) |ln| m.end_new = @max(m.end_new, cy +| ln.top +| ln.height);
+            // A formatting context of its own holds its floats: where a
+            // float in it broken grew, it grows too, as Chrome 159 breaks
+            // it (single-line-column-flex-fragmentation-013; since 1.71).
+            const holds = b.flags.flow_root or isItem(b);
+            if (holds) m.end_old = @max(m.end_old, reachIn(b, oy, true));
             try p.lined(b, oy, at, to, limit);
+            if (holds) m.end_new = @max(m.end_new, reachIn(b, oy, true));
             return m;
         }
         if (lieOf(b) == .rows) return p.rows(b, oy, at, to, limit);
@@ -3766,6 +4008,12 @@ const Pusher = struct {
                 }
             }
         }
+        // Or one held in by the height its style gives it, whose content
+        // the break is in, past its end (`Seen.spill`): what follows the
+        // break in that moved, as Chrome 159 breaks what overflows a box
+        // (single-line-column-flex-fragmentation-039; since 1.71).
+        var spilling: ?*Box = null;
+        const holds_items = box_mod.isFlexContainer(b) or box_mod.isGridContainer(b);
         while (straddler == null and child != null) : (child = child.?.next) {
             const c = child.?;
             if (c.kind != .block or c.out != .none or c.flags.clamped) continue;
@@ -3774,6 +4022,9 @@ const Pusher = struct {
                 straddler = c;
                 break;
             }
+            if (spilling == null and cy +| c.height <= at and c.first != null and ownStyle(c) and
+                (holds_items or c.style.box.height.kind == .length_percentage or c.style.box.max_height.kind == .length_percentage) and
+                (holds_items or heightGiven(c) or mostHeightOf(c) != null) and breakable(c) and lowestIn(c, cy) > at) spilling = c;
         }
         const end_old = endIn(b, oy);
         // A table broken between its captions, or a caption and the
@@ -3808,6 +4059,11 @@ const Pusher = struct {
             after = try p.box(s, sy, at, to, limit);
             ended = p.ended;
             p.ended = false;
+        } else if (spilling) |s| {
+            // As high as it was: what it holds moved alone, the flow
+            // after it as where none is broken.
+            p.bend();
+            _ = try p.inside(s, oy +| s.y, at, to, limit);
         }
         // A box in a block's flow beginning past the column's end, not
         // clearing floats, the one before it in the flow ending in the
@@ -3839,7 +4095,7 @@ const Pusher = struct {
             if (in_flow and past_straddler) ended = false;
             const cy = oy +| c.y;
             if (in_flow and block_flow and cut_off == null and before_ends and cy >= at and cy > limit and to < cy and
-                p.from == null and !c.flags.spanner and c.style.layout.clear == .none and cy < p.end)
+                p.from == null and !c.flags.spanner and (!ownStyle(c) or c.style.layout.clear == .none) and cy < p.end)
             {
                 p.bend();
                 cut_off = to -| cy;
@@ -3851,9 +4107,16 @@ const Pusher = struct {
             // One beside the box broken - a margin below zero -, moved
             // as the break alone moves it.
             if (straddler != null and c.kind == .block and c.out == .none and cy < past and (cy >= at or cy +| c.height > at) and p.in_row == 0) p.uniform = false;
-            const shift = if (cut_off) |o| o else if (cy >= past) after else to -| at;
+            // One after the box broken in the flow - above its end by a
+            // margin below zero, where the flow put it (`unshift`) -:
+            // below that end as much as before, as Chrome 159 puts it
+            // after the box's last fragment (single-line-row-flex-
+            // fragmentation-039; since 1.71).
+            const shift = if (cut_off) |o| o else if (cy >= past or (in_flow and past_straddler and cy >= at)) after else to -| at;
             if (c.out.floats()) {
                 try p.float(c, oy, at, to, limit, shift);
+            } else if (p.anchored(c)) {
+                if (cy >= limit) c.y +|= to -| limit;
             } else if (c.out.absolutely() and (cy == at or (ended and past_straddler))) {
                 p.pin(c, shift);
             } else if (cy >= at) {
@@ -4056,10 +4319,19 @@ const Pusher = struct {
         if (u.avoid or !breaksInside(c)) return null;
         var list: List(Break) = .{};
         defer list.deinit(p.l.memory);
-        try collect(p.l, &list, c, cy, u, null);
+        try collectIn(p.l, &list, c, cy, u);
         try sortStable(Break, p.l, list.items(), endsBefore);
         const all = list.items();
         openEnds(all);
+        // A grid item's room below what it holds: broken at its top
+        // where the column ends there, as its row is (`rowInside`).
+        if (c.parent) |g| {
+            if (box_mod.isGridContainer(g)) {
+                for (all) |*b| {
+                    if (b.slack > 0 and b.mark == .none) b.mark = .row;
+                }
+            }
+        }
         const s = @max(cy, p.top);
         if (limit <= s) return null;
         return switch (nextCut(all, 0, s, cy +| c.height, limit -| s, false, &p.short)) {
@@ -4082,11 +4354,12 @@ const Pusher = struct {
         var after = to -| at;
         var past: i32 = std.math.maxInt(i32);
         const grid = box_mod.isGridContainer(b);
+        const line = flexLine(b);
         var held: List(Held) = .{};
         defer held.deinit(p.l.memory);
         var i: usize = 0;
         while (i < all.len) {
-            const r = rowAt(all, i);
+            const r = rowAt(b, all, i);
             i = r.end;
             const rt = oy +| r.top;
             const rb = oy +| r.bottom;
@@ -4104,10 +4377,10 @@ const Pusher = struct {
             defer p.in_row -|= 1;
             held.clear();
             // The grid items stretched down their area to the row's end
-            // (`stretchedDown`).
+            // (`stretchedDown`), the flex items down their line.
             var stretched: List(*Box) = .{};
             defer stretched.deinit(p.l.memory);
-            if (grid) {
+            if (grid or line) {
                 for (row) |c| {
                     if (c.y +| c.height +| c.margin[bottom] >= r.bottom and stretchedDown(b, c)) try stretched.append(p.l.memory, c);
                 }
@@ -4131,6 +4404,15 @@ const Pusher = struct {
                     c.cell.aligned = 0;
                 }
                 const cy = oy +| c.y;
+                // A flex item below the column's end, by its margin or
+                // aligned down its line: in the next column as it is -
+                // at its top where it is above where that begins, past
+                // what overflows the column (single-line-row-flex-
+                // fragmentation-044) - (`rowInside`).
+                if (line and cy >= limit) {
+                    c.y +|= @max(0, to -| cy);
+                    continue;
+                }
                 if (cy +| c.height <= limit and !try p.forcesIn(c, cy, limit)) continue;
                 if (try p.cutIn(c, cy, limit)) |cut| {
                     const old = c.height;
@@ -4157,13 +4439,13 @@ const Pusher = struct {
             }
             if (grid) try p.below(row, was.items(), oy, at, to, limit, r.top);
             var bottom_ = r.bottom;
-            for (row) |c| bottom_ = @max(bottom_, c.y +| c.height);
+            for (row) |c| bottom_ = @max(bottom_, rowBottom(c, line));
             if (b.part == .row) {
                 for (row) |c| c.height = @max(c.height, bottom_ -| c.y);
             }
             // A grid item stretched down its area, to the row grown by
             // what is pushed in it, as Chrome 159 stretches it again
-            // (since 1.62).
+            // (since 1.62) - a flex item down its line (since 1.71).
             for (stretched.items()) |c| {
                 if (bottom_ <= r.bottom) break;
                 changed(c);

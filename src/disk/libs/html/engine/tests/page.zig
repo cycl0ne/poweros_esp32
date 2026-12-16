@@ -63,6 +63,7 @@ pub const HostStyler = struct {
         .freeTransitions = freeTransitions,
         .styleCue = styleCue,
         .attachCueSheets = attachCueSheets,
+        .counterStyle = counterStyle,
     };
 
     fn cascadeOf(c: *css.Cascade) *css_module.cascade.Cascade {
@@ -147,6 +148,10 @@ pub const HostStyler = struct {
     fn attachCueSheets(_: *anyopaque, c: *css.Cascade, sheets: []const *css.Sheet) bool {
         const list: [*]const *const css_module.sheet.Sheet = @ptrCast(sheets.ptr);
         return cascadeOf(c).attachCueSheets(list[0..sheets.len]) catch false;
+    }
+    fn counterStyle(_: *anyopaque, c: *css.Cascade, name: [*:0]const u8, found: *?*const css.CounterStyle) bool {
+        found.* = cascadeOf(c).counterStyle(std.mem.span(name)) catch null;
+        return true;
     }
     fn leave(_: *anyopaque, c: *css.Cascade) void {
         cascadeOf(c).leave();
@@ -496,7 +501,9 @@ test "a list's markers, counted" {
     try testing.expectEqualStrings("2. ", markers[1]);
     try testing.expectEqualStrings("7. ", markers[2]);
     try testing.expectEqualStrings("8. ", markers[3]);
-    try testing.expectEqualStrings("\u{2022} ", markers[4]);
+    // The disc painted as Blink paints it, a shape, and the space after
+    // it (html.library 1.71).
+    try testing.expectEqualStrings(" ", markers[4]);
 }
 
 /// The texts of a page's markers and generated content, in order.
@@ -1630,9 +1637,12 @@ test "an inline box's borders and paddings take room at its sides" {
         }
     }
     try testing.expectEqual(@as(usize, 2), n);
-    try testing.expectEqualStrings("\u{2022} ", texts[0].text);
+    // Its disc a shape (html.library 1.71), the space after it text.
+    try testing.expectEqualStrings(" ", texts[0].text);
     try testing.expectEqualStrings("x", texts[1].text);
-    try testing.expectEqual(@as(i32, 16 * 64), texts[1].x);
+    // As wide as Blink makes a disc, a pixel back and an em before the
+    // text: -1 + 6 + 16 at an ascent of 13 (html.library 1.71).
+    try testing.expectEqual(@as(i32, 21 * 64), texts[1].x);
 }
 
 test "what is under a point, and the text between two places" {
@@ -4081,8 +4091,9 @@ test "the system's look: lists inside lists counted as GitHub counts them, a tas
     , 400, 600, .{ .system = system });
     defer laid.deinit();
     // A list in a list in Roman numerals, one in two in letters; one
-    // that says how it counts as it says; the task's item no disc.
-    try expectTexts(&laid, &.{ "1. ", "i. ", "a. ", "• ", "i. ", "1. ", "1. " });
+    // that says how it counts as it says; the task's item no disc (the
+    // disc a shape, its space text: html.library 1.71).
+    try expectTexts(&laid, &.{ "1. ", "i. ", "a. ", " ", "i. ", "1. ", "1. " });
 }
 
 const state_bits = @import("sdk").html;

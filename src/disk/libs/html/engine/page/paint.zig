@@ -4761,6 +4761,27 @@ pub const Painter = struct {
         return p.shownThrough(x, y, p.multicol_depth);
     }
 
+    /// How far down the boxes positioned relatively in the flow of the
+    /// innermost multi-column container the walk is in move `b` from
+    /// where the flow put it (`box.relDown`; since 1.71's review).
+    fn relDownIn(p: *const Painter, b: *const Box) i32 {
+        if (p.multicol_depth == 0) return 0;
+        const f = p.multicols[p.multicol_depth - 1];
+        return box_mod.relDown(f.box.multicol.?, f.box, b);
+    }
+
+    /// Where a box at (`x`, `y`), `rd` down from where the innermost
+    /// container's flow put it (`relDownIn`), is shown (`shownAt`): moved
+    /// by the piece of that flow it is in there, as Chrome 159 shows a
+    /// box positioned relatively in the column the flow puts it in.
+    fn shownAtDown(p: *const Painter, x: i32, y: i32, rd: i32) [2]i32 {
+        if (rd == 0) return p.shownAt(x, y);
+        const depth = p.multicol_depth;
+        const f = p.multicols[depth - 1];
+        const d = box_mod.shiftOf(f.box.multicol.?, x -| f.x, y -| rd -| f.y);
+        return p.shownThrough(x +| d[0], y +| d[1], depth - 1);
+    }
+
     /// Where a box at (`x`, `y`) in the flow of the outermost `depth` of
     /// the multi-column containers the walk is in is shown.
     fn shownThrough(p: *const Painter, x: i32, y: i32, depth: usize) [2]i32 {
@@ -5141,7 +5162,11 @@ pub const Painter = struct {
             // A fieldset's rendered legend, and what it holds, through
             // those around the fieldset alone (`apart`).
             if (entered and apart(c)) p.multicol_depth = depth - 1;
-            const at = if (p.multicol_depth > 0) p.shownAt(cx, cy) else [2]i32{ cx, cy };
+            // Positioned relatively in the innermost one's flow, or in a
+            // box that is: in the piece of it the flow puts it in, moved
+            // from there (`relDownIn`; since 1.71's review).
+            const rd = p.relDownIn(if (inline_) container else c);
+            const at = if (p.multicol_depth > 0) p.shownAtDown(cx, cy, rd) else [2]i32{ cx, cy };
             // A fieldset's rendered legend outside what cuts its content
             // off and scrolls it (`apart`): without the fieldset's
             // links, put back after.
@@ -5182,7 +5207,7 @@ pub const Painter = struct {
                 const z = if (c.flags.top_layer) std.math.maxInt(i32) else if (c.flags.stacking and !c.style.layout.z_index_auto and (c.flags.positioned or isItem(c))) c.style.layout.z_index else 0;
                 // Broken across the pieces of the multi-column container
                 // it is in: one in each, within its band there.
-                const reach: [4]i32 = if (inline_) .{ ox, oy, container.width, container.height } else .{ cx, cy, c.width, c.height };
+                const reach: [4]i32 = if (inline_) .{ ox, oy -| rd, container.width, container.height } else .{ cx, cy -| rd, c.width, c.height };
                 // One positioned absolutely by the columns' height alone
                 // (`spreadOver`, since 1.55; every one since 1.62).
                 var spread: List(box_mod.Piece) = .{};
@@ -5194,7 +5219,7 @@ pub const Painter = struct {
                     const m = if (spread_range != null) &spread_m else f.box.multicol.?;
                     const shown_m = p.shownThrough(f.x, f.y, p.multicol_depth - 1);
                     for (range[0]..range[1]) |k| {
-                        const band = bandOf(f.box, m, k, shown_m[0], shown_m[1]) orelse continue;
+                        const band = bandOf(f.box, m, k, shown_m[0], shown_m[1] +| rd) orelse continue;
                         const piece = m.pieces[k];
                         const s0 = p.links.len;
                         try p.links.reserve(p.memory, chain[1] + 1);
@@ -6965,7 +6990,7 @@ pub const Painter = struct {
             const o = line.orientationIn(item.style.text.writing_mode, marker.style);
             const from = marker.first_baseline orelse 0;
             const point = x + marker.x + (if (item.frame == .rl) marker.width - from else from);
-            return p.addText(marker.style, .{
+            var down = Item{
                 .kind = .text,
                 .box = marker,
                 .x = x + marker.x,
@@ -6977,9 +7002,23 @@ pub const Painter = struct {
                 .text = run.text,
                 .baseline = point,
                 .column = @intFromEnum(o),
-            });
+            };
+            // A disclosure style's triangle, as across (since 1.71); a
+            // disc, a circle or a square drawn as Blink draws it down a
+            // column, not the font's character, the suffix's space after
+            // it not drawn (since 1.71).
+            if (p.coverage == null and p.fx != null) {
+                const back = (item.frame == .lr_up) != (marker.style.text.direction == .rtl);
+                if (disclosureOf(run.text)) |towards| try p.columnDisclosure(&down, f, o, towards, back, symbolMarker(marker));
+                if (bulletOf(marker.style, run.text)) |bullet| {
+                    try p.columnBullet(marker, bullet, f, o, point, item.frame != .lr_up, down.y, down.y +| down.height, back, down.colour);
+                    if (mem.trim(u8, run.text[std.unicode.utf8ByteSequenceLength(run.text[0]) catch 1 ..], " ").len == 0) return;
+                }
+            }
+            if (down.text.len == 0) return;
+            return p.addText(marker.style, down);
         }
-        try p.addText(marker.style, .{
+        const item_at = Item{
             .kind = .text,
             .box = marker,
             .x = x + marker.x,
@@ -6990,7 +7029,110 @@ pub const Painter = struct {
             .font = f.font,
             .text = run.text,
             .baseline = y +| marker.y +| (marker.first_baseline orelse 0),
-        });
+        };
+        // A disclosure style's triangle, a disc, a circle or a square
+        // drawn as Blink paints a symbol marker, not the font's
+        // character (since 1.71): at the marker's start, the rest of its
+        // text after it.
+        if (p.coverage == null and p.fx != null) {
+            const rtl = marker.style.text.direction == .rtl;
+            const towards = disclosureOf(run.text);
+            const bullet = bulletOf(marker.style, run.text);
+            if (towards != null or bullet != null) {
+                const length: usize = if (towards != null) 3 else std.unicode.utf8ByteSequenceLength(run.text[0]) catch 1;
+                const advance = p.layout.fonts.width(f.font, run.text[0..length], .{});
+                if (towards) |t| {
+                    const side = disclosureSide(f);
+                    const gx = if (rtl) item_at.x +| item_at.width -| side else item_at.x;
+                    try p.addWidget(marker, gx, item_at.baseline -| side, side, side, disclosureWidget(t, item_at.colour));
+                } else try p.bulletShape(marker, bullet.?, f, item_at.x, item_at.x +| item_at.width, item_at.baseline, rtl, item_at.colour);
+                var rest = item_at;
+                rest.text = run.text[length..];
+                // The symbol as wide as the marker (`line.symbolWidth`,
+                // since 1.71): the rest of no width.
+                const used = @min(advance, item_at.width);
+                if (!rtl) rest.x +|= used;
+                rest.width = @max(rest.width -| used, 0);
+                rest.rtl = rtl;
+                if (rest.text.len > 0) try p.addText(marker.style, rest);
+                return;
+            }
+        }
+        if (try p.markerRuns(marker, item_at)) return;
+        try p.addText(marker.style, item_at);
+    }
+
+    /// An outside marker's text drawn in the order the bidirectional
+    /// algorithm puts it, at the marker's direction - isolated, as CSS
+    /// Lists 3 makes a marker (since 1.71): its stretches of one level
+    /// from the left, those of an odd level read from right to left, the
+    /// white space that ends it at the marker's own level (UAX #9's L1
+    /// and L2). False where it is all of one level from left to right,
+    /// or its levels cannot be had: drawn as it is.
+    fn markerRuns(p: *Painter, marker: *const Box, whole: Item) Error!bool {
+        const text = whole.text;
+        const rtl = marker.style.text.direction == .rtl;
+        if (text.len == 0 or text.len > 256) return false;
+        if (!rtl) {
+            for (text) |c| {
+                if (c >= 0x80) break;
+            } else return false;
+        }
+        var levels: [256]u8 = undefined;
+        if (!p.layout.fonts.levels(text, if (rtl) .right_to_left else .left_to_right, levels[0..text.len])) return false;
+        const para: u8 = @intFromBool(rtl);
+        // L1.
+        var end = text.len;
+        while (end > 0 and (text[end - 1] == ' ' or text[end - 1] == '\t')) : (end -= 1) levels[end - 1] = para;
+        // The stretches of one level, in the order of the text.
+        const Stretch = struct { from: u16, to: u16, level: u8 };
+        var stretches: [64]Stretch = undefined;
+        var n: usize = 0;
+        var at: usize = 0;
+        while (at < text.len) {
+            var e = at + 1;
+            while (e < text.len and levels[e] == levels[at]) e += 1;
+            if (n == stretches.len) return false;
+            stretches[n] = .{ .from = @intCast(at), .to = @intCast(e), .level = levels[at] };
+            n += 1;
+            at = e;
+        }
+        if (n == 1 and stretches[0].level == 0) return false;
+        // L2.
+        var highest: u8 = 0;
+        var least: u8 = 0xFF;
+        for (stretches[0..n]) |st| {
+            highest = @max(highest, st.level);
+            least = @min(least, st.level);
+        }
+        var level = highest;
+        while (level >= (least | 1)) : (level -= 1) {
+            var k: usize = 0;
+            while (k < n) {
+                if (stretches[k].level < level) {
+                    k += 1;
+                    continue;
+                }
+                var e = k;
+                while (e < n and stretches[e].level >= level) e += 1;
+                mem.reverse(Stretch, stretches[k..e]);
+                k = e;
+            }
+        }
+        var x = whole.x;
+        for (stretches[0..n]) |st| {
+            const piece = text[st.from..st.to];
+            const odd = st.level & 1 != 0;
+            const width = p.layout.fonts.widthRead(whole.font.?, piece, .{}, odd);
+            var item = whole;
+            item.x = x;
+            item.width = width;
+            item.text = piece;
+            item.rtl = odd;
+            try p.addText(marker.style, item);
+            x +|= width;
+        }
+        return true;
     }
 
     /// A block's lines set down columns (row 17's part C2, since 1.29),
@@ -7136,9 +7278,22 @@ pub const Painter = struct {
             .around_before = if (start == g.start) g.around_before else 0,
             .around_after = if (start + text.len == g.end) g.around_after else 0,
         };
-        // A summary's marker: its triangle drawn, as across (since 1.32).
-        if (b.parent != null and b.parent.?.pseudo == .marker and p.coverage == null and p.fx != null) {
-            if (disclosureOf(text)) |open| try p.columnDisclosure(&run, face, o, open, ls.frame);
+        // A summary's marker: its triangle drawn, as across (since 1.32);
+        // a counter's in a disclosure style too (since 1.71).
+        if (b.parent != null and (b.parent.?.pseudo == .marker or counterSymbol(b, text)) and p.coverage == null and p.fx != null) {
+            if (disclosureOf(text)) |towards| try p.columnDisclosure(&run, face, o, towards, (o == .sideways_left) != run.rtl, symbolMarker(b.parent.?));
+            // A marker's disc, circle or square as across, set as Blink
+            // sets it down a column (since 1.71).
+            if (b.parent.?.pseudo == .marker) {
+                if (bulletOf(b.parent.?.style, text)) |bullet| {
+                    const bytes = std.unicode.utf8ByteSequenceLength(text[0]) catch 1;
+                    const back = (o == .sideways_left) != run.rtl;
+                    try p.columnBullet(b, bullet, face, o, point, right_over, y, y +| length, back, run.colour);
+                    run.text = text[bytes..];
+                    run.around_before = 0;
+                    run.join_before = false;
+                }
+            }
         }
         if (p.coverage == null) try p.textShadows(b, st, run, !g.tab, face, strip, point, length, g.first_line);
         // A field's selection and caret along it (since 1.32).
@@ -7225,13 +7380,81 @@ pub const Painter = struct {
     /// A summary's marker set down a column (`columnText`, since 1.32):
     /// its triangle drawn in place of the font's character in the
     /// middle of the room that takes, `run` left the rest of its text.
-    fn columnDisclosure(p: *Painter, run: *Item, face: *const box_mod.Face, o: seam.Orientation, open: bool, f: box_mod.Frame) Error!void {
-        const back = (o == .sideways_left) != run.rtl;
-        const advance = p.layout.fonts.lengthIn(face.font, run.text[0..3], .{}, o, run.rtl);
-        const side = @divTrunc(face.metrics.ascent * 9, 20);
+    /// A marker's disc, circle or square as Blink paints it
+    /// (`ListMarker::RelativeSymbolMarkerRect`, `PaintSymbol`, since
+    /// 1.71): a square (⌊2/3 ascent⌋ + 1) / 2 pixels wide, 1 pixel in
+    /// from the marker's start - its left, its right from right to left
+    /// -, 3 (ascent - ⌊2/3 ascent⌋) / 2 pixels below the top of its font
+    /// (ascent in whole pixels); the disc filled, the circle stroked 1
+    /// pixel wide, the square filled. `from`, `to` - the marker's text
+    /// across - and `baseline` in 64ths.
+    fn bulletShape(p: *Painter, box: *const Box, bullet: Bullet, face: *const box_mod.Face, from: i32, to: i32, baseline: i32, rtl: bool, colour: u32) Error!void {
+        const px: f32 = @floatFromInt(seam.unit);
+        const ascent = @divTrunc(face.metrics.ascent, seam.unit);
+        const two_thirds = @divTrunc(ascent * 2, 3);
+        const side: f32 = @floatFromInt(@divTrunc(two_thirds + 1, 2));
+        if (side <= 0) return;
+        const above = @as(f32, @floatFromInt(baseline -| face.metrics.ascent)) / px + @as(f32, @floatFromInt(@divTrunc(3 * (ascent - two_thirds), 2)));
+        const x = if (rtl) @as(f32, @floatFromInt(to)) / px - 1 - side else @as(f32, @floatFromInt(from)) / px + 1;
+        return p.bulletAt(box, bullet, x, above, side, colour);
+    }
+
+    /// A marker's disc, circle or square down a column (since 1.71), as
+    /// Blink turns its square (`RelativeSymbolMarkerRect`'s transposed
+    /// one): a pixel from the start of the room `from` to `to` along it,
+    /// as far from the over side of the font's box about the baseline at
+    /// `point` as across it from the top of the line - the over side on
+    /// the right but in `sideways-lr` (`over_right`).
+    fn columnBullet(p: *Painter, box: *const Box, bullet: Bullet, face: *const box_mod.Face, o: seam.Orientation, point: i32, over_right: bool, from: i32, to: i32, back: bool, colour: u32) Error!void {
+        const px: f32 = @floatFromInt(seam.unit);
+        const ascent = @divTrunc(face.metrics.ascent, seam.unit);
+        const two_thirds = @divTrunc(ascent * 2, 3);
+        const side: f32 = @floatFromInt(@divTrunc(two_thirds + 1, 2));
+        if (side <= 0) return;
+        const in: f32 = @floatFromInt(@divTrunc(3 * (ascent - two_thirds), 2));
+        const over: f32 = @as(f32, @floatFromInt(o.sides(&face.metrics)[0])) / px;
+        const base: f32 = @as(f32, @floatFromInt(point)) / px;
+        const x = if (over_right) base + over - in - side else base - over + in;
+        const y = if (back) @as(f32, @floatFromInt(to)) / px - 1 - side else @as(f32, @floatFromInt(from)) / px + 1;
+        return p.bulletAt(box, bullet, x, y, side, colour);
+    }
+
+    /// A bullet's shape, `side` pixels square at `x`, `above` in pixels.
+    fn bulletAt(p: *Painter, box: *const Box, bullet: Bullet, x: f32, above: f32, side: f32, colour: u32) Error!void {
+        switch (bullet) {
+            .disc => try p.mediaRound(box, x, above, side, side, side / 2, colour),
+            .square => try p.mediaRound(box, x, above, side, side, 0, colour),
+            .circle => {
+                // Stroked along its edge: half a pixel out, half in.
+                const store = p.fx orelse return;
+                if (colour >> 24 == 0) return;
+                const l: i32 = @intFromFloat(@floor(x - 0.5));
+                const t: i32 = @intFromFloat(@floor(above - 0.5));
+                const r: i32 = @intFromFloat(@ceil(x + side + 0.5));
+                const b: i32 = @intFromFloat(@ceil(above + side + 0.5));
+                const ox = x - @as(f32, @floatFromInt(l));
+                const oy = above - @as(f32, @floatFromInt(t));
+                const out = (side + 1) / 2;
+                const in = @max(side - 1, 0) / 2;
+                const outer = fx_mod.Round{ .x = ox - 0.5, .y = oy - 0.5, .width = side + 1, .height = side + 1, .radii = .{ .{ out, out }, .{ out, out }, .{ out, out }, .{ out, out } } };
+                const inner = fx_mod.Round{ .x = ox + 0.5, .y = oy + 0.5, .width = @max(side - 1, 0), .height = @max(side - 1, 0), .radii = .{ .{ in, in }, .{ in, in }, .{ in, in }, .{ in, in } } };
+                const index = try store.add(p.memory, .{ .round = .{ .outer = outer, .inner = inner, .colours = .{ colour, colour, colour, colour } } });
+                try p.add(.{ .kind = .effect, .box = box, .x = l * seam.unit, .y = t * seam.unit, .width = (r - l) * seam.unit, .height = (b - t) * seam.unit, .effect = index });
+            },
+        }
+    }
+
+    /// A disclosure triangle down a column, at the start of `run` - its
+    /// end where it reads `back`, up or from right to left -: a marker's
+    /// Blink sets as a symbol (`symbol`, `line.symbolOf`) as long as its
+    /// square, at its start (since 1.71); a counter's in generated
+    /// content centred on its character's advance.
+    fn columnDisclosure(p: *Painter, run: *Item, face: *const box_mod.Face, o: seam.Orientation, towards: Pointing, back: bool, symbol: bool) Error!void {
+        const side = disclosureSide(face);
+        const advance = if (symbol) side else p.layout.fonts.lengthIn(face.font, run.text[0..3], .{}, o, run.rtl);
         const gx = run.x + @divTrunc(run.width - side, 2);
         const gy = (if (back) run.y + run.height - advance else run.y) + @divTrunc(advance - side, 2);
-        try p.addWidget(run.box, gx, gy, side, side, .{ .kind = .disclosure, .x = 0, .y = 0, .width = 0, .height = 0, .accent = run.colour, .checked = open, .rtl = back, .column = columnOf(f) });
+        try p.addWidget(run.box, gx, gy, side, side, disclosureWidget(towards, run.colour));
         run.text = run.text[3..];
         run.around_before = 0;
         run.join_before = false;
@@ -7565,19 +7788,41 @@ pub const Painter = struct {
                             .around_after = if (end == f.end) f.around_after else 0,
                         };
                         // A summary's marker: its triangle drawn, as Blink
-                        // draws it, the font's character or none.
+                        // draws it, the font's character or none; a
+                        // counter's in a disclosure style too, as Blink
+                        // paints a counter that is a symbol (since 1.71).
                         var drawn = text;
-                        if (b.parent != null and b.parent.?.pseudo == .marker and p.coverage == null and p.fx != null) {
-                            if (disclosureOf(text.text)) |open| {
+                        if (b.parent != null and (b.parent.?.pseudo == .marker or counterSymbol(b, text.text)) and p.coverage == null and p.fx != null) {
+                            // Its square as Blink sizes it: 0.66 of the
+                            // font's size, its bottom on the baseline, at
+                            // the marker's start (since 1.71).
+                            if (disclosureOf(text.text)) |towards| {
                                 const advance = p.layout.fonts.width(face.font, text.text[0..3], .{});
-                                const side = @divTrunc(face.metrics.ascent * 9, 20);
-                                const gx = if (f.rtl()) cx +| fx +| width -| advance +| @divTrunc(advance - side, 2) else cx +| fx +| @divTrunc(advance - side, 2);
-                                const gy = ly +| f.y -| @divTrunc(face.metrics.ascent * 37, 100) -| @divTrunc(side, 2);
-                                try p.addWidget(b, gx, gy, side, side, .{ .kind = .disclosure, .x = 0, .y = 0, .width = 0, .height = 0, .accent = colour, .checked = open, .rtl = text.text[1] == 0x97 });
+                                const side = disclosureSide(face);
+                                const gx = if (f.rtl()) cx +| fx +| width -| side else cx +| fx;
+                                try p.addWidget(b, gx, ly +| f.y -| side, side, side, disclosureWidget(towards, colour));
                                 drawn.text = text.text[3..];
                                 drawn.around_before = 0;
-                                if (!f.rtl()) drawn.x += advance;
-                                drawn.width -= advance;
+                                // A marker's square as wide as all of it
+                                // (`line.symbolWidth`): the rest of no
+                                // width (since 1.71).
+                                const used = if (symbolMarker(b.parent.?)) @min(advance, width) else advance;
+                                if (!f.rtl()) drawn.x += used;
+                                drawn.width = @max(drawn.width - used, 0);
+                            }
+                        }
+                        // A marker's disc, circle or square, as Blink
+                        // paints it (since 1.71).
+                        if (b.parent != null and b.parent.?.pseudo == .marker and p.coverage == null and p.fx != null) {
+                            if (bulletOf(b.parent.?.style, text.text)) |bullet| {
+                                const length = std.unicode.utf8ByteSequenceLength(text.text[0]) catch 1;
+                                const advance = p.layout.fonts.width(face.font, text.text[0..length], .{});
+                                try p.bulletShape(b, bullet, face, cx +| fx, cx +| fx +| width, ly +| f.y, f.rtl(), colour);
+                                drawn.text = text.text[length..];
+                                drawn.around_before = 0;
+                                const used = @min(advance, width);
+                                if (!f.rtl()) drawn.x += used;
+                                drawn.width = @max(drawn.width - used, 0);
                             }
                         }
                         // As coverage the glyphs and their lines, no shadow.
@@ -8731,15 +8976,89 @@ fn textColourOf(style: *const css.Style) u32 {
 }
 
 /// A colour as drawn: `currentcolor` the element's own.
-/// A marker's text that begins with a disclosure triangle (`disclosure-
-/// open` U+25BE, `disclosure-closed` U+25B8 or, from right to left,
-/// U+25C2): whether it is the open one.
-fn disclosureOf(text: []const u8) ?bool {
+/// Whether a run of generated content begins with a counter's
+/// disclosure triangle (`counters.formatIn`): its `content` writes a
+/// counter, and no string of it the triangle, which is the font's
+/// character.
+fn counterSymbol(b: *const Box, text: []const u8) bool {
+    if (b.pseudo != .before and b.pseudo != .after) return false;
+    if (disclosureOf(text) == null) return false;
+    const g = b.style.generated;
+    const items = g.content_items orelse return false;
+    var counter = false;
+    for (items[0..g.content_count]) |item| switch (item.kind) {
+        .counter, .counters => counter = true,
+        .string => if (std.mem.indexOf(u8, std.mem.span(item.text), text[0..3]) != null) return false,
+        else => {},
+    };
+    return counter;
+}
+
+/// Where a disclosure triangle points.
+const Pointing = enum { down, up, left, right };
+
+/// Whether `marker` is a marker Blink sets as a symbol (`line.symbolOf`),
+/// as long as Blink makes it (`line.symbolWidth`, since 1.71).
+fn symbolMarker(marker: *const Box) bool {
+    return marker.pseudo == .marker and line.symbolOf(marker) != null;
+}
+
+/// A marker's text that begins with a disclosure triangle - U+25BE,
+/// U+25B4, U+25B8 or U+25C2, as `counters.disclosureTowards` turns
+/// `disclosure-open` and `disclosure-closed` to the block's end and the
+/// line's (since 1.71) -: where it points.
+fn disclosureOf(text: []const u8) ?Pointing {
     if (text.len < 3 or text[0] != 0xE2) return null;
-    if (text[1] == 0x96 and text[2] == 0xBE) return true;
-    if (text[1] == 0x96 and text[2] == 0xB8) return false;
-    if (text[1] == 0x97 and text[2] == 0x82) return false;
+    if (text[1] == 0x96 and text[2] == 0xBE) return .down;
+    if (text[1] == 0x96 and text[2] == 0xB4) return .up;
+    if (text[1] == 0x96 and text[2] == 0xB8) return .right;
+    if (text[1] == 0x97 and text[2] == 0x82) return .left;
     return null;
+}
+
+/// The disclosure widget of a triangle pointing `towards` (`fx`'s
+/// `.disclosure`: open down - to the side of its column -, closed to
+/// the end, from right to left to the start).
+/// The side of a disclosure triangle's square, as Blink sizes a
+/// `disclosure-open` or `-closed` marker (`DisclosureSymbolSize`): 0.66
+/// of the font's size, in 64ths (since 1.71).
+fn disclosureSide(face: *const box_mod.Face) i32 {
+    return @divTrunc(face.size * 66, 100);
+}
+
+/// A marker's `disc`, `circle` or `square`, which Blink paints as a
+/// shape (`ListMarker::PaintSymbol`), not as the font's character: the
+/// predefined style's own symbol first in a marker of `content: normal`
+/// (since 1.71).
+const Bullet = enum { disc, circle, square };
+
+fn bulletOf(marker_style: *const css.Style, text: []const u8) ?Bullet {
+    const t = marker_style.list.list_style_type;
+    if (t.kind != .counter_style or marker_style.generated.content != .normal) return null;
+    const name = mem.span(t.name);
+    const kinds = [_]struct { []const u8, []const u8, Bullet }{
+        .{ "disc", "\u{2022}", .disc },
+        .{ "circle", "\u{25E6}", .circle },
+        .{ "square", "\u{25A0}", .square },
+    };
+    for (kinds) |k| {
+        if (mem.eql(u8, name, k[0]) and mem.startsWith(u8, text, k[1])) return k[2];
+    }
+    return null;
+}
+
+fn disclosureWidget(towards: Pointing, colour: u32) fx_mod.Widget {
+    var w = fx_mod.Widget{ .kind = .disclosure, .x = 0, .y = 0, .width = 0, .height = 0, .accent = colour };
+    switch (towards) {
+        .down => w.checked = true,
+        .left => w.rtl = true,
+        .right => {},
+        .up => {
+            w.rtl = true;
+            w.column = .rightward;
+        },
+    }
+    return w;
 }
 
 /// What is drawn on a field's accent: white, or black on a light one.

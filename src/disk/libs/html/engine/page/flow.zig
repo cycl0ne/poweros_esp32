@@ -96,6 +96,7 @@ const frame_mod = @import("frame.zig");
 const math_layout = @import("math/layout.zig");
 const svg_space = @import("svg_space.zig");
 const trim = @import("trim.zig");
+const ruby = @import("ruby.zig");
 
 const Box = box_mod.Box;
 const Face = box_mod.Face;
@@ -130,6 +131,13 @@ pub const Layout = struct {
     /// Whether the styles keep `text-justify` (`page.Options.
     /// text_justify`); else each line widens as `auto` has it.
     text_justify: bool = true,
+    /// Whether the styles keep `text-box-trim` and `text-box-edge`
+    /// (`page.Options.text_box`); else no line is trimmed.
+    text_box: bool = true,
+    /// Whether the styles keep `baseline-source` (`page.Options.
+    /// baseline_source`); else an inline block is aligned by the
+    /// baseline `auto` gives it.
+    baseline_source: bool = true,
     /// The document's own language, which text with no `lang` over it
     /// is in (`line.documentLanguage`): looked for once the boxes are
     /// made, the document maybe changed, and kept here - `language_length`
@@ -603,6 +611,15 @@ pub const Containing = struct {
     /// `line.layout`, that with its top padding and the margins collapsed
     /// above it (`annotationSpace`).
     annotation_space: i32 = 0,
+    /// `text-box-trim` (CSS Inline 3 §4.1, since 1.71) of a block it is
+    /// the first or the last in-flow child of, passed on to it as Blink
+    /// passes it (`ShouldTextBoxTrimNodeStart`, `...End`): its first
+    /// formatted line's block-start edge, its last one's block-end edge,
+    /// trimmed to their root inline box's `text-box-edge` - unless its
+    /// own border or padding comes between. For a block's lines, given
+    /// to `line.layout`: its own, or those passed on (`trimOf`).
+    trim_start: bool = false,
+    trim_end: bool = false,
 };
 
 /// What laying out a block hands its caller about its margins.
@@ -1963,6 +1980,10 @@ pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
         if (overflow[0] == .scroll) bars.h = thickness;
     }
 
+    // `text-box-trim` (since 1.71): its first and last formatted lines'
+    // ends trimmed, its own or passed on to it.
+    const box_trim = if (l.text_box and !replaced) trimOf(box, cb) else Trim{};
+
     var out = Outcome{};
     var natural: i32 = 0;
     var tries: u32 = 0;
@@ -2079,7 +2100,13 @@ pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
             // Its height within its least and greatest, as Chrome 158
             // fills the columns to it (since 1.61).
             const known: ?i32 = if (height != null and definite and !ratio_grows) @max(0, @max(least, if (most) |m| @min(height.?, m) else height.?) -| bars.h -| pushed) else null;
-            const made = try columns.layout(l, box, inner, known, if (most) |m| @max(0, m -| bars.h -| pushed) else null);
+            // Its flow's first and last formatted lines trimmed as any
+            // block's (`layoutFlow`); at its columns' breaks too
+            // (`text_box.zig`).
+            var flow_cb = inner;
+            flow_cb.trim_start = box_trim.start;
+            flow_cb.trim_end = box_trim.end;
+            const made = try columns.layout(l, box, flow_cb, known, if (most) |m| @max(0, m -| bars.h -| pushed) else null);
             content = made.height;
             if (!made.empty) held = made.held;
             empty = made.empty;
@@ -2087,6 +2114,8 @@ pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
             // Its first line's ruby annotations in the room above it.
             var lines_cb = inner;
             lines_cb.annotation_space = annotationSpace(l, box, cb, flow_root);
+            lines_cb.trim_start = box_trim.start;
+            lines_cb.trim_end = box_trim.end;
             const r = try line.layout(l, box, content_width, lines_cb);
             if (r.nonempty) {
                 empty = false;
@@ -2100,7 +2129,23 @@ pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
                 box.last_baseline = r.last_baseline +| box.border[top] +| box.padding[top];
             }
         } else if (box.first != null) {
-            const r = try layoutChildren(l, box, inner, top_collapses);
+            var children_cb = inner;
+            children_cb.trim_start = box_trim.start;
+            // Its last formatted line's end trimmed: the trim passed on
+            // to its last child in the flow (`trimEndGuess`); where that
+            // holds nothing, laid out again, the trim passed on to the
+            // last that does, as Blink lays it out again
+            // (`RelayoutForTextBoxTrimEnd`). Only where that is asked.
+            const guess = if (box_trim.end) trimEndGuess(box) else null;
+            var r = try layoutChildren(l, box, children_cb, top_collapses, guess);
+            if (box_trim.end and r.last != guess) {
+                l.bfc.reset(floats_mark);
+                l.waiting.len = waiting_mark;
+                l.webkit_clamp = clamp_start;
+                box.first_baseline = null;
+                box.last_baseline = null;
+                r = try layoutChildren(l, box, children_cb, top_collapses, r.last);
+            }
             if (top_collapses) out.top.merge(r.top);
             empty = r.through;
             annotation_end = r.annotation_space;
@@ -2112,6 +2157,16 @@ pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
                 content = r.height +| r.bottom.sum();
             }
         }
+        // A list item that holds no line - nor a block with one - as high
+        // as a line of its own with its marker outside it on it, as
+        // Chrome 159 makes one (`line.emptyMarkerLine`, since 1.71).
+        if (box.flags.list_item and !box.flags.skipped and !replaced and !box.flags.multicol and box.first_baseline == null) {
+            if (try line.emptyMarkerLine(l, box)) |m| {
+                content = @max(content, m[1]);
+                box.first_baseline = m[0] +| box.border[top] +| box.padding[top];
+                empty = false;
+            }
+        }
         // A flow root holds its floats - a multi-column container in its
         // columns.
         if (flow_root and !replaced and !box.flags.multicol) {
@@ -2119,7 +2174,7 @@ pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
         }
         // `line-clamp`: an auto height ends with the last line it keeps.
         if (!replaced and clamp_most == null and clampOf(box.style) != null) {
-            if (clamp(box)) |end| content = end -| box.border[top] -| box.padding[top];
+            if (clamp(l, box)) |end| content = end -| box.border[top] -| box.padding[top];
         }
         // `-webkit-line-clamp` as Chrome 158 has it: where it clamps at a
         // line of this block, or of a block in its flow, its content ends
@@ -2336,7 +2391,7 @@ fn underReach(ls: *const box_mod.Lines, ln: box_mod.Line) i32 {
         if (f.kind != .atomic) continue;
         const b = ls.items[f.item].box;
         if (!b.flags.ruby_annotation) continue;
-        if (b.style.text.ruby_position != .under) return 0;
+        if (!ruby.isUnder(b, false)) return 0;
         under = true;
     }
     return if (under) ln.annotation_room else 0;
@@ -2410,7 +2465,7 @@ pub const ellipsis = "\u{2026}";
 /// drawn nor found, an ellipsis at that line's end. How far down `box`'s
 /// border box that line ends; null where there is nothing after it,
 /// and nothing is clamped.
-fn clamp(box: *Box) ?i32 {
+fn clamp(l: *Layout, box: *Box) ?i32 {
     // An anonymous block has its parent's style, but not its
     // `line-clamp`: that is not inherited.
     if (box.flags.anonymous) return null;
@@ -2427,7 +2482,7 @@ fn clamp(box: *Box) ?i32 {
     if (box.field == .textarea) return null;
     var c = Clamper{ .container = box, .left = n };
     c.walk(box, 0);
-    const at = c.last orelse return null;
+    var at = c.last orelse return null;
     if (!c.more) {
         unclamp(box);
         // Nothing cut, but its floats still end where its content does.
@@ -2436,6 +2491,11 @@ fn clamp(box: *Box) ?i32 {
     }
     at.block.clamp_lines = at.lines;
     at.block.clamp_ellipsis = ellipsisOf(box.style, at.block.style);
+    // The last line it keeps its last formatted one, for `text-box-trim`.
+    const kept = &at.block.lines.?.lines[at.lines - 1];
+    const was = kept.height;
+    trimClampLine(l, box, at.block, kept);
+    at.bottom = at.bottom -| was +| kept.height;
     box.flags.clamps = true;
     // Its last baseline the last line's it keeps, as Blink has a clamped
     // block's (since 1.56).
@@ -2609,7 +2669,8 @@ fn webkitClamp(l: *Layout, box: *Box, start: WebkitClamp, inner: Containing) ?i3
             box.clamp_mark = @intCast(index +| 1);
             box.clamp_ellipsis = ellipsisOf(container.style, box.style);
             box.last_baseline = inset +| ln.top +| ln.baseline;
-            return ln.top +| ln.height;
+            trimClampLine(l, container, box, &ls.lines[index]);
+            return ln.top +| ls.lines[index].height;
         }
         return null;
     }
@@ -2621,6 +2682,28 @@ fn webkitClamp(l: *Layout, box: *Box, start: WebkitClamp, inner: Containing) ?i3
     const y = flowTop(l, child, inner);
     if (child.last_baseline) |b| box.last_baseline = y +| b;
     return y +| child.height -| inset;
+}
+
+/// The line a `-webkit-line-clamp` clamps at, `ln` of `box`'s lines,
+/// trimmed at its end to its root inline box's `text-box-edge` where the
+/// block clamping trims its end (`text-box-trim`, since 1.71): the last
+/// line before the clamp is its last formatted line, as Chrome 159 has
+/// it - but not through a border or padding at the end of a block
+/// between, as the trim is not passed on through one (`trimOf`). Across
+/// lines only.
+fn trimClampLine(l: *Layout, container: *const Box, box: *const Box, ln: *box_mod.Line) void {
+    if (!l.text_box or box.frame.vertical()) return;
+    const own = container.style.layout.text_box_trim;
+    if (own != .trim_end and own != .trim_both) return;
+    var between: ?*const Box = box;
+    while (between) |b| : (between = b.parent) {
+        if (b == container) break;
+        if (b.border[bottom] != 0 or b.padding[bottom] != 0) return;
+    }
+    const face = l.face(box.style.font) catch return;
+    const m = &face.metrics;
+    const edges = line.edgesOf(box.style.text.text_box_edge, m, m.ascent, m.descent, false);
+    ln.height = ln.baseline +| edges[1];
 }
 
 /// Where a block laid out in its parent's flow (`inner` the parent's
@@ -2888,7 +2971,66 @@ const Children = struct {
     through: bool = true,
     /// What the last of them left at its end (`Outcome.annotation_space`).
     annotation_space: i32 = 0,
+    /// The last in the flow that holds something - whose margins do not
+    /// meet -: where a `text-box-trim` at the end is passed on to
+    /// (since 1.71).
+    last: ?*Box = null,
 };
+
+/// The child of `parent` the end of its `text-box-trim` is passed on to
+/// as its flow is laid out first (`layoutChildren`): its last in the
+/// flow - not floated, not positioned absolutely -, which holds something
+/// but where it is an anonymous block of nothing about a block put out of
+/// an inline box (`aboutSplit`); laid out again only then, not each time,
+/// as Blink lays it out again only where the child it trimmed was not the
+/// last (1.71's review: 60 columns of paragraphs trimmed laid out 1.7
+/// times slower for laying them out twice).
+fn trimEndGuess(parent: *const Box) ?*const Box {
+    var guess: ?*const Box = null;
+    var child = parent.first;
+    while (child) |c| : (child = c.next) {
+        if (!c.out.floats() and !c.out.absolutely()) guess = c;
+    }
+    return guess;
+}
+
+/// Whether `c`, after `before`, is an anonymous block beside a block put
+/// out of an inline box (`Box.split_from`): that inline box's part before
+/// it or after it.
+fn aboutSplit(c: *const Box, before: ?*const Box) bool {
+    if (!c.flags.anonymous or c.kind != .block) return false;
+    if (c.next) |n| {
+        if (n.split_from != null) return true;
+    }
+    if (before) |b| {
+        if (b.split_from != null) return true;
+    }
+    return false;
+}
+
+/// Which ends of a block's formatted lines `text-box-trim` trims
+/// (`trimOf`).
+const Trim = struct { start: bool = false, end: bool = false };
+
+/// The ends of a block's first and last formatted lines trimmed to
+/// their `text-box-edge` (CSS Inline 3 §4.1, since 1.71): by its own
+/// `text-box-trim`, its border and padding no matter - or by a block's
+/// it is the first or last in-flow child of (`Containing.trim_start`,
+/// `trim_end`), but where its own border or padding on that side comes
+/// between, as Chrome 159 has it. A flex or grid container has no
+/// lines to trim, nor a table; an anonymous block - which shares its
+/// parent's style here - has no `text-box-trim` of its own.
+fn trimOf(box: *const Box, cb: Containing) Trim {
+    const own = box.style.layout.text_box_trim;
+    var t = Trim{};
+    if (own != .none and !box.flags.anonymous and !box_mod.isFlexContainer(box) and !box_mod.isGridContainer(box) and box.part == .none) {
+        t.start = own == .trim_start or own == .trim_both;
+        t.end = own == .trim_end or own == .trim_both;
+    }
+    if (cb.trim_start and box.border[top] == 0 and box.padding[top] == 0) t.start = true;
+    if (cb.trim_end and box.border[bottom] == 0 and box.padding[bottom] == 0) t.end = true;
+    return t;
+}
 
 /// A box that avoids floats in its formatting context: one that begins
 /// one of its own, a table, a picture (CSS 2's 9.5).
@@ -2981,8 +3123,12 @@ fn inlineStatic(l: *Layout, parent: *const Box, inner: Containing, y: i32) i32 {
 /// formatting context - again, where that was not where it was first
 /// thought to be -, one that clears them below them, one that avoids
 /// them beside them.
-fn layoutChildren(l: *Layout, parent: *Box, inner: Containing, top_collapses: bool) Error!Children {
+fn layoutChildren(l: *Layout, parent: *Box, inner: Containing, top_collapses: bool, trim_end_at: ?*const Box) Error!Children {
     var r = Children{};
+    // `text-box-trim` passed on (since 1.71): the start to the first
+    // child in the flow that holds something, the end to the one
+    // `trim_end_at` names - the last, found by a first layout.
+    var trim_start = inner.trim_start;
     var y: i32 = 0;
     var pending = Strut{};
     var at_top = top_collapses;
@@ -2999,7 +3145,11 @@ fn layoutChildren(l: *Layout, parent: *Box, inner: Containing, top_collapses: bo
     var after_span = false;
     var last_end: i32 = 0;
     var child = parent.first;
-    while (child) |c| : (child = c.next) {
+    var prev_child: ?*const Box = null;
+    while (child) |c| : ({
+        prev_child = c;
+        child = c.next;
+    }) {
         // What follows a spanner begins the next column set: its margins
         // collapse with none of the spanner's, as Chrome 159 lays it out
         // (since 1.70).
@@ -3083,6 +3233,8 @@ fn layoutChildren(l: *Layout, parent: *Box, inner: Containing, top_collapses: bo
             }
         }
         var cb = own;
+        cb.trim_start = trim_start;
+        cb.trim_end = trim_end_at == c;
         cb.bfc_y = inner.bfc_y +| est;
         cb.strut = if (cleared) .{} else before;
         cb.adjoining = if (was_top and !cleared) adjoining else null;
@@ -3136,6 +3288,16 @@ fn layoutChildren(l: *Layout, parent: *Box, inner: Containing, top_collapses: bo
         // One whose margins meet leaves nothing (Blink's self-collapsing
         // child).
         annotation_space = if (o.through) 0 else o.annotation_space;
+        // The first in the flow takes the trim at the start, holding
+        // something or not - but an anonymous block of nothing about a
+        // block put out of an inline box, which Blink makes no box of
+        // (its lines and the block's are one inline formatting context
+        // there, whose empty lines are not formatted ones): the next one
+        // then. The last likewise.
+        if (!o.through or !aboutSplit(c, prev_child)) {
+            trim_start = false;
+            r.last = c;
+        }
         c.x = x0 +| c.margin[left];
         // A spanner from its multi-column container's content box.
         if (spans) c.x +|= inner.span_x -| inner.bfc_x;
@@ -3151,14 +3313,33 @@ fn layoutChildren(l: *Layout, parent: *Box, inner: Containing, top_collapses: bo
         last_end = y;
         pending = o.bottom;
         if (parent.first_baseline == null) {
-            if (c.first_baseline) |b| parent.first_baseline = c.y +| b;
+            if (c.first_baseline) |b| {
+                // A list item's marker outside it reaching further above
+                // its baseline than the child's first line does: the
+                // child pushed down by the difference, as Blink pushes
+                // it (`line.markerAbove`, since 1.71) - but not where the
+                // child's first line is trimmed (`text-box-trim`), as
+                // the item's own is not either.
+                const push = if (parent.flags.list_item and !parent.frame.vertical() and !cb.trim_start) (try line.markerAbove(l, parent)) -| b else 0;
+                if (push > 0) {
+                    c.y +|= push;
+                    at +|= push;
+                    y +|= push;
+                    last_end = y;
+                }
+                parent.first_baseline = c.y +| b;
+            }
         }
         // A scroll container's last baseline its bottom margin edge,
         // as Blink makes an inline block's baseline of one in it
         // (`UseBlockEndMarginEdgeForInlineBlockBaseline`; since 1.56) -
         // none of an orthogonal flow's, nor of a picture, which scrolls
-        // nothing: an `<svg>` whose overflow is `hidden` (since 1.59).
-        if (c.field == .none and !c.flags.replaced and c.frame.vertical() == parent.frame.vertical() and (box_mod.scrollsAlong(c.style.box.overflow_x) or box_mod.scrollsAlong(c.style.box.overflow_y))) {
+        // nothing: an `<svg>` whose overflow is `hidden` (since 1.59) -,
+        // but where the block asks for its last baseline
+        // (`baseline-source: last`, since 1.71): that one's own.
+        if (c.field == .none and !c.flags.replaced and c.frame.vertical() == parent.frame.vertical() and (box_mod.scrollsAlong(c.style.box.overflow_x) or box_mod.scrollsAlong(c.style.box.overflow_y)) and
+            !(l.baseline_source and parent.style.layout.baseline_source == .last and !parent.flags.anonymous))
+        {
             parent.last_baseline = c.y +| c.height +| c.margin[bottom];
         } else if (c.last_baseline) |b| parent.last_baseline = c.y +| b;
         // Moved where it is positioned relatively, after all is placed -
@@ -3294,6 +3475,9 @@ pub fn layoutAtomic(l: *Layout, box: *Box, cb: Containing) Error!void {
     shrink.shrink = true;
     shrink.align_blocks = null;
     shrink.justify_items = null;
+    // A formatting context of its own: no trim passed into it.
+    shrink.trim_start = false;
+    shrink.trim_end = false;
     _ = try layoutBlock(l, box, shrink);
 }
 
@@ -3559,6 +3743,34 @@ fn columned(l: *Layout, box: *const Box, s: Sizes) Sizes {
     return columns.sizesOf(l, box.style, s);
 }
 
+/// The last baseline of a block in a multi-column container's flow
+/// where it is once the flow is broken into columns - its lines and
+/// boxes moved down at the breaks (`columns.zig`) -, as `layoutChildren`
+/// takes it: its last line's, else its last in-flow child's with one, a
+/// scroll container's its bottom margin edge. Null for none.
+pub fn lastBaselineIn(box: *const Box) ?i32 {
+    if (box.lines) |ls| {
+        var k = ls.lines.len;
+        while (k > 0) {
+            k -= 1;
+            const ln = ls.lines[k];
+            if (ln.height > 0 and ln.count > 0) return box.border[top] +| box.padding[top] +| ln.top +| ln.baseline;
+        }
+        return box.last_baseline;
+    }
+    var found: ?i32 = null;
+    var child = box.first;
+    while (child) |c| : (child = c.next) {
+        if (c.kind != .block or c.out != .none or c.flags.spanner) continue;
+        if (c.field == .none and !c.flags.replaced and c.frame.vertical() == box.frame.vertical() and (box_mod.scrollsAlong(c.style.box.overflow_x) or box_mod.scrollsAlong(c.style.box.overflow_y))) {
+            found = c.y +| c.height +| c.margin[bottom];
+        } else if (c.flags.flow_root or c.part != .none or box_mod.holdsItems(c)) {
+            if (c.last_baseline) |b| found = c.y +| b;
+        } else if (lastBaselineIn(c)) |b| found = c.y +| b;
+    }
+    return found orelse box.last_baseline;
+}
+
 /// What a multi-column container's flow takes (`layoutFlow`): its
 /// height from its content box's top, and whether it holds nothing;
 /// `trailing` of the height the margins at its end, collapsed, where
@@ -3577,7 +3789,22 @@ pub fn layoutFlow(l: *Layout, box: *Box, inner: Containing) Error!Flowed {
         return .{ .height = r.height, .empty = false };
     }
     if (box.first == null) return .{};
-    const r = try layoutChildren(l, box, inner, false);
+    const floats_mark = l.bfc.mark();
+    const waiting_mark = l.waiting.len;
+    const clamp_start = l.webkit_clamp;
+    // Its last formatted line trimmed (`text-box-trim`, since 1.71): the
+    // trim passed on to the last child holding something, as
+    // `layoutFresh` does (`trimEndGuess`).
+    const guess = if (inner.trim_end) trimEndGuess(box) else null;
+    var r = try layoutChildren(l, box, inner, false, guess);
+    if (inner.trim_end and r.last != guess) {
+        l.bfc.reset(floats_mark);
+        l.waiting.len = waiting_mark;
+        l.webkit_clamp = clamp_start;
+        box.first_baseline = null;
+        box.last_baseline = null;
+        r = try layoutChildren(l, box, inner, false, r.last);
+    }
     const end = r.bottom.sum();
     return .{ .height = r.height +| end, .empty = r.through, .trailing = @max(0, end) };
 }

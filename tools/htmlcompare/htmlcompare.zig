@@ -35,16 +35,18 @@
 //! The families are those `--fallback` names, one for each, in the
 //! order given: the build hands them in as the disks' font.prefs names
 //! them under FALLBACK - Noto Sans Devanagari, Noto Sans Arabic, Noto
-//! Sans CJK's Japanese, Noto Color Emoji -, each with its faces; the
+//! Sans Armenian, Noto Sans CJK's Japanese, Noto Color Emoji -, each
+//! with its faces; the
 //! other fonts of a collection are families a page may name, as the
 //! disks have them (Noto Sans CJK's regions, Noto Sans Mono CJK). Those
 //! `--named` gives are such families alone, no text falling back to
 //! them: the build hands in Noto Serif CJK, a page's `serif` in
 //! Japanese, Korean and Chinese (html.library 1.68). As
 //! diskfont.library makes a face's fallbacks, each family's face is the
-//! one nearest the face's width and slant and the weight its text was
-//! asked at - drawn bolder where that is 600 or more, `font-synthesis`
-//! lets a bold be made and the face is lighter -, a family's own face
+//! one nearest the face's width and slant and 400 - the regular face
+//! fontconfig gives Chrome for a character - drawn bolder where the
+//! weight its text was asked at is 600 or more, `font-synthesis` lets a
+//! bold be made and the face is lighter -, a family's own face
 //! falls back only to the families after it, and a face whose font has
 //! tables a text is shaped by is shaped, with the face's features and
 //! language - not kerned, as a system face is not here (`shapingOf`).
@@ -132,11 +134,15 @@
 //!   (`pass`, `fail`, `skip`, `crash`, `timeout`, `error`), the pixels
 //!   that differ and the most a channel of one does, the test's path,
 //!   and why.
-//! - `htmlcompare --summary LIST REPORTS [--write]` - the reports in a
-//!   directory counted by folder against LIST, the tests that pass: one
-//!   on it that no longer passes fails the run; one that passes and is
-//!   not on it is named. With `--write`, LIST is written again as what
-//!   passes now.
+//! - `htmlcompare --summary LIST [--chrome FAILS] REPORTS [--write]` -
+//!   the reports in a directory counted by folder against LIST, the tests
+//!   that pass: one on it that no longer passes fails the run; one that
+//!   passes and is not on it is named. With `--write`, LIST is written
+//!   again as what passes now. With `--chrome`, the tests FAILS names -
+//!   those Chrome itself fails (tools/htmlcompare/wpt-chrome-fail.txt) -
+//!   are set aside for a second count, in all and by folder: how many of
+//!   the tests that are run and Chrome passes pass here. It changes no
+//!   verdict and not how the run ends.
 //! - `htmlcompare [--wpt DIR] [--fonts DIR] [--fallback FILE] [--size
 //!   WxH] [--boxes] [--lines]
 //!   [--act LIST] --draw FILE --out PNG` - a page drawn; with `--boxes`,
@@ -362,6 +368,7 @@ const Styler = struct {
         .styleAhead = styleAhead,
         .styleCue = styleCue,
         .attachCueSheets = attachCueSheets,
+        .counterStyle = counterStyle,
     };
 
     fn cascadeOf(c: *css.Cascade) *style_.cascade.Cascade {
@@ -471,6 +478,10 @@ const Styler = struct {
     fn attachCueSheets(_: *anyopaque, c: *css.Cascade, sheets: []const *css.Sheet) bool {
         const list: [*]const *const style_.sheet.Sheet = @ptrCast(sheets.ptr);
         return cascadeOf(c).attachCueSheets(list[0..sheets.len]) catch false;
+    }
+    fn counterStyle(_: *anyopaque, c: *css.Cascade, name: [*:0]const u8, found: *?*const css.CounterStyle) bool {
+        found.* = cascadeOf(c).counterStyle(std.mem.span(name)) catch null;
+        return true;
     }
     fn leave(_: *anyopaque, c: *css.Cascade) void {
         cascadeOf(c).leave();
@@ -1252,11 +1263,12 @@ const Fonts = struct {
         }
         if (first >= f.fallbacks.items.len) return null;
         // Of the family, the face nearest the one it falls back from:
-        // the nearest width, then the slant, then the nearest weight the
-        // text was asked at, drawn bolder where that is 600 or more, a
-        // bold may be made and the face is lighter than 600, as Chrome's
-        // fallback on Linux (`PlatformFallbackFontForCharacter`) and
-        // diskfont.library 1.26.
+        // the nearest width, then the slant, then the weight nearest 400
+        // - fontconfig gives Chrome a family's regular face for a
+        // character, whatever the text's weight -, drawn bolder where the
+        // text was asked at 600 or more, a bold may be made and the face
+        // is lighter than 600, as Chrome 159's fallback on Linux
+        // (`PlatformFallbackFontForCharacter`) and diskfont.library 1.27.
         const weight: u16 = if (face.fallback_weight != 0) face.fallback_weight else face.file.weight;
         const bold = weight >= 600 and face.fallback_bold;
         const family = f.fallbacks.items[first];
@@ -1265,7 +1277,7 @@ const Fonts = struct {
         for (family) |one| {
             const rank = (@as(u64, stretchRank(face.file.stretch, one.stretch)) << 34) |
                 (@as(u64, @intFromBool(one.italic != face.file.italic)) << 33) |
-                weightRank(weight, one.weight);
+                weightRank(400, one.weight);
             if (rank >= best_rank) continue;
             file = one;
             best_rank = rank;
@@ -1763,12 +1775,19 @@ const Fonts = struct {
                 return @intCast(@divTrunc(@as(i64, v) * e, u));
             }
         }.of;
+        // An x height and a cap height the `OS/2` does not give: the top
+        // of the box of the font's `x`, of its `H`, as html.library 1.71
+        // takes them (`page/_page.zig`'s `letterHeights`).
+        const x_height = if (font.x_height > 0) font.x_height else font.fit_x_height;
+        const cap_height = if (font.cap_height > 0) font.cap_height else font.fit_cap_height;
         face.metrics = .{
             .ascent = @intCast(above * unit),
             .descent = @intCast(below * unit),
             .line_gap = scaled(line[2], em, upem),
-            .x_height = scaled(font.x_height, em, upem),
-            .cap_height = scaled(font.cap_height, em, upem),
+            .x_height = scaled(x_height, em, upem),
+            .cap_height = scaled(cap_height, em, upem),
+            .ex_edge = seam.edgeOf(x_height, em, @intCast(upem)),
+            .cap_edge = seam.edgeOf(cap_height, em, @intCast(upem)),
             .underline_offset = -scaled(font.underline_position, em, upem),
             .underline_thickness = scaled(font.underline_thickness, em, upem),
             .strikeout_offset = scaled(font.strikeout_position, em, upem),
@@ -7010,19 +7029,41 @@ const Count = struct {
     fail: u32 = 0,
     skip: u32 = 0,
     broken: u32 = 0,
+    /// The tests run that Chrome passes, and of them those that pass.
+    chrome_run: u32 = 0,
+    chrome_pass: u32 = 0,
 
     fn run(c: Count) u32 {
         return c.pass + c.fail + c.broken;
     }
 };
 
+/// The Chrome whose verdicts `--chrome`'s list holds.
+const chrome_version = "159";
+
+fn percent(part: u32, whole: u32) f64 {
+    if (whole == 0) return 0;
+    return @as(f64, @floatFromInt(part)) * 100 / @as(f64, @floatFromInt(whole));
+}
+
 fn earlierCount(_: void, one: Count, other: Count) bool {
     return mem.lessThan(u8, one.name, other.name);
 }
 
-fn summarize(io: Io, arena: std.mem.Allocator, list_path: []const u8, reports_path: []const u8, write: bool) !void {
+fn summarize(io: Io, arena: std.mem.Allocator, list_path: []const u8, chrome_path: ?[]const u8, reports_path: []const u8, write: bool) !void {
     const cwd = Io.Dir.cwd();
     const list = cwd.readFileAlloc(io, list_path, arena, .limited(16 << 20)) catch "";
+    // The tests Chrome fails, set aside in the second count.
+    var chrome_fails: std.StringHashMapUnmanaged(void) = .empty;
+    if (chrome_path) |path| {
+        const fails = cwd.readFileAlloc(io, path, arena, .limited(16 << 20)) catch |e| fatal("{s}: {t}", .{ path, e });
+        var fail_lines = mem.tokenizeAny(u8, fails, "\r\n");
+        while (fail_lines.next()) |line| {
+            const test_path = mem.trim(u8, line, " \t");
+            if (test_path.len == 0 or test_path[0] == '#') continue;
+            try chrome_fails.put(arena, test_path, {});
+        }
+    }
     var known: std.StringHashMapUnmanaged(bool) = .empty;
     var header: std.ArrayList(u8) = .empty;
     var lines = mem.tokenizeAny(u8, list, "\r\n");
@@ -7074,6 +7115,10 @@ fn summarize(io: Io, arena: std.mem.Allocator, list_path: []const u8, reports_pa
                     try broken.append(arena, line);
                 },
             }
+            if (verdict != .skip and verdict != .none and !chrome_fails.contains(path)) {
+                count.chrome_run += 1;
+                if (verdict == .pass) count.chrome_pass += 1;
+            }
             if (known.getPtr(path)) |seen| {
                 seen.* = true;
                 if (verdict != .pass and verdict != .skip) try worse.append(arena, line);
@@ -7085,13 +7130,17 @@ fn summarize(io: Io, arena: std.mem.Allocator, list_path: []const u8, reports_pa
         total.fail += count.fail;
         total.skip += count.skip;
         total.broken += count.broken;
+        total.chrome_run += count.chrome_run;
+        total.chrome_pass += count.chrome_pass;
         try counts.append(arena, count);
     }
     mem.sort(Count, counts.items, {}, earlierCount);
     std.debug.print("{d} of {d} reftests pass, {d} not run ({d} crashed, timed out or in error)\n", .{ total.pass, total.run(), total.skip, total.broken });
+    if (chrome_path != null) std.debug.print("{d} of {d} reftests Chrome " ++ chrome_version ++ " passes pass ({d:.1} %)\n", .{ total.chrome_pass, total.chrome_run, percent(total.chrome_pass, total.chrome_run) });
     for (counts.items) |c| {
-        const rate = if (c.run() == 0) 0 else @as(f64, @floatFromInt(c.pass)) * 100 / @as(f64, @floatFromInt(c.run()));
-        std.debug.print("  {s:<32} {d:>5} of {d:>5}  {d:>5.1}%   {d:>4} not run\n", .{ c.name, c.pass, c.run(), rate, c.skip });
+        std.debug.print("  {s:<32} {d:>5} of {d:>5}  {d:>5.1}%   {d:>4} not run", .{ c.name, c.pass, c.run(), percent(c.pass, c.run()), c.skip });
+        if (chrome_path != null) std.debug.print("   {d:>5} of {d:>5} Chrome passes  {d:>5.1}%", .{ c.chrome_pass, c.chrome_run, percent(c.chrome_pass, c.chrome_run) });
+        std.debug.print("\n", .{});
     }
     if (broken.items.len != 0) {
         std.debug.print("crashed, timed out or in error:\n", .{});
@@ -7626,6 +7675,7 @@ pub fn main(init: std.process.Init) !void {
     var ctx = Context{ .io = io, .root = ".", .unicode_base = host_unicode };
     var report: ?[]const u8 = null;
     var summary: ?[]const u8 = null;
+    var chrome: ?[]const u8 = null;
     var draw: ?[]const u8 = null;
     var corpus: ?[]const u8 = null;
     var detail = false;
@@ -7673,6 +7723,9 @@ pub fn main(init: std.process.Init) !void {
         } else if (mem.eql(u8, arg, "--summary") and has_value) {
             i += 1;
             summary = args[i];
+        } else if (mem.eql(u8, arg, "--chrome") and has_value) {
+            i += 1;
+            chrome = args[i];
         } else if (mem.eql(u8, arg, "--draw") and has_value) {
             i += 1;
             draw = args[i];
@@ -7710,8 +7763,8 @@ pub fn main(init: std.process.Init) !void {
     // An SVG picture's generic families as the page's: Liberation's.
     ctx.svg_sources = .{ .io = io, .unicode_base = ctx.unicode_base, .fonts = fonts, .generic_families = &.{ "Liberation Serif", "Liberation Sans", "Liberation Mono", "Liberation Sans", "Liberation Sans" }, .foreign = ctx.foreignHook() };
     if (summary) |list| {
-        if (files.items.len != 1) fatal("usage: htmlcompare --summary LIST <directory of reports> [--write]", .{});
-        return summarize(io, arena, list, files.items[0], write);
+        if (files.items.len != 1) fatal("usage: htmlcompare --summary LIST [--chrome FAILS] <directory of reports> [--write]", .{});
+        return summarize(io, arena, list, chrome, files.items[0], write);
     }
     if (fonts) |dir| ctx.fonts.addDirectory(io, dir);
     const ahem = try std.fs.path.join(arena, &.{ ctx.root, "fonts/Ahem.ttf" });

@@ -14,7 +14,10 @@
 # and Noto Sans Arabic, Regular and Bold, by Google, under the SIL Open
 # Font Licence 1.1, as TrueType outlines at a pinned release - the
 # letters of Arabic, Persian and Urdu in their joined forms - without
-# the hinting, whose programs are not run; and Noto Sans CJK Regular, by Google and Adobe, under the SIL Open
+# the hinting, whose programs are not run; and Noto Sans Armenian,
+# Regular and Bold, by Google, under the SIL Open Font Licence 1.1, as
+# TrueType outlines at a pinned release, without the hinting too - the
+# letters of Armenian, its punctuation and its ligatures; and Noto Sans CJK Regular, by Google and Adobe, under the SIL Open
 # Font Licence 1.1, at a pinned release - Japanese, Chinese and Korean
 # in one file, a collection of ten fonts over one set of outlines of
 # cubic curves, each font a region's forms of the characters, which the
@@ -98,7 +101,8 @@ curl -sSfL -o stix-two-math/OFL.txt "https://raw.githubusercontent.com/stipub/st
 EOF
 echo "fonts in $out/stix-two-math"
 
-# Noto Sans Devanagari and Noto Sans Arabic for the 64-bit disks, Noto
+# Noto Sans Devanagari, Noto Sans Arabic and Noto Sans Armenian for the
+# 64-bit disks, Noto
 # Sans CJK, Noto Serif CJK and Noto
 # Color Emoji for the 64-bit packages and system disks, all of them and
 # the rest for the host tests. The expected values in the libraries' tests/
@@ -109,6 +113,8 @@ devanagari=2.007
 devanagari_sha256=820c7da45b1e63562cb41c0a8cac5d9a4202312043a3a040ed1325857ef469b1
 arabic=2.013
 arabic_sha256=1301aceaea84c501cf2e6dcfb3182e2328c8eae5725817fcb239672bda7154f1
+armenian=2.008 # notofonts/armenian, release NotoSansArmenian-v2.008
+armenian_sha256=eab89b99e134177ca6a3f9f0412a7cb812aafceb13175d686b4c45cb237f64ac
 emoji=v2026-09-24-unicode18_0 # googlefonts/noto-emoji
 cjk=Sans2.004 # notofonts/noto-cjk
 cjk_serif=Serif2.003 # notofonts/noto-cjk
@@ -128,6 +134,12 @@ echo "$arabic_sha256  $archive" | sha256sum -c --quiet
 unzip -q -o -j "$archive" NotoSansArabic/unhinted/ttf/NotoSansArabic-Regular.ttf NotoSansArabic/unhinted/ttf/NotoSansArabic-Bold.ttf -d noto
 unzip -p "$archive" OFL.txt >noto/NotoSansArabic.licence
 rm "$archive"
+archive="NotoSansArmenian-v$armenian.zip"
+curl -sSfL -o "$archive" "https://github.com/notofonts/armenian/releases/download/NotoSansArmenian-v$armenian/$archive"
+echo "$armenian_sha256  $archive" | sha256sum -c --quiet
+unzip -q -o -j "$archive" NotoSansArmenian/unhinted/ttf/NotoSansArmenian-Regular.ttf NotoSansArmenian/unhinted/ttf/NotoSansArmenian-Bold.ttf -d noto
+unzip -p "$archive" OFL.txt >noto/NotoSansArmenian.licence
+rm "$archive"
 curl -sSfL -o noto/NotoColorEmoji.ttf "https://raw.githubusercontent.com/googlefonts/noto-emoji/$emoji/2D/fonts/NotoColorEmoji.ttf"
 curl -sSfL -o noto/NotoColorEmoji.licence "https://raw.githubusercontent.com/googlefonts/noto-emoji/$emoji/LICENSE"
 curl -sSfL -o noto/NotoSansCJK-Regular.ttc "https://raw.githubusercontent.com/notofonts/noto-cjk/$cjk/Sans/OTC/NotoSansCJK-Regular.ttc"
@@ -140,6 +152,9 @@ sha256sum -c --quiet <<EOF
 6a09c8d797cfc803d32cdc731e809424d74cbaff59f503de34ade421a08e5bc2  NotoSansDevanagari-Bold.ttf
 bd86ca02f087d7f3c3788ba458fb6b73744c7639ed276b8d870dba6def6c40d0  NotoSansArabic-Regular.ttf
 f4cb79f842a07d1bcf597879574358fb7010f73761396d1d0f2445dfedb4d2ca  NotoSansArabic-Bold.ttf
+73bde9f3c63aa5ed39236e8a2837224605210a98b54d65724676c0119fcaa24c  NotoSansArmenian-Regular.ttf
+1dd206046cd3f41efddec93359a8d6590e5e2d5fcb036b9025725b560cefe6c6  NotoSansArmenian-Bold.ttf
+0468358b316f69f405b55cadf8a8314e16e3610b8feaad96772bd5d968112d02  NotoSansArmenian.licence
 15671215ab769fdc7162a045d56fd7d7e477c51b04e6b3c761d914d8fdd6cc44  NotoColorEmoji.ttf
 500bb1ccf43df7bbb522112f9133a52b16e1c35e809632f5d8609b179152de5b  NotoColorEmoji.licence
 b76b0433203017ca80401b2ee0dd69350349871c4b19d504c34dbdd80541690a  NotoSansCJK-Regular.ttc

@@ -53,8 +53,7 @@ css/css-values/random-item-valid.html	*	not every browser: random-item()
 css/css-values/random-item-serialize.html	*	not every browser: random-item()
 css/css-values/calc-size/calc-size-parsing.html	*	not every browser: calc-size()
 css/css-values/inherit-function-parsing.html	*	not every browser: inherit()
-css/css-lists/parsing/list-style-valid.html	symbols(	not every browser: symbols() (Firefox's alone)
-css/css-lists/parsing/list-style-type-valid.html	symbols(	not every browser: symbols() (Firefox's alone)
+css/css-lists/parsing/content-invalid.html	none)	Chrome 159: counter()'s and counters()' style none read, as CSS 2 has it (css.library 1.41 follows it)
 css/css-inline/parsing/vertical-align-valid.html	*	not every browser: vertical-align as a shorthand of baseline-source, alignment-baseline and baseline-shift
 css/css-fonts/parsing/font-synthesis-valid.html	oblique-only	not every browser: font-synthesis' oblique-only
 css/css-fonts/parsing/font-synthesis-style-valid.html	oblique-only	not every browser: font-synthesis' oblique-only
@@ -81,8 +80,26 @@ css/css-text/parsing/text-spacing-trim-valid.html	"auto")	not every browser: tex
 css/css-text/parsing/text-spacing-trim-valid.html	"trim-both")	not every browser: text-spacing-trim: trim-both, which Chrome 159 does not read (css.library 1.37 follows it)
 css/css-text/parsing/text-spacing-trim-valid.html	"trim-all")	not every browser: text-spacing-trim: trim-all, which Chrome 159 does not read (css.library 1.37 follows it)
 css/css-text/parsing/text-spacing-trim-computed.html	"auto")	not every browser: text-spacing-trim: auto, which Chrome 159 does not read (css.library 1.37 follows it)
+css/css-break/parsing/break-after-computed.html	"region"	not every browser: break-after: region of CSS Regions, which Chrome 159 does not read (css.library 1.41 follows it)
+css/css-break/parsing/break-after-computed.html	"avoid-region"	not every browser: break-after: avoid-region of CSS Regions, which Chrome 159 does not read (css.library 1.41 follows it)
+css/css-break/parsing/break-after-valid.html	"region"	not every browser: break-after: region of CSS Regions, which Chrome 159 does not read (css.library 1.41 follows it)
+css/css-break/parsing/break-after-valid.html	"avoid-region"	not every browser: break-after: avoid-region of CSS Regions, which Chrome 159 does not read (css.library 1.41 follows it)
+css/css-break/parsing/break-before-computed.html	"region"	not every browser: break-before: region of CSS Regions, which Chrome 159 does not read (css.library 1.41 follows it)
+css/css-break/parsing/break-before-computed.html	"avoid-region"	not every browser: break-before: avoid-region of CSS Regions, which Chrome 159 does not read (css.library 1.41 follows it)
+css/css-break/parsing/break-before-valid.html	"region"	not every browser: break-before: region of CSS Regions, which Chrome 159 does not read (css.library 1.41 follows it)
+css/css-break/parsing/break-before-valid.html	"avoid-region"	not every browser: break-before: avoid-region of CSS Regions, which Chrome 159 does not read (css.library 1.41 follows it)
+css/css-break/parsing/break-inside-computed.html	"avoid-region"	not every browser: break-inside: avoid-region of CSS Regions, which Chrome 159 does not read (css.library 1.41 follows it)
+css/css-break/parsing/break-inside-valid.html	"avoid-region"	not every browser: break-inside: avoid-region of CSS Regions, which Chrome 159 does not read (css.library 1.41 follows it)
 css/css-text/parsing/text-spacing-trim-computed.html	"trim-both")	not every browser: text-spacing-trim: trim-both, which Chrome 159 does not read (css.library 1.37 follows it)
 css/css-text/parsing/text-spacing-trim-computed.html	"trim-all")	not every browser: text-spacing-trim: trim-all, which Chrome 159 does not read (css.library 1.37 follows it)
+css/css-inline/text-box-trim/parsing/text-box-valid.html	ideographic	not every browser: text-box-edge's ideographic and ideographic-ink, which Chrome 159 does not read (css.library 1.41 follows it)
+css/css-inline/text-box-trim/parsing/text-box-valid.html	alphabetic")	not every browser: text-box-edge's cap, ex and alphabetic alone, which Chrome 159 does not read - it writes cap text, ex text and text alphabetic whole (css.library 1.41 follows it)
+css/css-inline/text-box-trim/parsing/text-box-valid.html	cap")	not every browser: text-box-edge's cap, ex and alphabetic alone, which Chrome 159 does not read - it writes cap text, ex text and text alphabetic whole (css.library 1.41 follows it)
+css/css-inline/text-box-trim/parsing/text-box-valid.html	ex")	not every browser: text-box-edge's cap, ex and alphabetic alone, which Chrome 159 does not read - it writes cap text, ex text and text alphabetic whole (css.library 1.41 follows it)
+css/css-inline/text-box-trim/parsing/text-box-computed.html	ideographic	not every browser: text-box-edge's ideographic and ideographic-ink, which Chrome 159 does not read (css.library 1.41 follows it)
+css/css-inline/text-box-trim/parsing/text-box-computed.html	alphabetic")	not every browser: text-box-edge's cap, ex and alphabetic alone, which Chrome 159 does not read - it writes cap text, ex text and text alphabetic whole (css.library 1.41 follows it)
+css/css-inline/text-box-trim/parsing/text-box-computed.html	cap")	not every browser: text-box-edge's cap, ex and alphabetic alone, which Chrome 159 does not read - it writes cap text, ex text and text alphabetic whole (css.library 1.41 follows it)
+css/css-inline/text-box-trim/parsing/text-box-computed.html	ex")	not every browser: text-box-edge's cap, ex and alphabetic alone, which Chrome 159 does not read - it writes cap text, ex text and text alphabetic whole (css.library 1.41 follows it)
 
 # Selectors not every browser has.
 css/selectors/parsing/parse-heading.html	*	not every browser: :heading and :heading()
@@ -169,7 +186,6 @@ css/css-display/parsing/tentative/display-computed.html	grid-lanes	not every bro
 css/css-display/parsing/display-computed.html	"ruby-base"	not every browser: display: ruby-base, which Chrome 159 reads not (css.library 1.35)
 css/css-fonts/parsing/font-synthesis-computed.html	oblique-only	not every browser: font-synthesis' oblique-only
 css/css-inline/parsing/vertical-align-computed.html	*	not every browser: vertical-align as a shorthand of baseline-source, alignment-baseline and baseline-shift
-css/css-lists/parsing/list-style-type-computed.html	symbols(	not every browser: symbols() (Firefox's alone)
 css/css-values/random-item-computed.html	*	not every browser: random-item()
 css/css-values/attr-fallback-braces.html	*	not every browser: attr() in any property (CSS Values 5)
 css/css-values/using-font-relative-units-in-font-properties.html	ident(	not every browser: ident()

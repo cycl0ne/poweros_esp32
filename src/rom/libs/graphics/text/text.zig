@@ -196,8 +196,11 @@ const Piece = drawing.Piece;
 /// fallbacks that has every character of it, or else the first whose
 /// hook has another form of it. Neighbouring clusters of one font are
 /// shaped together, so nothing is kerned or joined across a change of
-/// font. A cluster no font draws whole is drawn a character at a time,
-/// as in a font that does not shape. The bold and extended styles
+/// font. A cluster of several characters no font draws whole is drawn
+/// by the RastPort's font where that one shapes, with the glyph of each
+/// character it lacks, as Chrome draws it (since 0.70); any other
+/// cluster no font draws whole is drawn a character at a time, as in a
+/// font that does not shape. The bold and extended styles
 /// widen each glyph that moves the point, and no other. Without memory
 /// for the glyphs, or when the hook cannot shape this time, this one
 /// text is drawn a glyph a character.

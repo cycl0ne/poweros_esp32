@@ -30,12 +30,16 @@
 //! cluster is one a shaper may have another form of - a letter
 //! with marks, in one character or several, a space of a set width, a
 //! character that is not shown - it is the first font whose hook shapes
-//! the cluster by itself without the glyph of a character it lacks. A
-//! cluster no font draws is drawn a character at a time as `glyphOf`
-//! finds them - by the base letter, or with the default character -
-//! a letter and a mark that make one character as that one
-//! (`_text.nextChar`): `e` and U+0301 as the `é` a font without layout
-//! tables has.
+//! the cluster by itself without the glyph of a character it lacks.
+//! A cluster of several characters that none of them draws is the
+//! text's own font's where that one shapes (since 0.70), drawn with
+//! the glyph of each character it lacks, as Chrome draws it in its
+//! first font: `ա` and U+0302 in a font with the mark and not the
+//! letter, though a fallback has the letter. Any other cluster no font
+//! draws is drawn a character at a time as `glyphOf` finds them - by
+//! the base letter, or with the default character - a letter and a
+//! mark that make one character as that one (`_text.nextChar`): `e`
+//! and U+0301 as the `é` a font without layout tables has.
 //!
 //! **Stretches.** The clusters one font draws, one after another, are
 //! shaped together in one call of its hook, so what the font does
@@ -938,7 +942,9 @@ fn shapeIn(gb: *GraphicsBase, hook: *sdk.utility.Hook, font: *const TextFont, re
 }
 
 /// The font that draws one cluster, or null for a cluster none of the
-/// chain draws whole.
+/// chain draws whole - unless it is of several characters and the
+/// text's own font shapes (since 0.70): that font, with the glyph of
+/// what it lacks.
 fn fontFor(gb: *GraphicsBase, line: *const TextFont, cluster: []const u8, scratch: []PlacedGlyph) ?*const TextFont {
     var at: ?*const TextFont = line;
     var left: u32 = graphics.FONT_FALLBACKS + 1;
@@ -967,6 +973,14 @@ fn fontFor(gb: *GraphicsBase, line: *const TextFont, cluster: []const u8, scratc
         left -= 1;
         if (shapesAlone(gb, one, cluster, scratch)) return one;
     }
+    // A letter and its marks that no font draws whole are the text's
+    // own font's where it shapes (since 0.70), the glyph of what it
+    // lacks drawn for it, as Chrome 159 draws them in its first font
+    // (`FontFallbackIterator`'s first candidate for the .notdef glyph):
+    // the Armenian list marker of 10000, `ա` and U+0302, in Liberation
+    // Serif and not `ա` from Noto Sans Armenian and the circumflex from
+    // Liberation Serif.
+    if (line.shape != null and utf8.read(cluster).length < cluster.len) return line;
     return null;
 }
 

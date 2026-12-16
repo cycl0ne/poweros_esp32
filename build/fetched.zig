@@ -63,7 +63,7 @@ pub const FontPlace = struct {
 /// What scripts/fetch-fonts.sh fetches, as far as a tree may have one
 /// part and not another: `base` is what every fetch brought, the others
 /// came later and a tree fetched before them lacks them.
-const FontSet = enum { base, liberation, devanagari, arabic, cjk, cjk_serif, emoji, math };
+const FontSet = enum { base, liberation, devanagari, arabic, armenian, cjk, cjk_serif, emoji, math };
 
 /// Noto Sans CJK Regular as scripts/fetch-fonts.sh names it, in
 /// `devanagari_dir`: one file of ten fonts - Noto Sans CJK's five
@@ -120,9 +120,9 @@ fn liberationFamily(comptime name: []const u8, comptime file: []const u8) [4]Dis
 /// drawn partly in the pen; the Go faces as outlines, at any size; and on
 /// the 64-bit disks the Liberation fonts as outlines - sans, serif and
 /// mono, each with its bold, italic and bold italic faces - which SVG's
-/// text is drawn in, Noto Sans Devanagari and Noto Sans Arabic, regular
-/// and bold, which `font.prefs` names as the fonts a text falls back to
-/// for their scripts,
+/// text is drawn in, Noto Sans Devanagari, Noto Sans Arabic and Noto
+/// Sans Armenian, regular and bold, which `font.prefs` names as the
+/// fonts a text falls back to for their scripts,
 /// Noto Sans CJK - Japanese, Chinese and Korean - as five families of the one file, a region's forms each:
 /// Japan's, Korea's, China's, Taiwan's and Hong Kong's -, and Noto Sans
 /// Mono CJK as five more of it, which a web page's `monospace` in
@@ -150,6 +150,8 @@ pub const disk_fonts = liberationFamily("sans", "Sans") ++ liberationFamily("ser
     .{ .name = "devanagari-bold", .sources = &.{devanagari_dir ++ "/NotoSansDevanagari-Bold.ttf"}, .outlines = &.{"NotoSansDevanagari-Bold.ttf"}, .wide = true, .set = .devanagari },
     .{ .name = "arabic", .sources = &.{devanagari_dir ++ "/NotoSansArabic-Regular.ttf"}, .outlines = &.{"NotoSansArabic-Regular.ttf"}, .wide = true, .set = .arabic },
     .{ .name = "arabic-bold", .sources = &.{devanagari_dir ++ "/NotoSansArabic-Bold.ttf"}, .outlines = &.{"NotoSansArabic-Bold.ttf"}, .wide = true, .set = .arabic },
+    .{ .name = "armenian", .sources = &.{devanagari_dir ++ "/NotoSansArmenian-Regular.ttf"}, .outlines = &.{"NotoSansArmenian-Regular.ttf"}, .wide = true, .set = .armenian },
+    .{ .name = "armenian-bold", .sources = &.{devanagari_dir ++ "/NotoSansArmenian-Bold.ttf"}, .outlines = &.{"NotoSansArmenian-Bold.ttf"}, .wide = true, .set = .armenian },
     cjkFamily("cjk-jp", "0", "cjk-jp", cjk_file, .cjk),
     cjkFamily("cjk-kr", "1", "cjk-jp", cjk_file, .cjk),
     cjkFamily("cjk-sc", "2", "cjk-jp", cjk_file, .cjk),

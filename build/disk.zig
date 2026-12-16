@@ -1196,6 +1196,8 @@ pub fn addDiskImages(b: *std.Build, with: DiskImagesWith) MadeDiskImages {
         if (!devanagari) std.log.info("no Noto Sans Devanagari, Regular and Bold (scripts/fetch-fonts.sh): the 64-bit disks have no FONTS:devanagari", .{});
         const arabic = hasFontFile(b, dir, devanagari_dir ++ "/NotoSansArabic-Regular.ttf") and hasFontFile(b, dir, devanagari_dir ++ "/NotoSansArabic-Bold.ttf") and hasFontFile(b, dir, devanagari_dir ++ "/NotoSansArabic.licence");
         if (!arabic) std.log.info("no Noto Sans Arabic, Regular and Bold, and its licence (scripts/fetch-fonts.sh): the 64-bit disks have no FONTS:arabic", .{});
+        const armenian = hasFontFile(b, dir, devanagari_dir ++ "/NotoSansArmenian-Regular.ttf") and hasFontFile(b, dir, devanagari_dir ++ "/NotoSansArmenian-Bold.ttf") and hasFontFile(b, dir, devanagari_dir ++ "/NotoSansArmenian.licence");
+        if (!armenian) std.log.info("no Noto Sans Armenian, Regular and Bold, and its licence (scripts/fetch-fonts.sh): the 64-bit disks have no FONTS:armenian", .{});
         const cjk = hasFontFile(b, dir, devanagari_dir ++ "/" ++ cjk_file) and hasFontFile(b, dir, devanagari_dir ++ "/NotoSansCJK.licence");
         if (!cjk) std.log.info("no Noto Sans CJK Regular and its licence (scripts/fetch-fonts.sh): the 64-bit disks have no FONTS:cjk-jp, -kr, -sc, -tc and -hk, nor cjk-mono-jp to -hk", .{});
         const cjk_serif = hasFontFile(b, dir, devanagari_dir ++ "/" ++ cjk_serif_file) and hasFontFile(b, dir, devanagari_dir ++ "/NotoSerifCJK.licence");
@@ -1210,6 +1212,7 @@ pub fn addDiskImages(b: *std.Build, with: DiskImagesWith) MadeDiskImages {
                 .liberation => if (!liberation) continue,
                 .devanagari => if (!devanagari) continue,
                 .arabic => if (!arabic) continue,
+                .armenian => if (!armenian) continue,
                 .cjk => if (!cjk) continue,
                 .cjk_serif => if (!cjk_serif) continue,
                 .emoji => if (!emoji) continue,
@@ -1241,6 +1244,7 @@ pub fn addDiskImages(b: *std.Build, with: DiskImagesWith) MadeDiskImages {
         if (liberation) wide.file("fonts/liberation.licence", .{ .cwd_relative = b.pathJoin(&.{ dir, liberation_dir ++ "/LICENSE" }) });
         if (devanagari) wide.file("fonts/devanagari.licence", .{ .cwd_relative = b.pathJoin(&.{ dir, devanagari_dir ++ "/NotoSansDevanagari.licence" }) });
         if (arabic) wide.file("fonts/arabic.licence", .{ .cwd_relative = b.pathJoin(&.{ dir, devanagari_dir ++ "/NotoSansArabic.licence" }) });
+        if (armenian) wide.file("fonts/armenian.licence", .{ .cwd_relative = b.pathJoin(&.{ dir, devanagari_dir ++ "/NotoSansArmenian.licence" }) });
         if (cjk) wide.file("fonts/cjk.licence", .{ .cwd_relative = b.pathJoin(&.{ dir, devanagari_dir ++ "/NotoSansCJK.licence" }) });
         if (cjk_serif) wide.file("fonts/cjk-serif.licence", .{ .cwd_relative = b.pathJoin(&.{ dir, devanagari_dir ++ "/NotoSerifCJK.licence" }) });
         if (emoji) wide.file("fonts/emoji.licence", .{ .cwd_relative = b.pathJoin(&.{ dir, devanagari_dir ++ "/NotoColorEmoji.licence" }) });

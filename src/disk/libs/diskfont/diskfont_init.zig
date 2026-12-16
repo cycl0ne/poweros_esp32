@@ -34,8 +34,13 @@ pub const LIBRARY_VERSION = 1;
 /// where font-synthesis allows, as Chrome does; a fallback asked bold or
 /// italic that may not be synthesized says so in its style, so graphics
 /// draws no soft style over it; `DFA_Embolden`'s image says FSF_BOLD.
-pub const LIBRARY_REVISION = 26;
-const BUILD_DATE = "14.12.2026";
+/// 27: a face's fallbacks taken in their family's regular face - the one
+/// nearest 400 - whatever weight their text was asked at, drawn bolder
+/// where that is 600 or more and bold may be made, as Chrome 159 falls
+/// back on Linux: bold Armenian, Devanagari or Arabic text in the regular
+/// face made bold, as wide as the regular, not the family's bold face.
+pub const LIBRARY_REVISION = 27;
+const BUILD_DATE = "16.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++

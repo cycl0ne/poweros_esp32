@@ -19,4 +19,4 @@
 # the one below to use it.
 #
 # SCREEN=spleen.font/16 DEFAULT=spleen.font/16 FIXED=spleen.font/16
-SCREEN=go.font/16 DEFAULT=go.font/16 FIXED=go-mono.font/16 DOCUMENT=go.font/18 CODE=go-mono.font/15 SERIF=serif.font SANS=sans.font MONO=mono.font FALLBACK=devanagari.font,arabic.font,cjk-jp.font,emoji.font
+SCREEN=go.font/16 DEFAULT=go.font/16 FIXED=go-mono.font/16 DOCUMENT=go.font/18 CODE=go-mono.font/15 SERIF=serif.font SANS=sans.font MONO=mono.font FALLBACK=devanagari.font,arabic.font,armenian.font,cjk-jp.font,emoji.font

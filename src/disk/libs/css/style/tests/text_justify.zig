@@ -57,7 +57,8 @@ fn expectSpecified(name: []const u8, text: []const u8, expected: ?[]const u8) !v
 
 test "text-justify kept in css.Text's last byte, which was padding (1.39)" {
     try testing.expectEqual(@offsetOf(css.Text, "text_spacing_trim") + 1, @offsetOf(css.Text, "text_justify"));
-    try testing.expectEqual(@sizeOf(css.Text), @offsetOf(css.Text, "text_justify") + 1);
+    // What was the struct's end; `text_box_edge` after it since 1.41.
+    try testing.expectEqual(@offsetOf(css.Text, "text_box_edge"), @offsetOf(css.Text, "text_justify") + 1);
     try testing.expectEqual(@as(u8, 0), @intFromEnum(css.TextJustify.auto));
 }
 

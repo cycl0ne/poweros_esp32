@@ -167,7 +167,10 @@ const size_grammar = "auto | <length-percentage [0,∞]> | min-content | max-con
 const max_size_grammar = "none | <length-percentage [0,∞]> | min-content | max-content | fit-content | fit-content( <length-percentage [0,∞]> ) | stretch | -webkit-fill-available";
 const opacity_grammar = "<number> | <percentage>";
 const border_style_grammar = "<line-style>";
-const break_between_grammar = "auto | avoid | always | all | avoid-page | page | left | right | recto | verso | avoid-column | column | avoid-region | region";
+/// `break-before` and `break-after` as Chrome 159 takes them: not
+/// CSS Fragmentation 4's `always` and `all`, nor regions' words (since
+/// 1.41) - `page-break-before: always` is `page` still.
+const break_between_grammar = "auto | avoid | avoid-page | page | left | right | recto | verso | avoid-column | column";
 const border_width_grammar = "<line-width>";
 
 /// The properties: longhands, their logical forms, shorthands, aliases.
@@ -310,7 +313,7 @@ pub const table = [_]Property{
     long("text-rendering", true, "auto", "auto | optimizeSpeed | optimizeLegibility | geometricPrecision"),
 
     // Lists, counters, generated content (CSS Lists 3, Content 3).
-    long("list-style-type", true, "disc", "none | <string> | <counter-style>"),
+    long("list-style-type", true, "disc", "none | <string> | <counter-style> | <symbols()>"),
     long("list-style-position", true, "outside", "inside | outside"),
     long("list-style-image", true, "none", "none | <image>"),
     long("counter-reset", false, "none", "none | [ <counter-name> <integer>? | <reversed-counter-name> <integer>? ]+"),
@@ -529,7 +532,7 @@ pub const table = [_]Property{
     long("column-fill", false, "balance", "auto | balance | balance-all"),
     long("break-before", false, "auto", break_between_grammar),
     long("break-after", false, "auto", break_between_grammar),
-    long("break-inside", false, "auto", "auto | avoid | avoid-page | avoid-column | avoid-region"),
+    long("break-inside", false, "auto", "auto | avoid | avoid-page | avoid-column"),
     long("widows", true, "2", "<integer [1,∞]>"),
     long("orphans", true, "2", "<integer [1,∞]>"),
     long("box-decoration-break", false, "slice", "slice | clone"),
@@ -595,6 +598,14 @@ pub const table = [_]Property{
     // whether more than fit go in rows below.
     long("column-height", false, "auto", "auto | <length [0,∞]>"),
     long("column-wrap", false, "auto", "auto | nowrap | wrap"),
+    // CSS Inline 3's (1.41), as Chrome 159 reads them: `text-box-trim`,
+    // not inherited; `text-box-edge`, inherited, its over edge `text`,
+    // `cap` or `ex` with an under edge - `text` or `alphabetic` - or
+    // `text` alone, not `cap`, `ex`, `alphabetic` nor the ideographic
+    // ones alone; `baseline-source`, not inherited.
+    long("text-box-trim", false, "none", "none | trim-start | trim-end | trim-both"),
+    long("text-box-edge", true, "auto", "auto | text | [ text | cap | ex ] [ text | alphabetic ]"),
+    long("baseline-source", false, "auto", "auto | first | last"),
 
     // Logical properties (CSS Logical 1): each one of a physical set.
     logicalSides("margin-", "", "margin-top", margins)[0],
@@ -784,6 +795,9 @@ pub const table = [_]Property{
     // position alone (CSS Text Decoration 3 §3.3); and Blink's and
     // WebKit's names whose words are not the longhand's (`webkitWord`).
     short("text-emphasis", "<'text-emphasis-style'> || <'text-emphasis-color'>", &.{ "text-emphasis-style", "text-emphasis-color" }, .parts),
+    // CSS Inline 3's (1.41): an edge without a trim trims both ends
+    // (`expandShorthand`), as Chrome 159 has it.
+    short("text-box", "normal | <'text-box-trim'> || <'text-box-edge'>", &.{ "text-box-trim", "text-box-edge" }, .parts),
     short("-webkit-text-combine", "none | horizontal", &.{"text-combine-upright"}, .special),
     short("-webkit-ruby-position", "before | after | inter-character", &.{"ruby-position"}, .special),
     short("-webkit-text-orientation", "vertical-right | mixed | upright | sideways | sideways-right", &.{"text-orientation"}, .special),
@@ -966,8 +980,17 @@ const named_table = [_]struct { []const u8, Node }{
     .{ "counter-name", compile("<custom-ident !none>") },
     .{ "reversed-counter-name", compile("reversed( <custom-ident !none> )") },
     .{ "counter-style", compile("<custom-ident !none>") },
-    .{ "counter()", compile("counter( <counter-name> [ , <counter-style> ]? )") },
-    .{ "counters()", compile("counters( <counter-name> , <string> [ , <counter-style> ]? )") },
+    // CSS Counter Styles 3 §6.1, as Chrome 159 reads it: strings alone,
+    // no pictures; two at least for `numeric` and `alphabetic`
+    // (`symbolsValid`). Since 1.41.
+    .{ "symbols()", compile("symbols( <symbols-type>? <string>+ )") },
+    .{ "symbols-type", compile("cyclic | numeric | alphabetic | symbolic | fixed") },
+    // A counter's style `none` too, as CSS 2 and Chrome 159 have it: it
+    // writes nothing (since 1.41). A counter named `none` is read, as
+    // Chrome 159 reads `counter(none)` - `none` is not a keyword of the
+    // function's (since 1.41).
+    .{ "counter()", compile("counter( <custom-ident> [ , [ <counter-style> | <symbols()> | none ] ]? )") },
+    .{ "counters()", compile("counters( <custom-ident> , <string> [ , [ <counter-style> | <symbols()> | none ] ]? )") },
     .{ "attr()", compile("attr( <ident> )") },
     .{ "quote", compile("open-quote | close-quote | no-open-quote | no-close-quote") },
     .{ "content-replacement", compile("<image>") },
@@ -1314,6 +1337,8 @@ pub fn parseWith(memory: Memory, values: *const syntax.Values, store: *grammar.S
             easingsValid(values, store.matches.items()[start..][0..count])
         else if (std.mem.eql(u8, p.name, "animation-name"))
             namesValid(values, store.matches.items()[start..][0..count])
+        else if (std.mem.eql(u8, p.name, "list-style-type") or std.mem.eql(u8, p.name, "content"))
+            symbolsValid(values, store.matches.items()[start..][0..count])
         else
             true;
         if (!valid) {
@@ -1328,6 +1353,10 @@ pub fn parseWith(memory: Memory, values: *const syntax.Values, store: *grammar.S
     if ((std.mem.eql(u8, p.name, "animation") or std.mem.eql(u8, p.name, "transition")) and
         !(easingsValid(values, store.matches.items()[start..][0..count]) and namesValid(values, store.matches.items()[start..][0..count])))
     {
+        store.matches.len = start;
+        return false;
+    }
+    if (std.mem.eql(u8, p.name, "list-style") and !symbolsValid(values, store.matches.items()[start..][0..count])) {
         store.matches.len = start;
         return false;
     }
@@ -1434,6 +1463,12 @@ fn expandShorthand(memory: Memory, values: *const syntax.Values, store: *grammar
                     sent = true;
                 }
                 if (!sent) given[Slot.of(p, match.node.text) orelse continue] = value;
+            }
+            // `text-box` (1.41): an edge given without a trim is
+            // `trim-both` with it - not the trim's initial value -, as
+            // CSS Inline 3 and Chrome 159 have it.
+            if (std.mem.eql(u8, p.name, "text-box") and given[1] != null and given[0] == null) {
+                given[0] = try keywordValue(memory, store, matches[0], "text-box-trim", "trim-both");
             }
         },
         .special => return expandSpecial(memory, values, store, property, start, count, important, out),
@@ -2248,6 +2283,25 @@ fn easingsValid(values: *const syntax.Values, matches: []const grammar.Match) bo
 }
 
 /// A keyframes' name is not an empty string.
+/// Every `symbols()` with two strings at least where its type is
+/// `numeric` or `alphabetic`, as Chrome 159 reads it (since 1.41).
+fn symbolsValid(values: *const syntax.Values, matches: []const grammar.Match) bool {
+    _ = values;
+    for (matches, 0..) |m, i| {
+        if (m.role != .function or !std.ascii.eqlIgnoreCase(m.node.text, "symbols")) continue;
+        var strings: usize = 0;
+        var least: usize = 1;
+        for (matches[i + 1 ..][0..m.inner]) |inner| {
+            if (inner.role != .leaf) continue;
+            if (inner.node.kind == .keyword) {
+                if (std.ascii.eqlIgnoreCase(inner.node.text, "numeric") or std.ascii.eqlIgnoreCase(inner.node.text, "alphabetic")) least = 2;
+            } else strings += 1;
+        }
+        if (strings < least) return false;
+    }
+    return true;
+}
+
 fn namesValid(values: *const syntax.Values, matches: []const grammar.Match) bool {
     for (matches) |m| {
         if (m.role == .leaf and m.node.kind == .basic and m.node.basic == .string and values.string(values.items()[m.start].value).len == 0) return false;

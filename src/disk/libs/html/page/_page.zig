@@ -142,6 +142,21 @@ pub const FONT_SCRIPT_REVISION = 38;
 /// (`css.Text.text_justify`, 1.39); one before leaves its struct's
 /// padding there, and every justified line widens as `auto` has it.
 pub const TEXT_JUSTIFY_REVISION = 39;
+/// The first css.library that answers counter styles (`CounterStyle`,
+/// 1.41): `@counter-style` rules, `symbols()`, the predefined styles;
+/// with one before it a marker knows the styles counters.zig has its
+/// own.
+pub const COUNTER_STYLE_REVISION = 41;
+/// The first css.library whose styles keep `text-box-trim` and
+/// `text-box-edge` (`css.Layout.text_box_trim`, `css.Text.text_box_edge`,
+/// 1.41); one before ends its structs before them, and no line is
+/// trimmed.
+pub const TEXT_BOX_REVISION = 41;
+/// The first css.library whose styles keep `baseline-source`
+/// (`css.Layout.baseline_source`, 1.41); one before ends its struct
+/// before it, and an inline block is aligned by the baseline `auto`
+/// gives it.
+pub const BASELINE_SOURCE_REVISION = 41;
 /// The first exec that tells how many cores it runs on (`CoreCount`).
 pub const EXEC_CORES_REVISION = 33;
 pub const DISKFONT_REVISION = 19;
@@ -487,6 +502,7 @@ const styler_vtable = seam.Styler.VTable{
     .styleAhead = styleAhead,
     .styleCue = styleCue,
     .attachCueSheets = attachCueSheets,
+    .counterStyle = counterStyle,
 };
 
 /// How many tasks may style a page's cascade at once (`CSSA_Workers`):
@@ -611,6 +627,12 @@ fn attachCueSheets(context: *anyopaque, c: *css.Cascade, sheets: []const *css.Sh
     const cb = cssOf(context);
     if (cb.lib().version == css.CSS_VERSION and cb.lib().revision < CUE_SHEETS_REVISION) return false;
     return cb.AttachCueSheets(c, sheets.ptr, @intCast(sheets.len));
+}
+fn counterStyle(context: *anyopaque, c: *css.Cascade, name: [*:0]const u8, found: *?*const css.CounterStyle) bool {
+    const cb = cssOf(context);
+    if (cb.lib().version == css.CSS_VERSION and cb.lib().revision < COUNTER_STYLE_REVISION) return false;
+    found.* = cb.CounterStyle(c, name);
+    return true;
 }
 fn leave(context: *anyopaque, c: *css.Cascade) void {
     cssOf(context).LeaveElement(c);
@@ -1279,6 +1301,7 @@ pub const Found = struct {
         if (h.db.OpenOutlineFontTagList(file, tags)) |opened| {
             defer h.db.CloseOutlineFont(opened);
             tb.FontMetrics(opened.outline, &fm);
+            letterHeights(tb, opened.outline, &fm);
             colour.* = hasColour(tb, opened.outline);
             widths.* = outlineWidths(tb, opened.outline);
             typo.* = typoLine(tb, opened.outline);
@@ -1466,6 +1489,20 @@ const serif_family = [_]css.Family{.{ .name = "serif", .generic = .serif }};
 pub fn textJustify(h: *const Held) bool {
     const cb = h.cb.lib();
     return !(cb.version == css.CSS_VERSION and cb.revision < TEXT_JUSTIFY_REVISION);
+}
+
+/// Whether the styles of `h`'s css.library keep `text-box-trim` and
+/// `text-box-edge` (`TEXT_BOX_REVISION`).
+pub fn textBox(h: *const Held) bool {
+    const cb = h.cb.lib();
+    return !(cb.version == css.CSS_VERSION and cb.revision < TEXT_BOX_REVISION);
+}
+
+/// Whether the styles of `h`'s css.library keep `baseline-source`
+/// (`BASELINE_SOURCE_REVISION`).
+pub fn baselineSource(h: *const Held) bool {
+    const cb = h.cb.lib();
+    return !(cb.version == css.CSS_VERSION and cb.revision < BASELINE_SOURCE_REVISION);
 }
 
 /// The script of the language `font`'s text is shaped in
@@ -1669,6 +1706,27 @@ pub fn hasColour(tb: *TrueTypeBase, outline: *truetype.Outline) bool {
     return tb.FontTable(outline, truetype.tableTag("COLR"), &length) != null and length != 0;
 }
 
+/// An outline's x height and cap height in `fm` where its `OS/2` gives
+/// none - a table before version 2, or a 0 there -: the top of the box of
+/// its `x`, of its `H`, as Skia takes them then (`SkScalerContext_FreeType`'s
+/// `getCBoxForLetter`), for Chrome 159's `ex`, `cap` and `text-box-edge`
+/// (1.71's review) - Chrome's on the rows its hinting fits the letter to,
+/// at most a pixel apart. Left 0 for a font without the letter.
+pub fn letterHeights(tb: *TrueTypeBase, outline: *truetype.Outline, fm: *truetype.FontMetrics) void {
+    if (fm.x_height <= 0) fm.x_height = letterTop(tb, outline, 'x');
+    if (fm.cap_height <= 0) fm.cap_height = letterTop(tb, outline, 'H');
+}
+
+/// The top of the box of the glyph of `code`, in the outline's units; 0
+/// where it has none.
+fn letterTop(tb: *TrueTypeBase, outline: *truetype.Outline, code: u32) i32 {
+    const glyph = tb.GlyphIndex(outline, code);
+    if (glyph == 0) return 0;
+    var gm: truetype.GlyphMetrics = .{};
+    if (!tb.GlyphMetrics(outline, glyph, &gm)) return 0;
+    return @max(gm.y_max, 0);
+}
+
 /// What an outline's `OS/2` and `head` say of its widths, in its units:
 /// its average advance and its box's width (`seam.tableWidths`).
 pub fn outlineWidths(tb: *TrueTypeBase, outline: *truetype.Outline) [2]i32 {
@@ -1745,6 +1803,10 @@ pub fn outlineMeasures(fm: truetype.FontMetrics, em: i32, metrics: *seam.Metrics
     metrics.line_gap = scale(fm.line_gap, em, fm.units_per_em);
     metrics.x_height = scale(fm.x_height, em, fm.units_per_em);
     metrics.cap_height = scale(fm.cap_height, em, fm.units_per_em);
+    // On the nearest 64th, for `text-box-edge` (since 1.71).
+    const upem: i32 = @intCast(@min(fm.units_per_em, std.math.maxInt(i32)));
+    metrics.ex_edge = seam.edgeOf(fm.x_height, em, upem);
+    metrics.cap_edge = seam.edgeOf(fm.cap_height, em, upem);
     metrics.underline_offset = -scale(fm.underline_position, em, fm.units_per_em);
     metrics.underline_thickness = scale(fm.underline_thickness, em, fm.units_per_em);
     metrics.strikeout_offset = scale(fm.strikeout_position, em, fm.units_per_em);

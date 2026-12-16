@@ -244,7 +244,10 @@ pub const Flags = packed struct(u32) {
     /// by its fieldset in its block-start border, not in its flow
     /// (`flow.layOutLegend`, since 1.54).
     legend: bool = false,
-    _: u1 = 0,
+    /// A list item's marker Blink paints as a symbol, a shape rather
+    /// than its text (`line.symbolOf`): of `content: normal`, its counter
+    /// style a `css.CounterStyle.symbol_marker` (since 1.71).
+    symbol_marker: bool = false,
 };
 
 /// Whether a box and what it holds lay out the same whatever height
@@ -957,6 +960,12 @@ pub const Multicol = struct {
     /// The stretches of the boxes broken across its columns that are
     /// none of them (`Gap`, since 1.56).
     gaps: []Gap = &.{},
+    /// The boxes in its flow positioned relatively and how far down that
+    /// moves them (`Rel`), by their address: its flow broken where they
+    /// are without it, as Blink fragments a flow before it offsets what
+    /// is in it - each shown in the piece of the flow it is in so, moved
+    /// from there (`relDown`; since 1.71's review).
+    rel: []Rel = &.{},
 
     /// Where along its flow a box from (`x`, `y`) in its border box,
     /// `width` wide, begins: its top - where the flow runs across, its
@@ -979,6 +988,41 @@ pub const Multicol = struct {
         return a < hi and b > lo;
     }
 };
+
+/// A box positioned relatively in a multi-column container's flow - not
+/// in one in that flow, which has its own - and how far down its offset,
+/// and those of the inline boxes it was put out of, move it
+/// (`Multicol.rel`, `columns.zig`'s `unshift`).
+pub const Rel = struct { box: *const Box, dy: i32 };
+
+/// How far down the boxes positioned relatively in the flow of the
+/// multi-column container `container`, whose columns are `m` - `b` and
+/// those around it below `container` -, move `b` from where the flow
+/// put it (`Multicol.rel`): what is taken off where it is to find the
+/// piece of the flow it is shown in (`shiftOf`), as Chrome 159 shows
+/// it in the column the flow put it in, moved from there (since 1.71's
+/// review). 0 where its flow runs across.
+pub fn relDown(m: *const Multicol, container: *const Box, b: *const Box) i32 {
+    if (m.rel.len == 0 or m.across) return 0;
+    var dy: i32 = 0;
+    var at: ?*const Box = b;
+    while (at) |a| : (at = a.parent) {
+        if (a == container) break;
+        if (!a.flags.positioned and a.split_from == null) continue;
+        var lo: usize = 0;
+        var hi: usize = m.rel.len;
+        while (lo < hi) {
+            const mid = lo + (hi - lo) / 2;
+            const r = m.rel[mid];
+            if (r.box == a) {
+                dy +|= r.dy;
+                break;
+            }
+            if (@intFromPtr(r.box) < @intFromPtr(a)) lo = mid + 1 else hi = mid;
+        }
+    }
+    return dy;
+}
 
 /// A stretch of a multi-column container's flow, from `top` to `bottom`
 /// down its border box, inside a box broken across its columns that is

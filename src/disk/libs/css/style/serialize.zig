@@ -21,6 +21,7 @@ const calc = @import("calc.zig");
 const colour = @import("colour.zig");
 const values_module = @import("values.zig");
 const properties = @import("properties.zig");
+const counter_styles = @import("counter_styles.zig");
 const Match = grammar.Match;
 const memory_module = @import("memory.zig");
 const Memory = memory_module.Memory;
@@ -668,6 +669,62 @@ const Context = struct {
         context.last = .value;
     }
 
+    /// `counter()` and `counters()` as Chrome 159 writes them back (since
+    /// 1.41): `counters()` of an empty separator as `counter()`, the
+    /// default style `decimal` left out, a predefined style's name in
+    /// lower case and a page's as written.
+    fn counterFunction(context: *Context, matches: []const Match, i: usize) Error!void {
+        const inner = matches[i + 1 ..][0..matches[i].inner];
+        var name: ?usize = null;
+        var separator: ?[]const u8 = null;
+        var style: ?usize = null;
+        var k: usize = 0;
+        while (k < inner.len) {
+            const m = inner[k];
+            if (m.role == .function) {
+                style = k;
+                k += 1 + m.inner;
+                continue;
+            }
+            if (m.role == .leaf) {
+                const token = context.values.items()[m.start];
+                if (token.kind == .string) {
+                    separator = context.values.string(token.value);
+                } else if (name == null) name = k else style = k;
+            }
+            k += 1;
+        }
+        const several = separator != null and separator.?.len > 0;
+        try context.space();
+        try context.out.writeAll(if (several) "counters(" else "counter(");
+        if (name) |at| try context.leaf(inner[at]);
+        if (several) {
+            try context.out.writeAll(", ");
+            try string(context.out, separator.?);
+        }
+        if (style) |at| {
+            const m = inner[at];
+            if (m.role == .function) {
+                try context.out.writeAll(", ");
+                const outer = context.function;
+                context.last = .nothing;
+                try context.one(matches, i + 1 + at);
+                context.function = outer;
+            } else if (m.node.kind == .keyword) {
+                try context.out.writeAll(", ");
+                try lowerCase(context.out, m.node.text);
+            } else {
+                const written = context.values.string(context.values.items()[m.start].value);
+                if (!std.ascii.eqlIgnoreCase(written, "decimal")) {
+                    try context.out.writeAll(", ");
+                    try identifier(context.out, counter_styles.canonical(written));
+                }
+            }
+        }
+        try context.out.writeByte(')');
+        context.last = .value;
+    }
+
     /// The matches from `from` to `to`, each at their level.
     fn range(context: *Context, matches: []const Match, from: usize, to: usize) Error!void {
         var i = from;
@@ -690,6 +747,9 @@ const Context = struct {
                 // radial gradient's `ellipse`, `farthest-corner`, and
                 // `circle` with a radius.
                 if (eql(context.function, "ray") and isWord(match, "closest-side")) return;
+                // symbols()'s `symbolic`, as Chrome 159 leaves it out
+                // (since 1.41).
+                if (eql(context.function, "symbols") and isWord(match, "symbolic")) return;
                 if (context.radial_head and isRadial(context.function)) {
                     if (isWord(match, "ellipse") or isWord(match, "farthest-corner")) return;
                     if (isWord(match, "circle") and context.radial_sized) return;
@@ -730,6 +790,7 @@ const Context = struct {
                     context.last = .value;
                     return;
                 }
+                if (eql(match.node.text, "counter") or eql(match.node.text, "counters")) return context.counterFunction(matches, i);
                 // As the grammar writes it: `translateX` as CSS Transforms
                 // names it, the rest in lower case.
                 try context.space();
@@ -1079,7 +1140,13 @@ const Context = struct {
                 return string(out, values.string(token.value));
             },
             .url => return url(out, grammar.urlText(values, match.start)),
-            .custom_ident, .dashed_ident, .ident => return identifier(out, values.string(token.value)),
+            .custom_ident, .dashed_ident, .ident => {
+                // A predefined counter style's name in lower case, as
+                // Chrome 159 writes it (since 1.41).
+                if (node.basic == .custom_ident and (eql(context.property, "list-style-type") or eql(context.property, "list-style")))
+                    return identifier(out, counter_styles.canonical(values.string(token.value)));
+                return identifier(out, values.string(token.value));
+            },
             .family_name => {
                 if (token.kind == .string) return familyName(out, values.string(token.value));
                 // Words: each as a name, one space between.
@@ -1640,6 +1707,10 @@ pub fn specified(out: *Writer, memory: Memory, values: *const syntax.Values, sto
                 if (try scaleValue(out, values, matches)) return;
             } else if (std.mem.eql(u8, name, "translate")) {
                 if (try translateValue(out, memory, values, store, name, matches)) return;
+            } else if (std.mem.eql(u8, name, "text-box-edge")) {
+                // `text text` is `text`, as Chrome 159 writes it (1.41).
+                var list: [8][]const u8 = undefined;
+                if (keywords(matches, &list) == 2 and eql(list[0], "text") and eql(list[1], "text")) return out.writeAll("text");
             } else if (std.mem.eql(u8, name, "object-fit")) {
                 // `contain scale-down` is `scale-down`.
                 var down = false;

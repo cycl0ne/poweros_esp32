@@ -559,7 +559,61 @@ pub const LIBRARY_VERSION = 1;
 /// spanner; a column set holding only boxes of no height laid out in a
 /// column, what overflows them painted; floats that overflow flex items in
 /// the columns' flow broken and painted across the columns.
-pub const LIBRARY_REVISION = 70;
+/// 71: list markers and counter()/counters() in any counter style through
+/// css.library's CounterStyle (from 1.41; the built-in tables before it):
+/// CJK, Ethiopic, Hebrew and Armenian as Chrome writes them, prefix,
+/// suffix, pad, negative, range and fallback, markers and generated
+/// content of any length, a lone combining mark counted as a character; a
+/// marker painted as a shape by its style's `symbol_marker` (a style that
+/// extends a triangle as the triangle, its prefix and suffix not drawn),
+/// as Blink paints symbol markers: inside disc, circle and square as wide
+/// as Blink makes them, disclosure ones 0.66 em with 0.4 em after, outside
+/// triangles 0.66 em and 8 px before the text, bullets down a column drawn
+/// as shapes; an outside marker's text in bidi order; an outside list
+/// item's first line - or the block child its first line is in - pushed
+/// down where its text marker reaches further above the baseline than the
+/// line does, its own font and where its line height is normal the
+/// fallbacks its text is drawn in, as Blink places the marker, not where
+/// the line is trimmed; an item of no line as high as the line its marker
+/// would have; the inside marker of an item that holds blocks shown on its
+/// first line or its own; counters keep their value at overflow, display:
+/// contents elements count nothing, ::before's counter-reset scopes the
+/// element's children. text-box-trim and text-box-edge as Chrome 159 lays
+/// them out - a block's first and last formatted lines trimmed to their
+/// root inline box's text, cap, ex or alphabetic edge, across or down a
+/// vertical line, passed on to a first and a last child but not through a
+/// border or padding, an inline box's own, line-clamp's last line, the
+/// lines at a multi-column container's breaks, a column beginning after a
+/// break before a block trimmed at its first line's start, a column ending
+/// after a block whose last line fits it trimmed alone ending at that line
+/// -; a font whose OS/2 gives no x or cap height measured by the top of
+/// its x and H, as Skia measures them (ex, cap, text-box-edge);
+/// baseline-source for inline blocks, inline flex and grid containers,
+/// tables and textareas; boxes aligned top and bottom in order as Blink
+/// aligns them; ruby-position read from the ruby. Flex containers and
+/// grids broken across columns as Chrome 159 breaks them: a flex line's
+/// items keep their margins at a break, after a forced one too; an item
+/// that cannot break and crosses a column's end pushed alone to the next
+/// column's top, its margin cut off; a column of flex items broken in an
+/// item's top margin, or anywhere in the room above its first item where
+/// `justify-content` aligns them down it; what overflows a box held in by
+/// its height, or a flex or grid item, broken, but not where the box clips
+/// it; a float broken in a formatting context of its own grows it; a
+/// grid's row broken right below its items' first lines, an item spanning
+/// rows beside a later one in a later column as it is where the column
+/// ends above it; a box after a broken one by a negative margin moves with
+/// its growth. Columns as Chrome 159 breaks them: the lines an anonymous
+/// block pushes to the next column growing it (its parent's height,
+/// max-height, clear, breaks and box-decoration-break no longer read as
+/// its own), the blocks after it moved down; boxes positioned relatively
+/// broken where the flow puts them and each piece offset after, after a
+/// forced break too, painted, found and positioning what is absolute where
+/// so shown. Columns laid out faster: a flex item's breaks looked for
+/// without the stretches only the container's own need, the breaks
+/// gathered in order, a block passing on a trim at its end laid out once
+/// where its last child holds something, as Blink guesses it; 8 counter
+/// styles kept, nothing asked for text that is no symbol marker.
+pub const LIBRARY_REVISION = 71;
 const BUILD_DATE = "16.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

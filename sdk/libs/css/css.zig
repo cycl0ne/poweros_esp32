@@ -988,6 +988,28 @@ pub const TextSpacingTrim = enum(u8) { normal, space_all, space_first, trim_star
 /// `text-justify` (CSS Text 3 §7.4), as Chrome 159 reads it: where a justified line widens - `auto` after its spaces and about its CJK characters, `none` nowhere, `inter_word` after its spaces only, `inter_character` between characters (`distribute` read as it). Inherited. Since 1.39.
 pub const TextJustify = enum(u8) { auto, none, inter_word, inter_character };
 
+/// `text-box-trim` (CSS Inline 3 §4.1): which ends of a block container's
+/// content are trimmed to `text-box-edge` - its first line's over edge, its
+/// last line's under edge -, or an inline box's own. Since 1.41.
+pub const TextBoxTrim = enum(u8) { none, trim_start, trim_end, trim_both };
+
+/// `text-box-edge`'s over edge: the font's ascent (`text`), its cap height,
+/// its x-height (`FontMetrics.cap_height`, `x_height`). Since 1.41.
+pub const TextBoxOver = enum(u8) { text, cap, ex };
+
+/// `text-box-edge`'s under edge: the font's descent (`text`) or its
+/// alphabetic baseline. Since 1.41.
+pub const TextBoxUnder = enum(u8) { text, alphabetic };
+
+/// `text-box-edge` (CSS Inline 3 §4.2): `auto` - the line-fit edge, which is
+/// `text` -, or the over and the under edge (one value `text` is both).
+/// Since 1.41.
+pub const TextBoxEdge = extern struct {
+    auto: bool = true,
+    over: TextBoxOver = .text,
+    under: TextBoxUnder = .text,
+};
+
 /// `text-emphasis-style`'s shape (CSS Text Decoration 3 §3.1); `string`
 /// for marks of a string's. Since 1.21.
 pub const EmphasisShape = enum(u8) { none, dot, circle, double_circle, triangle, sesame, string };
@@ -1089,6 +1111,8 @@ pub const Text = extern struct {
     /// padding: before it, 0 there - `auto` - or what was left in it;
     /// a reader checks the library's revision.
     text_justify: TextJustify = .auto,
+    /// `text-box-edge`. Since 1.41.
+    text_box_edge: TextBoxEdge = .{},
 };
 
 /// `math-style`: a formula set as in a display, or `compact` - as in a
@@ -1644,6 +1668,11 @@ pub const ShapeOutside = extern struct {
     image: BackgroundImage = .{},
 };
 
+/// `baseline-source` (CSS Inline 3 §3.4): which baseline an inline-level
+/// box is aligned by - `auto` its last for an inline block, its first
+/// else. Since 1.41.
+pub const BaselineSource = enum(u8) { auto, first, last };
+
 /// What the boxes are laid out by beyond the flow of blocks and lines:
 /// positioning, floats, tables, flex boxes and their alignment, what
 /// overflows and scrolls, shapes floats wrap around. Not inherited, but
@@ -1755,6 +1784,10 @@ pub const Layout = extern struct {
     /// order of the number taken as an i32, so that one of 2147483648
     /// or more comes first.
     webkit_box_ordinal_group: u32 = 1,
+    /// `text-box-trim`. Not inherited. Since 1.41.
+    text_box_trim: TextBoxTrim = .none,
+    /// `baseline-source`. Not inherited. Since 1.41.
+    baseline_source: BaselineSource = .auto,
 
     /// `-webkit-box-pack` (1.28): `start` and `end` the box's own start
     /// and end along it - reversed with it -; `justify` the room shared
@@ -2866,4 +2899,105 @@ pub const FontFace = extern struct {
     line_gap_override: f32 = -1,
     /// `size-adjust`: the outlines and measures scaled, 1 for 100%.
     size_adjust: f32 = 1,
+};
+
+// --- counter styles (1.41) ---------------------------------------------------------------
+
+/// How a counter style makes a value's representation (CSS Counter Styles 3
+/// §3.1 `system`), and the predefined styles worked out by an algorithm of
+/// their own (§7.1-7.3: the Chinese, Japanese and Korean longhand styles,
+/// Ethiopic numbering; Blink's `hebrew` from 0 to 999999 and its
+/// Armenian styles from 1 to 99999999, which CSS Counter Styles 3 writes
+/// as additive tables to 10999 and 9999). A value a later revision adds
+/// is to be read as `numeric` over `symbols`. Since 1.41.
+pub const CounterSystem = enum(u8) {
+    cyclic,
+    numeric,
+    alphabetic,
+    symbolic,
+    additive,
+    fixed,
+    japanese_informal,
+    japanese_formal,
+    korean_hangul_formal,
+    korean_hanja_informal,
+    korean_hanja_formal,
+    simp_chinese_informal,
+    simp_chinese_formal,
+    trad_chinese_informal,
+    trad_chinese_formal,
+    ethiopic_numeric,
+    /// `hebrew`: below 1000 the letters of the hundreds - 400 as often
+    /// as it goes in -, the tens and the ones, 15 and 16 as 9+6 and 9+7;
+    /// the thousands so and a geresh (U+05F3) before the rest; 0 אפס.
+    hebrew,
+    /// `lower-armenian`: the letters of the thousands, hundreds, tens and
+    /// ones from U+0561; past 9999 the ten thousands so before the rest,
+    /// each of their letters followed by a circumflex (U+0302).
+    lower_armenian,
+    /// `upper-armenian` and `armenian`: so from U+0531.
+    upper_armenian,
+};
+
+/// One of `additive-symbols`' tuples: a weight and its symbol. Since 1.41.
+pub const AdditiveSymbol = extern struct {
+    weight: u32 = 0,
+    symbol: [*:0]const u8 = "",
+};
+
+/// `speak-as` (§3.11). Since 1.41.
+pub const SpeakAs = enum(u8) { auto, bullets, numbers, words, spell_out };
+
+/// A counter style as `CounterStyle` answers it: a `@counter-style` rule's
+/// descriptors with `extends` worked out - the extended style's taken, the
+/// rule's own over them -, a predefined style's from the library's own
+/// rules (CSS Counter Styles 3 §6-7, as Blink has them: the Japanese
+/// styles `additive` over their ideographs), or a `symbols()` function's
+/// anonymous style (§6.1: its prefix empty and its suffix a space, its
+/// `fixed` from 1). Strings are UTF-8, pictures (`<image>` symbols) left
+/// out. Since 1.41.
+pub const CounterStyle = extern struct {
+    /// The name it was asked by: a predefined one in lower case, an
+    /// author's as written, a `symbols()` function as `ListStyleType.name`
+    /// holds it.
+    name: [*:0]const u8 = "decimal",
+    system: CounterSystem = .numeric,
+    /// `system: fixed`'s first symbol value.
+    first_value: i32 = 1,
+    /// `symbols`, in their order.
+    symbol_count: u32 = 0,
+    symbols: ?[*]const [*:0]const u8 = null,
+    /// `additive-symbols`, their weights falling.
+    additive_count: u32 = 0,
+    additive_symbols: ?[*]const AdditiveSymbol = null,
+    /// `negative`: put before and after a negative value's representation.
+    negative_before: [*:0]const u8 = "-",
+    negative_after: [*:0]const u8 = "",
+    /// `prefix` and `suffix`: around a marker's representation, not a
+    /// `counter()`'s.
+    prefix: [*:0]const u8 = "",
+    suffix: [*:0]const u8 = ". ",
+    /// `range`: the values the style represents, pairs of the lowest and
+    /// the highest (`infinite` as the i32's end); none for `auto`, the
+    /// system's own range (§3.5).
+    range_count: u32 = 0,
+    ranges: ?[*]const [2]i32 = null,
+    /// `pad`: the fewest symbols a representation has, and what fills it
+    /// up before it; 0 for none.
+    pad_length: u32 = 0,
+    pad_symbol: [*:0]const u8 = "",
+    /// `fallback`, worked out: what a value out of range or one the system
+    /// cannot represent takes. Null for `decimal`, which the caller knows.
+    /// A loop of fallbacks ends in null.
+    fallback: ?*const CounterStyle = null,
+    /// `speak-as`, as the rule writes it or the style it extends.
+    speak_as: SpeakAs = .auto,
+    /// Whether a list item's marker of the style is a symbol painted as a
+    /// shape rather than written as text, as Blink paints its symbol
+    /// markers: `disc`, `circle`, `square`, `disclosure-open` and
+    /// `disclosure-closed`, and a rule that extends one of the two
+    /// triangles - a triangle turned as the text runs, its prefix and
+    /// suffix neither drawn nor measured. A rule that extends `disc`,
+    /// `circle` or `square` is written as text, as Chrome 159 writes it.
+    symbol_marker: bool = false,
 };

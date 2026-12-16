@@ -289,6 +289,10 @@ pub fn CreatePageTagList(hb: *HTMLBase, document: *html.Document, tags: ?[*]cons
         .media_hooks = _media.hooks(h),
         // `text-justify` where css.library keeps it (since 1.68).
         .text_justify = _page.textJustify(h),
+        // `text-box-trim`, `text-box-edge` and `baseline-source` where
+        // css.library keeps them (since 1.71).
+        .text_box = _page.textBox(h),
+        .baseline_source = _page.baselineSource(h),
     }) catch {
         undo(h);
         return null;

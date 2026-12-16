@@ -120,6 +120,12 @@ test {
     _ = @import("tests/columns_leftovers.zig");
     _ = @import("tests/columns_pinned.zig");
     _ = @import("tests/columns_r32.zig");
+    _ = @import("tests/fragmentation_r33.zig");
+    _ = @import("tests/review33a.zig");
+    _ = @import("tests/review33b.zig");
+    _ = @import("tests/review33c.zig");
+    _ = @import("tests/counter_styles.zig");
+    _ = @import("tests/armenian_marker.zig");
     _ = @import("tests/huge_boxes.zig");
     _ = @import("tests/sticky_hit.zig");
     _ = @import("tests/paint_order.zig");
@@ -143,6 +149,7 @@ test {
     _ = @import("tests/ruby_tabs.zig");
     _ = @import("tests/justify_cjk.zig");
     _ = @import("tests/text_justify.zig");
+    _ = @import("tests/text_box_trim.zig");
     _ = @import("tests/text_around_unseen.zig");
     _ = @import("tests/text_column_around.zig");
     _ = @import("tests/justify_order.zig");

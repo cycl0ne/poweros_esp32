@@ -600,6 +600,17 @@ fn levelOf(index: usize) u2 {
     return @intCast(@min(index, 3));
 }
 
+/// Whether ruby annotation `a` is under its base (`ruby-position:
+/// under`): by its ruby's `ruby-position` - its column's, in the ruby's
+/// style, its first line's where `first` -, not its own, as Chrome 159
+/// reads it (since 1.71).
+pub fn isUnder(a: *const Box, first: bool) bool {
+    const p = a.parent orelse return a.style.text.ruby_position == .under;
+    const from = if (p.flags.ruby_column) p else a;
+    const style = if (first) (from.line orelse from.style) else from.style;
+    return style.text.ruby_position == .under;
+}
+
 /// Whether an annotation of the ruby container `holder` is set between
 /// its bases' characters (`ruby-position: inter-character`, CSS Ruby 1's
 /// 4.1): in a horizontal ruby; in a vertical one it is over.
@@ -712,7 +723,7 @@ pub fn outerOf(b: *const Box) i32 {
 /// level past `a`'s: one stacked outside it (CSS Ruby 1's 4.1).
 pub fn outside(x: *const Box, a: *const Box, under: bool) bool {
     if (!x.flags.ruby_annotation or x.parent == a.parent) return false;
-    return x.flags.ruby_level > a.flags.ruby_level and (x.style.text.ruby_position == .under) == under;
+    return x.flags.ruby_level > a.flags.ruby_level and isUnder(x, false) == under;
 }
 
 /// The annotations of the columns in the base of annotation `a`'s that
@@ -753,7 +764,7 @@ fn sameRow(item: Item, x: line.Vertical, a: *const Box, under: bool) bool {
     if (item.kind != .atomic or x.edge != .no) return false;
     const b = item.box;
     if (!b.flags.ruby_annotation or b.parent == a.parent or b.flags.ruby_level != a.flags.ruby_level) return false;
-    if ((b.style.text.ruby_position == .under) != under) return false;
+    if (isUnder(b, false) != under) return false;
     const column = b.parent orelse return false;
     return column.parent != null and column.parent == a.parent.?.parent;
 }
@@ -807,7 +818,7 @@ pub fn alignLevel(items: []const Item, verticals: []line.Vertical, v: *line.Vert
         for (own[i + 1 ..], own_verticals[i + 1 ..]) |later, *y| {
             const lb = later.box;
             if (later.kind != .atomic or y.edge != .no or !lb.flags.ruby_annotation or lb.parent != item.box.parent) continue;
-            if (lb.flags.ruby_level <= item.box.flags.ruby_level or (lb.style.text.ruby_position == .under) != under) continue;
+            if (lb.flags.ruby_level <= item.box.flags.ruby_level or isUnder(lb, false) != under) continue;
             moveOut(y, by, under);
         }
     }
@@ -868,7 +879,7 @@ pub fn reach(ls: *const box_mod.Lines, index: u32, over: bool, rightward: bool) 
         if (g.kind != .atomic) continue;
         const b = ls.items[g.item].box;
         if (!b.flags.ruby_annotation or b.style.text.visibility == .collapse) continue;
-        if ((b.style.text.ruby_position == .under) == over) continue;
+        if (isUnder(b, false) == over) continue;
         if (!encloses(b.parent, text_box)) continue;
         // Past its em boxes, as the annotations stacked past it go (not
         // what it grew to its content area by: `Box.grown`, 1.64) - down
@@ -1786,7 +1797,7 @@ fn setApart(items: []const Item, frags: []Fragment, a: *Fragment) void {
     }
     if (top == 0 and bottom == 0) return;
     const outer = if (b.style.text.visibility == .collapse) 0 else b.margin[box_mod.top] + b.height + b.margin[box_mod.bottom];
-    const under = b.style.text.ruby_position == .under;
+    const under = isUnder(b, false);
     const edge: css.VerticalAlignKind = if (top > 0) .top else .bottom;
     // Over the base: it goes down past the annotation at the top, stays
     // at the bottom; under it: the annotation goes down past it, and the

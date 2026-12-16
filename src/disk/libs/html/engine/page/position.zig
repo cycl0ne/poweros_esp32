@@ -396,13 +396,18 @@ pub fn containerOf(b: *const Box) ?*Box {
 fn shownIn(b: *const Box, ancestor: ?*const Box, x: i32, y: i32, column: ?Column) [2]i32 {
     var p = [2]i32{ x, y };
     var at: ?*const Box = b;
+    // The box the place is in, or the container last passed: by where its
+    // flow put it in the next, past what is positioned relatively in
+    // that one's flow (`box.relDown`; since 1.71's review).
+    var from: *const Box = b;
     while (at) |a| : (at = a.parent) {
         if (a.kind == .@"inline" or a.kind == .text) continue;
         if (a.multicol) |m| {
             const pinned = column != null and column.?.multicol == a;
-            const d = box_mod.shiftOf(m, p[0], if (pinned) column.?.y else p[1]);
+            const d = box_mod.shiftOf(m, p[0], if (pinned) column.?.y else p[1] -| box_mod.relDown(m, a, from));
             p[0] +|= d[0];
             p[1] +|= d[1];
+            from = a;
         }
         if (ancestor != null and a == ancestor.?) break;
         p[0] +|= a.x;

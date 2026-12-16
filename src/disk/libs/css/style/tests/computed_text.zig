@@ -612,7 +612,11 @@ fn listStyleType(out: *Writer, style: *const css.Style) Error!Written {
     switch (t.kind) {
         .none => try out.writeAll("none"),
         .string => try string(out, t.name),
-        .counter_style => try serialize.identifier(out, std.mem.span(t.name)),
+        .counter_style => {
+            // A `symbols()` kept as written back (since 1.41).
+            const name = std.mem.span(t.name);
+            if (std.mem.startsWith(u8, name, "symbols(")) try out.writeAll(name) else try serialize.identifier(out, name);
+        },
     }
     return .written;
 }
@@ -2375,6 +2379,22 @@ fn timelineScope(out: *Writer, style: *const css.Style) Error!Written {
     return .written;
 }
 
+/// `text-box-edge` (1.41) as Chrome 159 writes it: `auto`, `text` for
+/// two of it, else both edges.
+fn textBoxEdge(out: *Writer, style: *const css.Style) Error!Written {
+    const edge = style.text.text_box_edge;
+    if (edge.auto) {
+        try out.writeAll("auto");
+    } else if (edge.over == .text and edge.under == .text) {
+        try out.writeAll("text");
+    } else {
+        try keyword(out, edge.over);
+        try out.writeByte(' ');
+        try keyword(out, edge.under);
+    }
+    return .written;
+}
+
 const writers = std.StaticStringMap(Fn).initComptime(.{
     // The font.
     .{ "font-family", &fontFamily },
@@ -2445,6 +2465,10 @@ const writers = std.StaticStringMap(Fn).initComptime(.{
     .{ "text-spacing-trim", keywordOf("text", "text_spacing_trim") },
     // CSS Text 3's (1.39).
     .{ "text-justify", keywordOf("text", "text_justify") },
+    // CSS Inline 3's (1.41).
+    .{ "text-box-edge", &textBoxEdge },
+    .{ "text-box-trim", keywordOf("layout", "text_box_trim") },
+    .{ "baseline-source", keywordOf("layout", "baseline_source") },
     // Lists.
     .{ "list-style-type", &listStyleType },
     .{ "list-style-position", keywordOf("list", "list_style_position") },

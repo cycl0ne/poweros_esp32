@@ -155,6 +155,14 @@ pub const Options = struct {
     /// later, since 1.68); false for an older one, whose `css.Text` has
     /// its padding there: every justified line widens as `auto` has it.
     text_justify: bool = true,
+    /// Whether the styles keep `text-box-trim` and `text-box-edge`
+    /// (css.library 1.41 and later, since 1.71); false for an older one,
+    /// whose structs end before them: no line is trimmed.
+    text_box: bool = true,
+    /// Whether the styles keep `baseline-source` (css.library 1.41 and
+    /// later, since 1.71); false for an older one: an inline block is
+    /// aligned by the baseline `auto` gives it.
+    baseline_source: bool = true,
 };
 
 /// What a state given an element did to what is drawn (`setState`):
@@ -407,7 +415,7 @@ pub const Page = struct {
             .forms = forms_mod.Forms.init(memory),
         };
         page.forms.patterns = options.patterns;
-        page.layout = .{ .memory = memory, .pool = &page.results, .fonts = options.fonts, .unicode_base = options.unicode_base, .styler = options.styler, .hyphenation = options.hyphenation, .text_justify = options.text_justify, .quirks = document.quirks == sdk_html.HTMLQ_QUIRKS, .abort = &page.abort };
+        page.layout = .{ .memory = memory, .pool = &page.results, .fonts = options.fonts, .unicode_base = options.unicode_base, .styler = options.styler, .hyphenation = options.hyphenation, .text_justify = options.text_justify, .text_box = options.text_box, .baseline_source = options.baseline_source, .quirks = document.quirks == sdk_html.HTMLQ_QUIRKS, .abort = &page.abort };
         errdefer page.destroy();
         try page.readSheets();
         return page;
@@ -2828,6 +2836,12 @@ const Finder = struct {
     /// takes it (since 1.63).
     up: ?*const Up = null,
     final: ?Rect = null,
+    /// The box the first of the node's rectangles is of, or in the lines
+    /// of: how far down what is positioned relatively in the flow of the
+    /// multi-column container round it moves it (`box.relDown`), from
+    /// where that flow put it - in the piece it is shown in (since 1.71's
+    /// review). Then that container, for one round it.
+    holder: ?*const Box = null,
 
     const Up = struct { m: *const box_mod.Multicol, x: i32, y: i32, up: ?*const Up };
 
@@ -2836,12 +2850,13 @@ const Finder = struct {
     /// in a piece of `m` shown through their pieces in turn, so a gap of
     /// `m`'s at the end of a column of one it is in is none of it, as
     /// Chrome 159 joins its fragments (since 1.63).
-    fn showParts(f: *Finder, m: *const box_mod.Multicol, r: Rect, x: i32, y: i32, up: ?*const Up) void {
+    /// `r` where the flow puts it, shown `rd` further down (`holder`).
+    fn showParts(f: *Finder, m: *const box_mod.Multicol, r: Rect, x: i32, y: i32, up: ?*const Up, rd: i32) void {
         // Of the innermost container's flow alone.
         const empty = f.empty;
         f.empty = .end;
         const d = shownStart(m, r, x, y, empty);
-        const start = Rect{ .x = r.x +| d[0], .y = r.y +| d[1], .width = r.width, .height = r.height };
+        const start = Rect{ .x = r.x +| d[0], .y = r.y +| d[1] +| rd, .width = r.width, .height = r.height };
         if (m.across or r.height <= 0) return f.showUp(up, start);
         const a = r.y -| y;
         const b = a +| r.height;
@@ -2856,7 +2871,7 @@ const Finder = struct {
             }
             if (hi <= lo) continue;
             any = true;
-            f.showUp(up, .{ .x = r.x +| p.dx, .y = y +| lo +| p.dy, .width = r.width, .height = hi -| lo });
+            f.showUp(up, .{ .x = r.x +| p.dx, .y = y +| lo +| p.dy +| rd, .width = r.width, .height = hi -| lo });
         }
         if (!any) f.showUp(up, start);
     }
@@ -2866,7 +2881,7 @@ const Finder = struct {
             f.final = if (f.final) |o| (if (o.width <= 0) r else if (r.width <= 0) o else join(o, r)) else r;
             return;
         };
-        f.showParts(u.m, r, u.x, u.y, u.up);
+        f.showParts(u.m, r, u.x, u.y, u.up, 0);
     }
 
     fn add(f: *Finder, r: Rect) void {
@@ -2955,6 +2970,7 @@ const Finder = struct {
             f.takeTurn();
             f.found = f.seen(.{ .x = x, .y = y, .width = box.width, .height = box.height });
             f.done = true;
+            f.holder = box;
             f.abs = if (box.out.absolutely()) box else null;
             f.empty = if (box.height <= 0) columns_mod.emptyShown(box) else .end;
             return;
@@ -2982,7 +2998,12 @@ const Finder = struct {
             f.inside(box, x, y);
             f.up = outer;
             var got: ?Rect = null;
-            if (f.found) |r| {
+            if (f.found) |found| {
+                // Positioned relatively in its flow: where the flow put it,
+                // shown as far down from there (`holder`).
+                const rd = if (f.holder) |h| box_mod.relDown(m, box, h) else 0;
+                f.holder = box;
+                const r = Rect{ .x = found.x, .y = found.y -| rd, .width = found.width, .height = found.height };
                 const spread = if (f.abs) |a| (if (columns_mod.brokenBy(box, a)) spreadShown(m, r, y) else null) else null;
                 // Positioned against the container or a block around it:
                 // where it is placed, in no column (`columns.cbInFlow`) -
@@ -2993,8 +3014,13 @@ const Finder = struct {
                 // In the flow of another: part by part through its pieces
                 // too (`showParts`).
                 if (!placed and spread == null and outer != null) {
-                    f.showParts(m, r, x, y, outer);
-                } else got = if (placed) r else spread orelse shownPieces(m, r, x, y, f.node, f.empty);
+                    f.showParts(m, r, x, y, outer, rd);
+                } else if (placed) {
+                    got = found;
+                } else {
+                    const g = spread orelse shownPieces(m, r, x, y, f.node, f.empty);
+                    got = .{ .x = g.x, .y = g.y +| rd, .width = g.width, .height = g.height };
+                }
                 f.empty = .end;
             }
             if (outer == null) {
@@ -3026,6 +3052,7 @@ const Finder = struct {
                     switch (frag.kind) {
                         .atomic => f.visit(b, x +| b.x, y +| b.y),
                         .box => if (b.node == f.node and b.pseudo == .none) {
+                            if (f.found == null) f.holder = box;
                             f.add(.{ .x = cx + frag.x, .y = cy + ln.top + frag.y, .width = frag.width, .height = frag.height });
                             on = true;
                         },

@@ -196,6 +196,7 @@ test {
     _ = @import("libs/diskfont/tests/diskfont.zig");
     _ = @import("libs/diskfont/tests/embolden.zig");
     _ = @import("libs/diskfont/tests/fallback.zig");
+    _ = @import("libs/diskfont/tests/armenian.zig");
     _ = @import("libs/truetype/tests/truetype.zig");
     _ = @import("libs/truetype/tests/tables.zig");
     _ = @import("libs/truetype/tests/fonts.zig");

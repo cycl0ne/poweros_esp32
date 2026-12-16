@@ -131,6 +131,9 @@ fn addReftests(b: *std.Build, step: *std.Build.Step, htmlcompare: *std.Build.Ste
     summary.setName("htmlcompare --summary");
     summary.addArg("--summary");
     summary.addFileArg(b.path("tools/htmlcompare/wpt-pass.txt"));
+    // The tests Chrome itself fails, counted apart.
+    summary.addArg("--chrome");
+    summary.addFileArg(b.path("tools/htmlcompare/wpt-chrome-fail.txt"));
     summary.has_side_effects = true;
     summary.stdio = .inherit;
     const reports = b.addWriteFiles();
@@ -531,8 +534,8 @@ pub fn addHostTools(b: *std.Build, with: HostToolsWith) MadeHostTools {
     const liberation: ?[]const u8 = if (fontsDir(b)) |dir| (if (hasFontSources(b, dir, liberation_dir)) b.pathJoin(&.{ dir, liberation_dir }) else null) else null;
     // The families a character the asked-for face lacks is looked for
     // in, as font.prefs' FALLBACK names them on the machine: Noto Sans
-    // Devanagari, Noto Sans Arabic, Noto Sans CJK's Japanese, Noto Color
-    // Emoji.
+    // Devanagari, Noto Sans Arabic, Noto Sans Armenian, Noto Sans CJK's
+    // Japanese, Noto Color Emoji.
     const fallbacks = fallbackFamilies(b);
     // The families a page names alone: Noto Serif CJK.
     const named = namedFonts(b);

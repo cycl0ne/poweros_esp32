@@ -322,6 +322,7 @@ fn measuresOf(h: *Held, c: *const Composite, part: *const Part, metrics: *seam.M
                 defer h.db.CloseOutlineFont(opened);
                 var fm: truetype.FontMetrics = .{};
                 tb.FontMetrics(opened.outline, &fm);
+                _page.letterHeights(tb, opened.outline, &fm);
                 _page.outlineMeasures(fm, em, metrics);
                 _page.widthMeasures(fm, _page.outlineWidths(tb, opened.outline), metrics);
                 if (_page.typoLine(tb, opened.outline)) |line| _page.typoMeasures(line, fm.units_per_em, em, metrics);

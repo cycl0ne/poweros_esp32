@@ -16,6 +16,16 @@ mark of its menu (`third_party/blink/renderer/modules/media_controls/
 resources/ic_*.svg`) -, which html.library draws on a `<video>`'s and an
 `<audio>`'s controls as Chrome draws them.
 
+`src/disk/libs/css/style/counter_styles.zig` (`predefined`) holds the
+predefined counter styles' rules as Blink writes them
+(`third_party/blink/renderer/core/css/ua_counter_style_map.cc`) - CSS
+Counter Styles 3's, and Blink's own `ethiopic-halehame*`, `hangul`,
+`hangul-consonant` and `urdu` -, and
+`src/disk/libs/html/engine/page/counters.zig` (`cjkTable`) the tables of
+the Chinese and Korean longhand styles as Blink keeps them
+(`counter_style.cc`), which css.library and html.library write a
+counter in as Chrome writes it.
+
 ```
 Copyright 2015 The Chromium Authors
 
@@ -64,4 +74,26 @@ Google Inc.
 This Font Software is licensed under the SIL Open Font License,
 Version 1.1. This license is copied in FONTS:cjk-serif.licence, and is
 also available with a FAQ at: http://scripts.sil.org/OFL
+```
+
+## Noto Sans Armenian
+
+The 64-bit machines' disks carry Noto Sans Armenian, Regular and Bold,
+version 2.008 (`notofonts/armenian`, release `NotoSansArmenian-v2.008`),
+which `scripts/fetch-fonts.sh` fetches into `toolchain/fonts/noto/`: the
+files `NotoSansArmenian-Regular.ttf` and `NotoSansArmenian-Bold.ttf` of
+the release's `unhinted/ttf/` as they are, as the families
+`FONTS:armenian` and `FONTS:armenian-bold`. `font.prefs` names
+`armenian.font` among the fonts a text falls back to, so the letters of
+Armenian, its punctuation and its ligatures are drawn from it in a text
+of any font - a web page's, and its `armenian`, `lower-armenian` and
+`upper-armenian` list markers. The licence goes beside them on the
+disk, as `FONTS:armenian.licence`.
+
+```
+Copyright 2022 The Noto Project Authors (https://github.com/notofonts/armenian)
+
+This Font Software is licensed under the SIL Open Font License,
+Version 1.1. This license is copied in FONTS:armenian.licence, and is
+also available with a FAQ at: https://scripts.sil.org/OFL
 ```

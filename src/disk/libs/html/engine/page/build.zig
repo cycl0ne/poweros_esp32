@@ -388,7 +388,7 @@ pub const Builder = struct {
             .cascade = cascade,
             .settings = settings,
             .describer = .{ .memory = memory, .html_document = html_document },
-            .counters = .{ .memory = memory },
+            .counters = .{ .memory = memory, .styles = .{ .styler = styler, .cascade = cascade } },
         };
     }
 
@@ -511,10 +511,11 @@ pub const Builder = struct {
     /// The texts that waited, written now that every start is known.
     fn writeWaiting(b: *Builder) Error!void {
         for (b.waiting.items()) |item| {
-            var view = counters_mod.View{ .list = item.counters, .starts = b.counters.starts.items() };
+            var view = counters_mod.View{ .list = item.counters, .starts = b.counters.starts.items(), .styles = &b.counters.styles };
             var quote_depth = item.quote_depth;
             var room: [1024]u8 = undefined;
-            var w = counters_mod.Writer{ .buffer = &room };
+            var w = counters_mod.Writer{ .buffer = &room, .memory = b.memory };
+            defer w.deinit();
             if (item.marker) markerText(item.style, &view, &w) else contentText(item.style, item.node, &view, &quote_depth, &w, item.from, item.to);
             item.run.text = (b.pool.dupeZ(w.written()) orelse return error.OutOfMemory)[0..w.len];
         }
@@ -662,6 +663,9 @@ pub const Builder = struct {
     /// styles of the walk before kept where the page keeps them.
     fn begunAgain(b: *Builder) void {
         const s = b.styler;
+        // The counter styles answered are the cascade's until it is put
+        // in order again.
+        b.counters.styles.forget();
         if (b.keep and s.vtable.restart != null) s.vtable.restart.?(s.context, b.cascade) else s.vtable.reset(s.context, b.cascade, b.settings);
     }
 
@@ -803,7 +807,9 @@ pub const Builder = struct {
         // Its effective zoom (since 1.62), as css.library 1.33 zoomed
         // its style's lengths by it: css.library 1.37's (since 1.66).
         const zoom: f32 = box_mod.zoomOf(style);
-        try b.counters.apply(style.generated, depth, display.list_item and display.box != .contents);
+        // Of `display: contents`, which makes no box, none: Blink counts
+        // in the boxes (since 1.71).
+        if (display.box != .contents) try b.counters.apply(style.generated, depth, display.list_item);
         // Style containment: the counters and quotes in it its own - not
         // where it makes no box (`display: contents`).
         const quotes_kept: ?u32 = if (display.box == .normal and box_mod.containmentOf(style) & css.CSSCN_STYLE != 0) b.quote_depth else null;
@@ -1481,7 +1487,7 @@ pub const Builder = struct {
         }
         s.vtable.leave(s.context, b.cascade);
         b.entered -= 1;
-        b.counters.leave(top.depth);
+        if (top.style.box.display.box == .contents) b.counters.leaveContents(top.depth) else b.counters.leave(top.depth);
         b.counters.uncontain(top.depth);
         if (top.quotes_kept) |q| b.quote_depth = q;
         if (top.box) |box| {
@@ -2114,7 +2120,7 @@ pub const Builder = struct {
             box.flags.lines = inlines or box.marker != null and !box.flags.marker_outside;
             return;
         }
-        if (!inlines) return;
+        if (!inlines) return b.markerLine(box);
         // Rebuilt: each run of inline children in an anonymous block, the
         // boxes out of the flow among them with them, as Blink keeps them
         // (`GetInlineRun`); a run of white space alone goes, the boxes
@@ -2161,6 +2167,30 @@ pub const Builder = struct {
             }
             box.append(anonymous);
         }
+        try b.markerLine(box);
+    }
+
+    /// A list item whose marker is inside and that holds blocks (since
+    /// 1.71): its marker in the first line of the text before its first
+    /// block - the anonymous block that holds it -, else on a line of its
+    /// own before that block, as Blink puts it; before, it was not shown.
+    fn markerLine(b: *Builder, box: *Box) Error!void {
+        const marker = box.marker orelse return;
+        if (box.flags.marker_outside) return;
+        var first = box.first;
+        while (first) |f| : (first = f.next) {
+            if (inFlowBlock(f)) break;
+        }
+        const holder = if (first) |f| (if (f.flags.anonymous and f.flags.lines and f.node == null) f else null) else null;
+        const into = holder orelse blk: {
+            const anonymous = try b.newBox(.block, null, box.style);
+            anonymous.flags.anonymous = true;
+            anonymous.flags.lines = true;
+            if (first) |f| box.insertBefore(anonymous, f) else box.append(anonymous);
+            break :blk anonymous;
+        };
+        into.marker = marker;
+        box.marker = null;
     }
 
     /// A flex container's children (CSS Flexbox 1's 4), and a grid
@@ -2378,8 +2408,11 @@ pub const Builder = struct {
             r.marker = own;
         }
         const style = own orelse item.style;
+        // A marker of any length, as Chrome writes it (since 1.71): one
+        // longer than this in the builder's memory.
         var room: [128]u8 = undefined;
-        var w = counters_mod.Writer{ .buffer = &room };
+        var w = counters_mod.Writer{ .buffer = &room, .memory = b.memory };
+        defer w.deinit();
         var view = b.counters.view();
         const quote_depth = b.quote_depth;
         item.flags.marker_outside = item.style.list.list_style_position == .outside;
@@ -2415,6 +2448,9 @@ pub const Builder = struct {
         if (w.len == 0) return;
         const marker = try b.newBox(.@"inline", node, style);
         marker.pseudo = .marker;
+        const t = style.list.list_style_type;
+        marker.flags.symbol_marker = style.generated.content == .normal and t.kind == .counter_style and
+            counters_mod.symbolMarker(view.styles, mem.span(t.name));
         const run = try b.newBox(.text, node, style);
         run.flags.anonymous = true;
         run.text = (b.pool.dupeZ(w.written()) orelse return error.OutOfMemory)[0..w.len];
@@ -2434,7 +2470,8 @@ pub const Builder = struct {
         for (0..g.content_count + 1) |i| {
             if (i < g.content_count and g.content_items.?[i].kind != .url) continue;
             var room: [128]u8 = undefined;
-            var w = counters_mod.Writer{ .buffer = &room };
+            var w = counters_mod.Writer{ .buffer = &room, .memory = b.memory };
+            defer w.deinit();
             var view = b.counters.view();
             const quote_depth = b.quote_depth;
             contentText(style, node, &view, &b.quote_depth, &w, from, i);
@@ -2823,7 +2860,9 @@ pub const Builder = struct {
         const display = style.box.display;
         if (display.box == .none) return;
         try b.counters.apply(style.generated, depth + 1, false);
-        defer b.counters.leave(depth);
+        // A counter `::before` makes counts on in what follows it, the
+        // element's children, as Blink counts (since 1.71).
+        defer if (which != .before) b.counters.leave(depth);
         const box = try b.newBox(if (display.box == .contents) .@"inline" else kindOf(display), node, style);
         box.pseudo = which;
         box.line = line;
@@ -2857,8 +2896,11 @@ pub const Builder = struct {
     /// The text of the items `from` to `to` of a `content` list, into
     /// `box`; none where they write nothing.
     fn contentRun(b: *Builder, box: *Box, node: *const Node, style: *const css.Style, line: ?*const css.Style, which: box_mod.Pseudo, from: usize, to: usize) Error!void {
+        // Generated content of any length, as Chrome writes it (since
+        // 1.71): one longer than this in the builder's memory.
         var room: [1024]u8 = undefined;
-        var w = counters_mod.Writer{ .buffer = &room };
+        var w = counters_mod.Writer{ .buffer = &room, .memory = b.memory };
+        defer w.deinit();
         var view = b.counters.view();
         const quote_depth = b.quote_depth;
         contentText(style, node, &view, &b.quote_depth, &w, from, to);
@@ -2915,10 +2957,11 @@ fn contentText(style: *const css.Style, node: *const Node, view: *counters_mod.V
     const items = g.content_items orelse return;
     const end = @min(to, g.content_count);
     if (from >= end) return;
+    view.flow = style.text;
     for (items[from..end]) |item| switch (item.kind) {
         .string => w.write(mem.span(item.text)),
         .attr => if (tree.attributeValue(node, mem.span(item.text))) |v| w.write(v),
-        .counter => counters_mod.format(mem.span(item.style), view.value(mem.span(item.text)), w),
+        .counter => view.write(mem.span(item.text), mem.span(item.style), w),
         .counters => view.writeAll(mem.span(item.text), mem.span(item.style), mem.span(item.separator), w),
         .open_quote => {
             w.write(quoteOf(style, quote_depth.*, true));
@@ -2973,7 +3016,7 @@ fn markerText(style: *const css.Style, view: *counters_mod.View, w: *counters_mo
     if (kind == .none) return;
     const name = mem.span(style.list.list_style_type.name);
     if (kind == .string) return w.write(name);
-    counters_mod.marker(name, view.value("list-item"), w);
+    counters_mod.marker(view.styles, name, view.value("list-item"), style.text, w);
 }
 
 /// The part of a table a `display` makes.
@@ -3045,12 +3088,12 @@ fn kindOf(display: css.Display) box_mod.Kind {
 /// `<mrow>`, as Chrome makes it a `MathMLRowElement`.
 fn mathOf(node: *const Node) box_mod.Math {
     const names = [_]struct { []const u8, box_mod.Math }{
-        .{ "mi", .token },          .{ "mn", .token },         .{ "mo", .token },
-        .{ "mtext", .token },       .{ "ms", .token },         .{ "mspace", .space },
-        .{ "mfrac", .fraction },    .{ "msqrt", .sqrt },       .{ "mroot", .root },
-        .{ "mpadded", .padded },    .{ "msub", .sub },         .{ "msup", .sup },
-        .{ "msubsup", .subsup },    .{ "mmultiscripts", .multiscripts },
-        .{ "munder", .under },      .{ "mover", .over },       .{ "munderover", .underover },
+        .{ "mi", .token },       .{ "mn", .token },                   .{ "mo", .token },
+        .{ "mtext", .token },    .{ "ms", .token },                   .{ "mspace", .space },
+        .{ "mfrac", .fraction }, .{ "msqrt", .sqrt },                 .{ "mroot", .root },
+        .{ "mpadded", .padded }, .{ "msub", .sub },                   .{ "msup", .sup },
+        .{ "msubsup", .subsup }, .{ "mmultiscripts", .multiscripts }, .{ "munder", .under },
+        .{ "mover", .over },     .{ "munderover", .underover },
     };
     const name = tree.nameOf(node);
     for (names) |n| {

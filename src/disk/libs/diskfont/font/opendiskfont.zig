@@ -102,10 +102,12 @@ const Contents = _font.Contents;
 /// are the face's own. It is a face of its own, described by the tag
 /// and found again only by a request with it, and its image says it is
 /// bold (since 1.26); a font of pictures is drawn as it is. A face falls
-/// back to the families' faces nearest the weight its text was asked
-/// at (`DFA_FallbackWeight`, since 1.26), each drawn bolder where that
-/// is 600 or more, bold may be made (`DFA_FallbackSynthesis`) and the
-/// face taken is lighter than 600, as Chrome falls back; a fallback says
+/// back to the families' regular faces - those nearest 400, as
+/// fontconfig gives Chrome a family's face for a character (since
+/// 1.27; the faces nearest the weight asked in 1.26) -, each drawn
+/// bolder where the weight its text was asked at (`DFA_FallbackWeight`,
+/// since 1.26) is 600 or more, bold may be made (`DFA_FallbackSynthesis`)
+/// and the face taken is lighter than 600, as Chrome falls back; a fallback says
 /// it is drawn in the styles it is asked in that may not be made for it,
 /// so graphics draws neither bold nor italic of the line's over it. A
 /// face asked with a fallback weight or synthesis is described by them

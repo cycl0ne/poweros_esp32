@@ -182,12 +182,17 @@ pub const LIBRARY_VERSION = 0;
 /// exactly as without it.
 /// 69: a Tr character in a mixed column stands upright whether or not
 /// the font has a vertical form, as Blink sets it.
+/// 70: a cluster of several characters - a letter and its marks - that no
+/// font of the chain draws whole is drawn by the RastPort's font where it
+/// shapes, with the glyph of each character it lacks, as Chrome 159 draws
+/// it in its first font: the Armenian list marker of 10000, `ա` and
+/// U+0302, as Liberation Serif's .notdef and circumflex.
 /// The version stays 0 until there is something to demand of it.
-pub const LIBRARY_REVISION = 69;
+pub const LIBRARY_REVISION = 70;
 
 /// dd.mm.yyyy, the form every module's `$VER:` string uses so that
 /// `Version` reads them all the same way.
-const BUILD_DATE = "15.12.2026";
+const BUILD_DATE = "16.12.2026";
 
 /// The `$VER:` string, NUL first so that a scan of the image finds it and
 /// `id_string` can start one byte in as a plain C string.

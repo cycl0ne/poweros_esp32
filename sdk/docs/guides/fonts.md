@@ -369,6 +369,8 @@ FONTS:devanagari.font    Noto Sans Devanagari, and its bold face devanagari-bold
 FONTS:devanagari/NotoSansDevanagari-Regular.ttf
 FONTS:arabic.font        Noto Sans Arabic, and its bold face arabic-bold
 FONTS:arabic/NotoSansArabic-Regular.ttf
+FONTS:armenian.font      Noto Sans Armenian, and its bold face armenian-bold
+FONTS:armenian/NotoSansArmenian-Regular.ttf
 FONTS:cjk-jp.font        Noto Sans CJK in Japan's forms: the first font of a collection
 FONTS:cjk-jp/NotoSansCJK-Regular.ttc
 FONTS:cjk-kr.font        another font of that file: a contents file alone
@@ -395,7 +397,14 @@ there the same way, as `arabic` and `arabic-bold`
 forms truetypeshaping.library joins them by, the Arabic-Indic digits
 and the marks of the vowels, and a fallback after Devanagari's. Its
 files carry no hinting, whose programs are not run: the same glyphs in
-40 % less room.
+40 % less room. Noto Sans Armenian is there the same way, as
+`armenian` and `armenian-bold` (`FONTS:armenian.licence`), without the
+hinting too, 18 KB a face: the letters of Armenian, its punctuation, the
+dram sign `֏` and the ligatures `ﬓ` to `ﬗ`, and a fallback after
+Arabic's - a web page's Armenian text and its `armenian`,
+`lower-armenian` and `upper-armenian` list markers are drawn in it, as
+Chrome draws them on a Linux whose fontconfig gives it for Armenian
+(one with DejaVu Sans installed gives that first).
 
 Noto Sans CJK Regular (`FONTS:cjk.licence`, the same licence) is kana,
 Hangul and the Han characters of Japanese, Chinese and Korean, with
@@ -403,7 +412,7 @@ Latin letters of its own: one file of 19.5 MB, a collection whose fonts
 draw the characters the three languages share in one region's forms
 each. Five of them are families - `cjk-jp` Japan's, `cjk-kr` Korea's,
 `cjk-sc` China's, `cjk-tc` Taiwan's, `cjk-hk` Hong Kong's - and
-`font.prefs` names `cjk-jp.font` as a fallback after Arabic's. It
+`font.prefs` names `cjk-jp.font` as a fallback after Armenian's. It
 is on every 64-bit machine's disk, the image one starts from out of RAM
 among them.
 
@@ -1365,8 +1374,8 @@ SCREEN=go.font/16 DEFAULT=go.font/16 FIXED=go-mono.font/16 FALLBACK=sans.font,sp
 ```
 
 The line the disk carries ends with
-`FALLBACK=devanagari.font,arabic.font,cjk-jp.font,emoji.font`:
-Devanagari, Arabic, then kana, Hangul and Han characters in Japan's forms - `cjk-sc.font`,
+`FALLBACK=devanagari.font,arabic.font,armenian.font,cjk-jp.font,emoji.font`:
+Devanagari, Arabic, Armenian, then kana, Hangul and Han characters in Japan's forms - `cjk-sc.font`,
 `cjk-tc.font`, `cjk-hk.font` or `cjk-kr.font` in its place draws them
 in China's, Taiwan's, Hong Kong's or Korea's - and last the emoji as
 pictures in their own colours. A family a disk does not have is passed
@@ -1700,7 +1709,7 @@ cursor = gb.TextXToOffset(rp, line.ptr, @intCast(line.len), mouse_x - left);
 | | |
 |---|---|
 | `tools/fontconv` | on the host: BDF, bitmap fonts kept as load files (a contents file and one file a size, colour too) and TrueType and OpenType files into size files and a contents file; `--alpha N` for coverage from a larger drawing, `--shadow` for a shadowed colour font, `--rgba` to write a colour font with 32-bit pixels, `--face N` for a font of a collection and `--in <family>` for the family whose directory holds the file |
-| `scripts/fetch-fonts.sh` | fetches the fonts the disk carries - Spleen (BDF), the Go faces, Liberation's and Noto Sans Devanagari's (TrueType) and Noto Sans CJK (a collection), pinned and checked - into `toolchain/fonts/`, which the build converts into `SYS:fonts` on the disks that hold the `fonts` set - the 64-bit machines', not an ESP32's flash; Liberation, Noto Sans Devanagari, Noto Sans CJK and Noto Color Emoji (a font of colour pictures, which the host tests read too) only onto the 64-bit machines' disks. With them a font only the host tests read, which goes on no disk: Source Sans 3, as a font of one weight and as variable fonts |
+| `scripts/fetch-fonts.sh` | fetches the fonts the disk carries - Spleen (BDF), the Go faces, Liberation's, Noto Sans Devanagari's, Arabic's and Armenian's (TrueType) and Noto Sans CJK (a collection), pinned and checked - into `toolchain/fonts/`, which the build converts into `SYS:fonts` on the disks that hold the `fonts` set - the 64-bit machines', not an ESP32's flash; Liberation, Noto Sans Devanagari, Arabic and Armenian, Noto Sans CJK and Noto Color Emoji (a font of colour pictures, which the host tests read too) only onto the 64-bit machines' disks. With them a font only the host tests read, which goes on no disk: Source Sans 3, as a font of one weight and as variable fonts |
 | `scripts/font-reference.py` | on the host: writes what fontTools reads from the fetched fonts - tables, measures, character maps, variation sequences, names, each glyph's measures, of a variable font the same at places on its axes with every glyph's points there (worked out in the library's order and held against fontTools' instancer, or for a font of cubic curves against fontTools' drawing of it at the place), of a font of cubic curves each glyph's outline and what libfreetype renders of a part of them, and of a font of pictures every picture's measures and pixels (a PNG file's as Pillow reads them) and a part of them scaled to another size - as the Zig files `truetype.library`'s host tests compare its answers with (`src/disk/libs/truetype/tests/reference/`), each headed by its font's file name and SHA-256. Run again when a font's pin changes; the tests need neither Python nor fontTools, and one that needs a font not fetched is skipped |
 | `scripts/shape-reference.py` | on the host: applies the fetched fonts' `GSUB` and `GPOS` lookups to runs of glyphs - every glyph of a font, and sequences its lookups have rules for - with an applier of its own on fontTools' reading of the tables, and writes what comes out, a digest for each script, language and feature list, as the Zig files `truetypeshaping.library`'s host tests compare its shaping with (`src/disk/libs/truetypeshaping/tests/reference/`). `--check` says whether the files are the ones it would write, `--show <font> <case>` prints a case's runs |
 | `scripts/shape-text-reference.py` | on the host: shapes texts with libharfbuzz - in the fetched fonts Latin with its kerning and marks, letters and marks spelled apart and together, Greek, Cyrillic, Hebrew read from right to left, Devanagari in words and in syllables drawn by lot, emoji, features switched for a part of a text; and in a font made of a rule, which is told the characters it lacks, texts whose characters are taken apart, sorted and put together - and writes the glyphs, clusters, advances and offsets as the Zig files `truetypeshaping.library`'s host tests compare `ShapeText`'s answers with (`src/disk/libs/truetypeshaping/tests/text_reference/`); `--check` says whether they are up to date |

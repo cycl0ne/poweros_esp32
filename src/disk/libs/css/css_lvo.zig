@@ -52,6 +52,7 @@ const GatherElement = @import("cascade/gatherelement.zig").GatherElement;
 const StyleAheadTagList = @import("cascade/styleahead.zig").StyleAheadTagList;
 const StyleCue = @import("cascade/stylecue.zig").StyleCue;
 const AttachCueSheets = @import("cascade/attachcuesheets.zig").AttachCueSheets;
+const CounterStyle = @import("cascade/counterstyle.zig").CounterStyle;
 
 /// css.library's interface, as the SDK generates it from sdk/fd/css_lib.fd.
 const interface = sdk.interface.css;
@@ -114,6 +115,7 @@ const contract_files = [_][]const u8{
     @embedFile("cascade/styleahead.zig"),
     @embedFile("cascade/stylecue.zig"),
     @embedFile("cascade/attachcuesheets.zig"),
+    @embedFile("cascade/counterstyle.zig"),
 };
 
 fn lvoParseSheetTagList(cb: *CSSBase, text: [*]const u8, length: usize, tags: ?[*]const utility.TagItem) callconv(.c) ?*css.Sheet {
@@ -233,6 +235,9 @@ fn lvoStyleCue(cb: *CSSBase, cascade: *css.Cascade, node: *const css.Element, pa
 fn lvoAttachCueSheets(cb: *CSSBase, cascade: *css.Cascade, sheets: ?[*]const *css.Sheet, count: u32) callconv(.c) bool {
     return AttachCueSheets(cb, cascade, sheets, count);
 }
+fn lvoCounterStyle(cb: *CSSBase, cascade: *css.Cascade, name: [*:0]const u8) callconv(.c) ?*const css.CounterStyle {
+    return CounterStyle(cb, cascade, name);
+}
 
 pub const vectors = [_]*const anyopaque{
     vec(css_init.openCSS),
@@ -278,6 +283,7 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoStyleAheadTagList),
     vec(lvoStyleCue),
     vec(lvoAttachCueSheets),
+    vec(lvoCounterStyle),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------

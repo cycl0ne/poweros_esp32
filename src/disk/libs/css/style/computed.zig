@@ -36,6 +36,7 @@ const ui = @import("ui.zig");
 const containment = @import("containment.zig");
 const columns_mod = @import("columns.zig");
 const animations_mod = @import("animations.zig");
+const counter_styles = @import("counter_styles.zig");
 
 pub const Error = error{OutOfMemory};
 
@@ -1102,6 +1103,8 @@ const slot_table = [_]struct { []const u8, Slot }{
     .{ "text-spacing-trim", keywordInto(.text, "text_spacing_trim") },
     // CSS Text 3's (1.39).
     .{ "text-justify", keywordInto(.text, "text_justify") },
+    // CSS Inline 3's (1.41).
+    .{ "text-box-edge", field(.text, "text_box_edge", textBoxEdge) },
     // Lists.
     .{ "list-style-type", field(.list, "list_style_type", listStyleType) },
     .{ "list-style-position", keywordInto(.list, "list_style_position") },
@@ -1245,6 +1248,9 @@ const slot_table = [_]struct { []const u8, Slot }{
     .{ "-webkit-box-align", keywordInto(.layout, "webkit_box_align") },
     .{ "-webkit-box-flex", field(.layout, "webkit_box_flex", boxFlex) },
     .{ "-webkit-box-ordinal-group", field(.layout, "webkit_box_ordinal_group", boxOrdinalGroup) },
+    // CSS Inline 3's (1.41).
+    .{ "text-box-trim", keywordInto(.layout, "text_box_trim") },
+    .{ "baseline-source", keywordInto(.layout, "baseline_source") },
     .{ "text-overflow", fields(.layout, "text_overflow_pair", "text_overflow", textOverflow) },
     .{ "max-lines", fields(.layout, "max_lines", "max_lines_auto", maxLines) },
     .{ "block-ellipsis", field(.layout, "block_ellipsis", blockEllipsis) },
@@ -3148,6 +3154,10 @@ fn listStyleType(b: *Builder, s: Source) Error!void {
         b.list.list_style_type = .{ .kind = .none, .name = "none" };
         return;
     }
+    if (m.role == .function) {
+        b.list.list_style_type = .{ .name = try symbolsName(b, s, s.matches[0 .. m.inner + 1]) };
+        return;
+    }
     const t = token(s, m);
     if (t.kind == .string) {
         b.list.list_style_type = .{ .kind = .string, .name = try keep(b, s.values.string(t.value)) };
@@ -3157,29 +3167,42 @@ fn listStyleType(b: *Builder, s: Source) Error!void {
     b.list.list_style_type = .{ .name = try counterStyleName(b, name) };
 }
 
-/// The counter styles CSS Counter Styles 3 defines.
-const predefined_counter_styles = [_][]const u8{
-    "decimal",             "decimal-leading-zero",  "arabic-indic",          "armenian",            "upper-armenian",
-    "lower-armenian",      "bengali",               "cambodian",             "khmer",               "cjk-decimal",
-    "devanagari",          "georgian",              "gujarati",              "gurmukhi",            "hebrew",
-    "kannada",             "lao",                   "malayalam",             "mongolian",           "myanmar",
-    "oriya",               "persian",               "lower-roman",           "upper-roman",         "tamil",
-    "telugu",              "thai",                  "tibetan",               "lower-alpha",         "lower-latin",
-    "upper-alpha",         "upper-latin",           "lower-greek",           "hiragana",            "hiragana-iroha",
-    "katakana",            "katakana-iroha",        "disc",                  "circle",              "square",
-    "disclosure-open",     "disclosure-closed",     "cjk-earthly-branch",    "cjk-heavenly-stem",   "japanese-informal",
-    "japanese-formal",     "korean-hangul-formal",  "korean-hanja-informal", "korean-hanja-formal", "simp-chinese-informal",
-    "simp-chinese-formal", "trad-chinese-informal", "trad-chinese-formal",   "cjk-ideographic",     "ethiopic-numeric",
-};
+/// A `symbols()` function kept as a counter style's name, written as
+/// Chrome 159 serializes it - `symbols(cyclic "*")`, its type where it
+/// names one -, which css.library's `CounterStyle` reads again (since
+/// 1.41). `matches` are the function's and those inside it.
+fn symbolsName(b: *Builder, s: Source, matches: []const Match) Error![*:0]const u8 {
+    var room: [512]u8 = undefined;
+    var w = std.Io.Writer.fixed(&room);
+    w.writeAll("symbols(") catch {};
+    var first = true;
+    for (matches[1..]) |m| {
+        if (m.role != .leaf) continue;
+        // The default, `symbolic`, left out as Chrome 159 writes it.
+        if (m.node.kind == .keyword and std.ascii.eqlIgnoreCase(m.node.text, "symbolic")) continue;
+        if (!first) w.writeByte(' ') catch {};
+        first = false;
+        if (m.node.kind == .keyword) {
+            for (m.node.text) |c| w.writeByte(std.ascii.toLower(c)) catch {};
+            continue;
+        }
+        w.writeByte('"') catch {};
+        for (s.values.string(token(s, m).value)) |c| {
+            if (c == '"' or c == '\\') w.writeByte('\\') catch {};
+            w.writeByte(c) catch {};
+        }
+        w.writeByte('"') catch {};
+    }
+    w.writeByte(')') catch {};
+    return keep(b, w.buffered());
+}
 
 /// A counter style's name kept: the predefined styles' names are matched
 /// in any case and kept in lower case, any other is the author's own and
 /// kept as written (CSS Counter Styles 3).
 fn counterStyleName(b: *Builder, name: []const u8) Error![*:0]const u8 {
-    for (predefined_counter_styles) |known| {
-        if (std.ascii.eqlIgnoreCase(name, known)) return keep(b, known);
-    }
-    return keep(b, name);
+    if (std.ascii.eqlIgnoreCase(name, "none")) return "none";
+    return keep(b, counter_styles.canonical(name));
 }
 
 /// fill and stroke: none, a colour, a url (with what to paint when it
@@ -3542,7 +3565,18 @@ fn content(b: *Builder, s: Source) Error!void {
             if (std.ascii.eqlIgnoreCase(name, "attr")) item.kind = .attr;
             var strings: usize = 0;
             var idents: usize = 0;
-            for (inner) |leaf| {
+            var skip: usize = 0;
+            for (inner, 0..) |leaf, k| {
+                if (skip > 0) {
+                    skip -= 1;
+                    continue;
+                }
+                // `symbols()` as the style (since 1.41).
+                if (leaf.role == .function) {
+                    item.style = try symbolsName(b, s, inner[k..][0 .. leaf.inner + 1]);
+                    skip = leaf.inner;
+                    continue;
+                }
                 if (leaf.role != .leaf) continue;
                 const t = token(s, leaf);
                 if (t.kind == .string) {
@@ -3837,6 +3871,29 @@ fn boxOrdinalGroup(b: *Builder, s: Source) Error!void {
     const n: f64 = if (m.node.kind == .keyword) numeral.read(m.node.text) orelse 1 else try numberOf(b, s, m);
     const rounded = if (std.math.isNan(n)) 1 else @floor(n + 0.5);
     b.layout.webkit_box_ordinal_group = @intFromFloat(std.math.clamp(rounded, 1, @as(f64, std.math.maxInt(u32))));
+}
+
+/// `text-box-edge` (1.41): `auto`, or an over edge and an under edge -
+/// `text` alone both `text`.
+fn textBoxEdge(b: *Builder, s: Source) Error!void {
+    var edge = css.TextBoxEdge{ .auto = false };
+    var n: usize = 0;
+    for (s.matches) |m| {
+        if (m.role != .leaf or m.node.kind != .keyword) continue;
+        const word = m.node.text;
+        if (n == 0) {
+            if (std.ascii.eqlIgnoreCase(word, "auto")) {
+                b.text.text_box_edge = .{};
+                return;
+            }
+            edge.over = enumOf(css.TextBoxOver, word) orelse return;
+        } else {
+            edge.under = enumOf(css.TextBoxUnder, word) orelse return;
+        }
+        n += 1;
+    }
+    if (n == 0) return;
+    b.text.text_box_edge = edge;
 }
 
 fn textOverflow(b: *Builder, s: Source) Error!void {

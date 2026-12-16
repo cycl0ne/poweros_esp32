@@ -350,8 +350,27 @@ pub const LIBRARY_VERSION = 1;
 /// Chrome 159 (`CSS.supports` false for every value; passed over in
 /// sheets, `style=` and SVG attributes); 1.2 to 1.39 read it as
 /// `text-orientation` (E25).
-pub const LIBRARY_REVISION = 40;
-const BUILD_DATE = "15.12.2026";
+/// 41: counter styles as Chrome 159 has them: `@counter-style` rules read
+/// and resolved (system, symbols, additive-symbols, negative, prefix,
+/// suffix, range, pad, fallback, speak-as as written, extends), Blink's
+/// predefined styles, `symbols()` in list-style-type and in
+/// counter()/counters(), all written back as Chrome writes them; the new
+/// call `CounterStyle` (LVO -176) answers a style by name: its
+/// `css.CounterSystem` - with `hebrew` to 999999 and
+/// `lower_armenian`/`upper_armenian` to 99999999 by Blink's algorithms -
+/// and `css.CounterStyle.symbol_marker` for `disc`, `circle`, `square`,
+/// the disclosure triangles and a rule that extends a triangle, as Chrome
+/// 159 paints them; counter() and counters() read a counter named `none`.
+/// text-box-trim, text-box-edge and the text-box shorthand, and
+/// baseline-source, read, computed and written back as Chrome 159 has them
+/// (`css.Text.text_box_edge`, `css.Layout.text_box_trim` and
+/// `baseline_source`, each group 8 bytes longer): an edge alone trims both
+/// ends, `text text` is `text`. `break-before`/`break-after` no longer
+/// read `always`, `all`, `region` or `avoid-region`, nor `break-inside`
+/// `avoid-region`, as Chrome 159 reads none of them (`page-break-*:
+/// always` is still `page`).
+pub const LIBRARY_REVISION = 41;
+const BUILD_DATE = "16.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++

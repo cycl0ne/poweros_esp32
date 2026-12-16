@@ -373,18 +373,23 @@ fn freeRecord(dfb: *DiskfontBase, record: *DiskFont) void {
 /// alone is opened at the record's height, as for any other font.
 ///
 /// A face's fallbacks are asked at the weight its text was asked at
-/// (since 1.26, `DFA_FallbackWeight`), as Chrome falls back on Linux
-/// (`FontCache::PlatformFallbackFontForCharacter`, which asks with the
-/// element's `FontDescription`): of each family the face nearest that
-/// weight, drawn bolder where the weight is 600 or more, bold may be
-/// made (`DFA_FallbackSynthesis`) and the face taken is lighter than
-/// 600. They are asked the same way in their turn, and a fallback says
-/// it is drawn in the styles it is asked in that may not be made for it
-/// (`_face.marksOf`), so graphics draws no bold or italic of the line's
-/// over it. From 1.25 to 1.26 a face that stood for a bold - drawn 600
-/// or heavier, or drawn bolder - fell back to the faces nearest the
-/// weight it was drawn at, 700 for one drawn bolder, whatever
-/// `font-synthesis` said; before 1.25 to faces drawn as they are.
+/// (since 1.26, `DFA_FallbackWeight`), as Chrome 159 falls back on Linux
+/// (`FontCache::PlatformFallbackFontForCharacter`): of each family the
+/// face nearest 400 - fontconfig is asked for the character alone, and
+/// gives a family's regular face whatever the text's weight (since
+/// 1.27) -, drawn bolder where the text's weight is 600 or more, bold
+/// may be made (`DFA_FallbackSynthesis`) and the face taken is lighter
+/// than 600: a bold Armenian, Devanagari or Arabic text is drawn in the
+/// regular face made bold, its advances the regular's, not in the
+/// family's bold face. They are asked the same way in their turn, and a
+/// fallback says it is drawn in the styles it is asked in that may not
+/// be made for it (`_face.marksOf`), so graphics draws no bold or
+/// italic of the line's over it. In 1.26 the face taken was the one
+/// nearest the text's weight; from 1.25 to 1.26 a face that stood for a
+/// bold - drawn 600 or heavier, or drawn bolder - fell back to the faces
+/// nearest the weight it was drawn at, 700 for one drawn bolder,
+/// whatever `font-synthesis` said; before 1.25 to faces drawn as they
+/// are.
 ///
 /// INPUTS:
 /// - `dfb` - the library.
@@ -421,7 +426,9 @@ fn fallbackOf(dfb: *DiskfontBase, record: *const DiskFont) ?*TextFont {
     const synthesis = record.fallback_synthesis;
     const bold = weight >= 600 and synthesis & graphics.FSF_BOLD != 0;
     const like = _face.Asked{
-        .weight = weight,
+        // Chrome asks fontconfig for the character alone, which gives
+        // the family's regular face, and makes a bold of it.
+        .weight = 400,
         .embolden = if (bold) .lighter else .no,
         .stretch = @intCast(@max(1, @min(65535, ub.GetTagData(diskfont.DFA_Stretch, 1000, described)))),
         .italic = ub.GetTagData(diskfont.DFA_Italic, 0, described) != 0,
