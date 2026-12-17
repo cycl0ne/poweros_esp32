@@ -476,7 +476,7 @@ program's own that takes text, `textedit.gadget`, `string.gadget` and
 the board, the default), `KEYBOARD_ALWAYS` or `KEYBOARD_NEVER`.
 `C:test/Keyboard` turns it on and opens a field to try it with.
 The setting is kept in `ENVARC:Sys/intuition.prefs` with intuition's
-other seven - `DOUBLECLICK=1500 SCREENFONT=16 KEYBOARD=AUTO OFFSCREEN=NO
+other seven - `DOUBLECLICK=500 SCREENFONT=16 KEYBOARD=AUTO OFFSCREEN=NO
 WIDEGADGETS=NO CORNERS=6 SHADOW=12 FADE=160` - which `C:SetPrefs` hands
 to intuition at boot and `SYS:Programs/Prefs` edits. `OFFSCREEN`
 (`IPREFS_OffScreen`) lets a window be moved partly past the screen's

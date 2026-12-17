@@ -407,8 +407,12 @@ pub const LIBRARY_VERSION = 1;
 /// its cursor.
 /// 132: FindWindowTitle - an open window found by its title or a pattern
 /// of utility.library's, case not counted, every screen front to back.
-pub const LIBRARY_REVISION = 132;
-const BUILD_DATE = "16.12.2026";
+/// 133: the double-click time the system starts with is half a second: a
+/// double-click's two presses come well inside it, and a second click
+/// soon after a first - a film paused and played on - is a click of its
+/// own again.
+pub const LIBRARY_REVISION = 133;
+const BUILD_DATE = "17.12.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++
@@ -530,7 +534,7 @@ fn init(lib: *exec.Library, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv
     ib.drag = .{};
     @import("input/menus.zig").init(ib);
     @import("input/verify.zig").init(ib);
-    // A second and a half, until there is a preference that says otherwise.
+    // Half a second, until there is a preference that says otherwise.
     ib.double_seconds = @import("prefs/_prefs.zig").default_double_seconds;
     ib.double_micros = @import("prefs/_prefs.zig").default_double_micros;
     ib.keyboard_mode = sdk.intuition.KEYBOARD_AUTO;

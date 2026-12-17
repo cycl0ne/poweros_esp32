@@ -143,7 +143,7 @@ const prefs = sdk.prefs;
 const UtilityBase = sdk.interface.utility.UtilityBase;
 
 pub const COMMAND_NAME = "Movie";
-const VERSION = "1.9";
+const VERSION = "1.10";
 const DATE = "17.12.2026";
 const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (" ++ DATE ++ ")\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
@@ -1044,12 +1044,15 @@ const App = struct {
     /// A click on the picture: the film paused, or played on when it was
     /// paused, at once - a click waits for nothing. A second one soon after
     /// the first, which has put the film back as it was, shows it over the
-    /// whole screen.
+    /// whole screen. The time of a click is taken before the film is
+    /// paused or played on: that waits for the sound's process, and the
+    /// wait counted in would part a double-click's two clicks further than
+    /// they were.
     fn picturePressed(app: *App) void {
-        app.togglePause();
         var now_seconds: u32 = 0;
         var now_micros: u32 = 0;
         app.ib.CurrentTime(&now_seconds, &now_micros);
+        app.togglePause();
         if (app.pressed and app.ib.DoubleClick(app.pressed_seconds, app.pressed_micros, now_seconds, now_micros)) {
             app.pressed = false;
             return app.openWhole();

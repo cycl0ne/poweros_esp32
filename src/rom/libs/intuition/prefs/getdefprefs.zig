@@ -25,7 +25,7 @@ const _prefs = @import("_prefs.zig");
 ///
 /// BEHAVIOR:
 /// What the system is born with, whatever has been set since: a
-/// double-click of 1500 milliseconds, a screen font 16 rows tall, the
+/// double-click of 500 milliseconds, a screen font 16 rows tall, the
 /// keyboard on the screen on a board with none, every window kept wholly
 /// on its screen, the title bars' gadgets narrow, pospaz from the ROM for
 /// all three fonts, the built-in pens, a beep that flashes. Written as

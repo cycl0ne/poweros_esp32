@@ -21,7 +21,7 @@ const _fade = @import("../window/_fade.zig");
 
 /// How far apart two presses may be and still be one double-click, as
 /// the library is born.
-pub const default_double_seconds: u32 = 1;
+pub const default_double_seconds: u32 = 0;
 pub const default_double_micros: u32 = 500_000;
 
 /// The double-click time as one number of milliseconds.

@@ -1870,7 +1870,7 @@ True when the second is within the double-click time of the first.
 
 The difference is compared with the double-click time: the
 preference `IPREFS_DoubleClick`, which `SetPrefs` sets and `GetPrefs`
-reads, a second and a half until it is set. A second moment before
+reads, half a second until it is set. A second moment before
 the first is not a double-click.
 
 **CONTEXT**
@@ -3416,7 +3416,7 @@ How many were written.
 **BEHAVIOR**
 
 What the system is born with, whatever has been set since: a
-double-click of 1500 milliseconds, a screen font 16 rows tall, the
+double-click of 500 milliseconds, a screen font 16 rows tall, the
 keyboard on the screen on a board with none, every window kept wholly
 on its screen, the title bars' gadgets narrow, pospaz from the ROM for
 all three fonts, the built-in pens, a beep that flashes. Written as

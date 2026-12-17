@@ -23,7 +23,7 @@ const IntuitionBase = @import("../intuition.zig").IntuitionBase;
 /// BEHAVIOR:
 /// The difference is compared with the double-click time: the
 /// preference `IPREFS_DoubleClick`, which `SetPrefs` sets and `GetPrefs`
-/// reads, a second and a half until it is set. A second moment before
+/// reads, half a second until it is set. A second moment before
 /// the first is not a double-click.
 ///
 /// CONTEXT:

@@ -33,7 +33,7 @@ const TagItem = utility.TagItem;
 /// The line's eight settings, and which of them it gave.
 pub const Settings = struct {
     /// Milliseconds.
-    double_click: u32 = 1500,
+    double_click: u32 = 500,
     /// Rows.
     screen_font: u32 = 16,
     /// `KEYBOARD_`.
@@ -220,7 +220,7 @@ pub const header =
     \\# One left out keeps the value intuition has. These are the system's
     \\# own:
     \\#
-    \\# DOUBLECLICK=1500 SCREENFONT=16 KEYBOARD=AUTO OFFSCREEN=NO WIDEGADGETS=NO
+    \\# DOUBLECLICK=500 SCREENFONT=16 KEYBOARD=AUTO OFFSCREEN=NO WIDEGADGETS=NO
     \\# CORNERS=6 SHADOW=12 FADE=160
     \\
 ;

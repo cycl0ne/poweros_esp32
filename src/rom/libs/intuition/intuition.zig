@@ -7669,12 +7669,13 @@ test "preferences: read, changed, told about, and set back to what the system st
     };
     // The style is not read back: three of the four written.
     try testing.expectEqual(@as(u32, 3), it.GetDefPrefs(&ask));
-    try testing.expectEqual(@as(u32, 1500), ms);
+    try testing.expectEqual(@as(u32, 500), ms);
     try testing.expectEqual(@as(u32, 16), rows);
     try testing.expectEqual(intuition.KEYBOARD_AUTO, keys);
     try testing.expectEqual(@as(u32, 3), it.GetPrefs(&ask));
     try testing.expectEqual(@as(u32, 8), rows);
-    try testing.expect(it.DoubleClick(10, 0, 11, 0));
+    try testing.expect(it.DoubleClick(10, 0, 10, 499_999));
+    try testing.expect(!it.DoubleClick(10, 0, 10, 500_001));
 
     // Changed: the next press is measured by the new time, and the window
     // is told.
@@ -7764,7 +7765,7 @@ test "preferences: read, changed, told about, and set back to what the system st
         .{},
     }));
     _ = it.GetPrefs(&ask);
-    try testing.expectEqual(@as(u32, 1500), ms);
+    try testing.expectEqual(@as(u32, 500), ms);
     try testing.expectEqual(@as(u32, 16), rows);
 
     const on: *intuition.Screen = @ptrFromInt(windowAttr(ib, listening, wn.WA_Screen));
@@ -12879,8 +12880,8 @@ test "BuildSysRequestTagList: the left button 1, the right 0, the words taken as
     try testing.expectEqual(@as(usize, 0), id);
     it.FreeSysRequest(req);
 
-    try testing.expect(it.DoubleClick(10, 0, 11, 499_999));
-    try testing.expect(!it.DoubleClick(10, 0, 11, 500_000));
+    try testing.expect(it.DoubleClick(10, 0, 10, 499_999));
+    try testing.expect(!it.DoubleClick(10, 0, 10, 500_000));
     try testing.expect(!it.DoubleClick(10, 0, 9, 0));
 
     const screen = it.LockPubScreen(null).?;

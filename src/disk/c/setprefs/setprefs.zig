@@ -60,7 +60,7 @@
 //! - after setting them when FROM or RESET is given, and on its own
 //! changes nothing:
 //!
-//!   DOUBLECLICK  1500 ms
+//!   DOUBLECLICK  500 ms
 //!   SCREENFONT   16 rows
 //!   KEYBOARD     AUTO
 //!   OFFSCREEN    NO
