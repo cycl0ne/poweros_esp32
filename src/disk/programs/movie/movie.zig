@@ -15,10 +15,13 @@
 //! back ten seconds, play and pause, on ten seconds, stop - the place in
 //! the film, which can be dragged, the time and the film's length, and
 //! the volume. The picture keeps its shape in whatever size the window
-//! is given, black where it does not reach. The space bar pauses and goes
-//! on, left and right go back and on ten seconds, up and down are the
-//! volume, F - or a double-click on the picture - shows the film over the
-//! whole screen, which F, Esc or a click leaves again.
+//! is given, black where it does not reach. The space bar - or a click on
+//! the picture (since 1.9) - pauses and goes on, left and right go back
+//! and on ten seconds, up and down are the volume, F - or a double-click
+//! on the picture - shows the film over the whole screen, which F, Esc or
+//! a click leaves again. A double-click's two clicks pause and go on
+//! again, so the film goes to the whole screen playing or paused as it
+//! was.
 //!
 //! **The sound sets the time.** It plays on a process of its own (the
 //! module `filmsound`, which videocodec.datatype plays a film's sound
@@ -140,8 +143,8 @@ const prefs = sdk.prefs;
 const UtilityBase = sdk.interface.utility.UtilityBase;
 
 pub const COMMAND_NAME = "Movie";
-const VERSION = "1.8";
-const DATE = "12.12.2026";
+const VERSION = "1.9";
+const DATE = "17.12.2026";
 const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (" ++ DATE ++ ")\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 /// What the screen's bar says while the window is active.
@@ -1038,9 +1041,12 @@ const App = struct {
         app.ib.ActivateWindow(app.window);
     }
 
-    /// A press on the picture: a second one soon after the first shows the
-    /// film over the whole screen.
+    /// A click on the picture: the film paused, or played on when it was
+    /// paused, at once - a click waits for nothing. A second one soon after
+    /// the first, which has put the film back as it was, shows it over the
+    /// whole screen.
     fn picturePressed(app: *App) void {
+        app.togglePause();
         var now_seconds: u32 = 0;
         var now_micros: u32 = 0;
         app.ib.CurrentTime(&now_seconds, &now_micros);

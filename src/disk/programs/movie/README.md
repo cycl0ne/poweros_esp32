@@ -52,8 +52,10 @@ screen when it is larger. The window's title is the file's name.
 - **The time**: where the film is, and how long it lasts.
 - **The volume**, in percent.
 
-A double-click on the picture shows the film over the whole screen,
-without a pointer; F, Esc or a click goes back to the window.
+A click on the picture pauses the film, and a click on it paused plays
+it on. A double-click on the picture shows the film over the whole
+screen, without a pointer, playing or paused as it was: its two clicks
+pause and go on again. F, Esc or a click goes back to the window.
 
 | Key | Does |
 |---|---|
