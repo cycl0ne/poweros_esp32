@@ -119,7 +119,9 @@ does none of that. The layer lies under the screen and is seen through
 the picture's place in the window, which is filled with a colour of its
 own, a black with a touch of purple; a window, a menu or a requester in
 front of the film hides it as it would hide anything. The film follows
-the window when it is moved or sized.
+the window when it is moved or sized, and while the window is put away
+into the dock the layer shows nothing - the sound plays on - until the
+window is back.
 
 Elsewhere - or for a film the layer cannot take: one scaled more than
 three times up or ten times down, Motion JPEG whose rows are not laid

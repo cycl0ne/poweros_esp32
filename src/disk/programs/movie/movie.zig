@@ -58,7 +58,10 @@
 //! itself, under the screen's picture, seen where its place is filled
 //! with the layer's key colour - so a window in front hides the film as
 //! it hides anything. The place follows the window, the canvas in it and
-//! the screen's top edge. Elsewhere - no layer, none free, a film whose
+//! the screen's top edge. While the window is put away - into the dock -
+//! the layer has no place and shows nothing, and the display's picture is
+//! seen whole where the canvas was; it is back in its place with the
+//! window (since 1.11). Elsewhere - no layer, none free, a film whose
 //! colours the controller cannot make the screen's out of (one of high
 //! dynamic range, or of ten bits), a frame it cannot take - the picture
 //! is put down by graphics.library:
@@ -143,7 +146,7 @@ const prefs = sdk.prefs;
 const UtilityBase = sdk.interface.utility.UtilityBase;
 
 pub const COMMAND_NAME = "Movie";
-const VERSION = "1.10";
+const VERSION = "1.11";
 const DATE = "17.12.2026";
 const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (" ++ DATE ++ ")\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
@@ -331,6 +334,9 @@ const App = struct {
     board: ?*rtg.RtgBoard = null,
     layer: ?*rtg.RtgVideoLayer = null,
     layer_place: rtg.RtgRect = .{},
+    /// The window is put away (`HideWindow`, the dock): the layer is given
+    /// no place on the display until it is back.
+    away: bool = false,
     /// A layer has been asked for, for this film and this canvas size: one
     /// refused - the display cannot show such a picture, or has no layer
     /// free - is not asked for again picture after picture.
@@ -874,19 +880,30 @@ const App = struct {
     }
 
     /// The layer's place: `box` of the canvas, or of the whole screen's
-    /// window, on the display - told the layer when it has changed.
+    /// window, on the display - told the layer when it has changed. None
+    /// while the window is away and the whole screen is not shown: the
+    /// layer is then hidden, and the display's picture is no longer seen
+    /// through where the canvas was.
     fn placeLayer(app: *App, box: Rect) void {
         const layer = app.layer orelse return;
-        const at = app.origin();
-        const place = rtg.RtgRect{ .x = at.x + box.min_x, .y = at.y + box.min_y, .width = box.width(), .height = box.height() };
+        const place = if (app.away and app.whole == null) rtg.RtgRect{} else on: {
+            const at = app.origin();
+            break :on rtg.RtgRect{ .x = at.x + box.min_x, .y = at.y + box.min_y, .width = box.width(), .height = box.height() };
+        };
         if (place.x == app.layer_place.x and place.y == app.layer_place.y and
             place.width == app.layer_place.width and place.height == app.layer_place.height) return;
         app.layer_place = place;
         _ = app.rb.?.MoveVideoLayer(layer, &place);
     }
 
-    /// The window moved: the layer with it.
+    /// The window moved, sized, put away or brought back (it asks to hear
+    /// of its depth, which hiding and showing it change): the layer with
+    /// it - hidden while it is away, back in its place when it returns.
     fn followWindow(app: *App) void {
+        var hidden: usize = 0;
+        app.ib.GetWindowAttrs(app.window, &[_]TagItem{ pair(wn.WA_Hidden, @intFromPtr(&hidden)), .{} });
+        app.away = hidden != 0;
+        if (app.away and app.whole == null) return app.placeLayer(.{});
         const box = if (app.whole != null) app.whole_box else app.canvas_box;
         if (box.width() > 0 and box.height() > 0) app.placeLayer(box);
     }
@@ -1984,6 +2001,8 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
         pair(wn.WA_SizeGadget, 1),
         pair(wn.WA_Activate, 1),
         pair(wn.WA_IDCMP, wn.IDCMP_IDCMPUPDATE | wn.IDCMP_NEWSIZE | wn.IDCMP_RAWKEY | wn.IDCMP_CHANGEWINDOW),
+        // Put away and brought back is told as well: the layer goes with it.
+        pair(wn.WA_NotifyDepth, 1),
         pair(wc.WINDOWA_Layout, @intFromPtr(layout)),
         .{},
     }) orelse return noWindow(&text, dl);
