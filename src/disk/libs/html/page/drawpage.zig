@@ -615,7 +615,23 @@ pub fn drawPart(page: *html.Page, rp: *graphics.RastPort, x: i32, y: i32, area: 
                 };
                 gb.SetRPAttrs(to, &pen_tags);
                 const r = graphics.Rect{ .min_x = ox + left, .min_y = oy + top, .max_x = ox + right, .max_y = oy + bottom };
-                if (r.max_x > r.min_x and r.max_y > r.min_y) gb.RectFill(to, &r);
+                const pieces = paint.piecesOf(&h.page.fx, listed);
+                if (pieces.len == 0) {
+                    if (r.max_x > r.min_x and r.max_y > r.min_y) gb.RectFill(to, &r);
+                } else for (pieces) |piece| {
+                    // A decoration's line in the pieces its text's ink
+                    // leaves (1.73), each on its pixels as a rectangle
+                    // of its own.
+                    var q = r;
+                    if (item.vertical) {
+                        q.min_y = oy + pixels(item.y +| piece[0]);
+                        q.max_y = oy + pixels(item.y +| piece[1]);
+                    } else {
+                        q.min_x = ox + pixels(item.x +| piece[0]);
+                        q.max_x = ox + pixels(item.x +| piece[1]);
+                    }
+                    if (q.max_x > q.min_x and q.max_y > q.min_y) gb.RectFill(to, &q);
+                }
                 if (see_through) gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_DrMd, .data = graphics.DRMD_JAM1 }, .{} });
             },
             .text => {
@@ -822,12 +838,24 @@ fn drawBoxItem(h: *_page.Held, gb: *GraphicsBase, to: *graphics.RastPort, item: 
             };
             if (dest.max_x <= dest.min_x or dest.max_y <= dest.min_y) return;
             const path = e.pathOf() orelse return;
-            const width: u32 = @intCast(dest.max_x - dest.min_x);
-            const height: u32 = @intCast(dest.max_y - dest.min_y);
+            // A blurred one drawn as far round the piece of it that
+            // shows as its blur reaches, within its own reach: a tile
+            // holding a piece of a shadow draws what the blur brings in
+            // from beyond it (since 1.73).
+            const effect = h.page.fx.effects.items()[item.effect];
+            const g = fx.blurBeyond(effect);
+            const drawn = graphics.Rect{
+                .min_x = @max(ox + left, dest.min_x - g),
+                .min_y = @max(oy + top, dest.min_y - g),
+                .max_x = @min(ox + right, dest.max_x + g),
+                .max_y = @min(oy + bottom, dest.max_y + g),
+            };
+            const width: u32 = @intCast(drawn.max_x - drawn.min_x);
+            const height: u32 = @intCast(drawn.max_y - drawn.min_y);
             const layer = Layer.make(e, width, height) orelse return;
             defer layer.free(e);
-            fx.draw(e.vb, layer.canvas, path, &h.page.fx, Images{ .h = h }, h.page.fx.effects.items()[item.effect], @floatFromInt(dest.min_x - (ox + left)), @floatFromInt(dest.min_y - (oy + top)), width, height);
-            layer.lay(e, to, &dest);
+            fx.draw(e.vb, layer.canvas, path, &h.page.fx, Images{ .h = h }, effect, @floatFromInt(drawn.min_x - (ox + left)), @floatFromInt(drawn.min_y - (oy + top)), width, height);
+            e.gb.BlendPixelArray(to, layer.surface.pixels.?, layer.surface.pitch, @intFromEnum(rtg.bitmaps.PixelFormat.bgra32), @intCast(dest.min_x - drawn.min_x), @intCast(dest.min_y - drawn.min_y), &dest);
         },
         else => {},
     }
@@ -1267,7 +1295,23 @@ fn drawZoomed(h: *_page.Held, gb: *GraphicsBase, to: *graphics.RastPort, z: fx.Z
     const edges = [4]f32{ z.at(0, @floatFromInt(left)), z.at(1, @floatFromInt(top)), z.at(0, @floatFromInt(right)), z.at(1, @floatFromInt(bottom)) };
     const whole = [4]i32{ roundOf(edges[0]), roundOf(edges[1]), roundOf(edges[2]), roundOf(edges[3]) };
     switch (item.kind) {
-        .rect => coverRect(gb, to, current.*, edges, item.colour),
+        .rect => {
+            const pieces = paint.piecesOf(&h.page.fx, listed);
+            if (pieces.len == 0) return coverRect(gb, to, current.*, edges, item.colour);
+            // A decoration's line in its pieces (1.73), each a rectangle
+            // of its own.
+            for (pieces) |piece| {
+                var at = edges;
+                if (item.vertical) {
+                    at[1] = z.at(1, @floatFromInt(pixels(item.y +| piece[0])));
+                    at[3] = z.at(1, @floatFromInt(pixels(item.y +| piece[1])));
+                } else {
+                    at[0] = z.at(0, @floatFromInt(pixels(item.x +| piece[0])));
+                    at[2] = z.at(0, @floatFromInt(pixels(item.x +| piece[1])));
+                }
+                coverRect(gb, to, current.*, at, item.colour);
+            }
+        },
         .text, .stroke => {
             const f = item.font orelse return;
             const base: *const _page.Face = @ptrCast(@alignCast(f));

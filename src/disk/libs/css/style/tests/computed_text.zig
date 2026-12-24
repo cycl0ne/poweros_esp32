@@ -787,6 +787,22 @@ fn decorationThickness(out: *Writer, style: *const css.Style) Error!Written {
     return .written;
 }
 
+/// `text-decoration-inset` (1.43): `auto`, or the start's and the end's,
+/// one where they are the same, as Chrome 159 writes it.
+fn decorationInset(out: *Writer, style: *const css.Style) Error!Written {
+    const t = style.box.text_decoration_inset;
+    if (t.auto) {
+        try out.writeAll("auto");
+        return .written;
+    }
+    try lengthPercentage(out, t.start);
+    if (!std.meta.eql(t.start, t.end)) {
+        try out.writeByte(' ');
+        try lengthPercentage(out, t.end);
+    }
+    return .written;
+}
+
 /// The used origin in pixels: a percentage is of the box, which the
 /// layout knows.
 fn transformOrigin(out: *Writer, style: *const css.Style) Error!Written {
@@ -1040,6 +1056,22 @@ fn zIndex(out: *Writer, style: *const css.Style) Error!Written {
 
 /// `order`: all its digits, as web-platform-tests expect (Chrome 158
 /// writes it as a number, 2147483647 as 2.14748e+09).
+/// `flex-wrap` (1.43): with `balance`, `wrap` unsaid.
+fn flexWrap(out: *Writer, style: *const css.Style) Error!Written {
+    const l = style.layout;
+    try out.writeAll(if (!l.flex_wrap_balance) switch (l.flex_wrap) {
+        .nowrap => "nowrap",
+        .wrap => "wrap",
+        .wrap_reverse => "wrap-reverse",
+    } else if (l.flex_wrap == .wrap_reverse) "wrap-reverse balance" else "balance");
+    return .written;
+}
+
+fn flexLineCount(out: *Writer, style: *const css.Style) Error!Written {
+    try out.print("{d}", .{style.layout.flex_line_count});
+    return .written;
+}
+
 fn flexOrder(out: *Writer, style: *const css.Style) Error!Written {
     try integer(out, style.layout.order);
     return .written;
@@ -1297,6 +1329,30 @@ fn textOverflow(out: *Writer, style: *const css.Style) Error!Written {
 
 /// `initial-letter` (1.42) as Chrome 159 answers it: `normal`, the size,
 /// then the sink given or the keyword (`3 2`, `2.5 drop`).
+/// `margin-trim` (1.43): `none`, `block` for both block ends, else the
+/// one.
+fn marginTrimText(out: *Writer, style: *const css.Style) Error!Written {
+    const t = style.layout.margin_trim;
+    try out.writeAll(if (t.block_start and t.block_end) "block" else if (t.block_start) "block-start" else if (t.block_end) "block-end" else "none");
+    return .written;
+}
+
+/// A corner's shape (1.43) as Chrome 159 answers it: `superellipse()` of
+/// its parameter, `infinity` and `-infinity` by name.
+fn cornerShapeOf(comptime i: usize) Fn {
+    return struct {
+        fn f(out: *Writer, style: *const css.Style) Error!Written {
+            const k = style.edges.corner_shape[i];
+            try out.writeAll("superellipse(");
+            if (std.math.isInf(k)) {
+                try out.writeAll(if (k > 0) "infinity" else "-infinity");
+            } else try number(out, k);
+            try out.writeAll(")");
+            return .written;
+        }
+    }.f;
+}
+
 fn initialLetter(out: *Writer, style: *const css.Style) Error!Written {
     const il = style.layout.initial_letter;
     if (il.size == 0) {
@@ -2224,6 +2280,27 @@ fn clipPath(out: *Writer, style: *const css.Style) Error!Written {
     return .written;
 }
 
+/// `border-shape` (since 1.43): each shape and the box after it where
+/// one is written and it is not the default - the border box for the
+/// first of two, the padding box for the second.
+fn borderShape(out: *Writer, style: *const css.Style) Error!Written {
+    const bs = style.effects.border_shape;
+    if (bs.count == 0) {
+        try out.writeAll("none");
+        return .written;
+    }
+    for (bs.shapes[0..@min(bs.count, 2)], 0..) |one, i| {
+        if (i != 0) try out.writeByte(' ');
+        try shapeText(out, one.shape);
+        const default: css.GeometryBox = if (i == 1) .padding_box else .border_box;
+        if (one.box_given and (bs.count == 1 or one.box != default)) {
+            try out.writeByte(' ');
+            try keyword(out, one.box);
+        }
+    }
+    return .written;
+}
+
 fn maskImages(out: *Writer, style: *const css.Style) Error!Written {
     if (style.effects.mask_image_count == 0) return urlOrNone(out, style.box.mask_image);
     return effectsList(css.Image, "mask_image_count", "mask_images", "none", imageText)(out, style);
@@ -2542,6 +2619,26 @@ fn timelineScope(out: *Writer, style: *const css.Style) Error!Written {
 
 /// `text-box-edge` (1.41) as Chrome 159 writes it: `auto`, `text` for
 /// two of it, else both edges.
+/// `text-fit` (1.43): `consistent` left out, as Chrome 159 writes it.
+fn textFit(out: *Writer, style: *const css.Style) Error!Written {
+    const fit = style.text.text_fit;
+    if (fit.kind == .none) {
+        try out.writeAll("none");
+        return .written;
+    }
+    try keyword(out, fit.kind);
+    if (fit.method != .consistent) {
+        try out.writeByte(' ');
+        try keyword(out, fit.method);
+    }
+    if (fit.limit > 0) {
+        try out.writeByte(' ');
+        try number(out, fit.limit);
+        try out.writeByte('%');
+    }
+    return .written;
+}
+
 fn textBoxEdge(out: *Writer, style: *const css.Style) Error!Written {
     const edge = style.text.text_box_edge;
     if (edge.auto) {
@@ -2628,9 +2725,17 @@ const writers = std.StaticStringMap(Fn).initComptime(.{
     .{ "text-justify", keywordOf("text", "text_justify") },
     // CSS Inline 3's (1.41).
     .{ "text-box-edge", &textBoxEdge },
+    .{ "text-autospace", keywordOf("text", "text_autospace") },
+    .{ "text-fit", &textFit },
     .{ "text-box-trim", keywordOf("layout", "text_box_trim") },
     .{ "baseline-source", keywordOf("layout", "baseline_source") },
     .{ "initial-letter", &initialLetter },
+    // CSS Box 4's and CSS Borders 4's (1.43).
+    .{ "margin-trim", &marginTrimText },
+    .{ "corner-top-left-shape", cornerShapeOf(0) },
+    .{ "corner-top-right-shape", cornerShapeOf(1) },
+    .{ "corner-bottom-right-shape", cornerShapeOf(2) },
+    .{ "corner-bottom-left-shape", cornerShapeOf(3) },
     // Lists.
     .{ "list-style-type", &listStyleType },
     .{ "list-style-position", keywordOf("list", "list_style_position") },
@@ -2681,10 +2786,12 @@ const writers = std.StaticStringMap(Fn).initComptime(.{
     .{ "text-decoration-style", keywordOf("box", "text_decoration_style") },
     .{ "text-decoration-color", colourOf("box", "text_decoration_color") },
     .{ "text-decoration-thickness", &decorationThickness },
+    .{ "text-decoration-inset", &decorationInset },
     .{ "transform", &transform },
     .{ "transform-origin", &transformOrigin },
     .{ "filter", &filter },
     .{ "clip-path", &clipPath },
+    .{ "border-shape", &borderShape },
     .{ "mask-image", &maskImages },
     .{ "mask-type", keywordOf("box", "mask_type") },
     .{ "view-transition-name", identsOf("view_transition_name") },
@@ -2756,7 +2863,8 @@ const writers = std.StaticStringMap(Fn).initComptime(.{
     .{ "empty-cells", keywordOf("layout", "empty_cells") },
     .{ "border-spacing", &borderSpacing },
     .{ "flex-direction", keywordOf("layout", "flex_direction") },
-    .{ "flex-wrap", keywordOf("layout", "flex_wrap") },
+    .{ "flex-wrap", &flexWrap },
+    .{ "flex-line-count", &flexLineCount },
     .{ "flex-grow", numberOf("layout", "flex_grow") },
     .{ "flex-shrink", numberOf("layout", "flex_shrink") },
     .{ "flex-basis", &flexBasis },

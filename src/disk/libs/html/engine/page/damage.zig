@@ -600,11 +600,13 @@ pub fn same(a: *const Item, a_fx: *const fx.Store, b: *const Item, b_fx: *const 
     // Field by field, in the order they are kept - its kind, its box,
     // where it is first -, most of a list being alike.
     inline for (std.meta.fields(Item)) |f| {
-        if (comptime std.mem.eql(u8, f.name, "text") or std.mem.eql(u8, f.name, "effect")) continue;
+        if (comptime std.mem.eql(u8, f.name, "text") or std.mem.eql(u8, f.name, "effect") or std.mem.eql(u8, f.name, "pieces")) continue;
         if (!std.meta.eql(@field(a.*, f.name), @field(b.*, f.name))) return false;
     }
     if (a.text.len != b.text.len) return false;
     if (a.text.ptr != b.text.ptr and !std.mem.eql(u8, a.text, b.text)) return false;
+    // A line's pieces (since 1.73): what they are.
+    if (!samePieces(a_fx, a.pieces, b_fx, b.pieces)) return false;
     switch (a.kind) {
         .effect, .group => {
             const ea = a_fx.effects.items();
@@ -621,47 +623,109 @@ fn sameEffect(a_fx: *const fx.Store, a: fx.Effect, b_fx: *const fx.Store, b: fx.
     if (std.meta.activeTag(a) != std.meta.activeTag(b)) return false;
     switch (a) {
         .round, .line, .shadow, .widget => return std.meta.eql(a, b),
-        .icon => |i| return std.meta.eql(i.data.ptr, b.icon.data.ptr) and i.data.len == b.icon.data.len and i.x == b.icon.x and i.y == b.icon.y and i.size == b.icon.size and i.pen == b.icon.pen,
-        .tiles => |t| return sameTiles(a_fx, t, b_fx, b.tiles),
-        .group => |g| {
-            var x = g;
-            var y = b.group;
-            if (!sameFilters(a_fx, x.filters, b_fx, y.filters)) return false;
-            if (!sameFilters(a_fx, x.backdrop, b_fx, y.backdrop)) return false;
-            const am = slice(fx.MaskLayer, a_fx.masks.items(), x.masks) orelse return false;
-            const bm = slice(fx.MaskLayer, b_fx.masks.items(), y.masks) orelse return false;
-            if (am.len != bm.len) return false;
-            for (am, bm) |p, q| {
-                if (p.composite != q.composite or p.luminance != q.luminance or p.none != q.none) return false;
-                if (!sameTiles(a_fx, p.tiles, b_fx, q.tiles)) return false;
-            }
-            if (x.clip_path != null and y.clip_path != null) {
-                const ap = slice([2]f32, a_fx.points.items(), x.clip_path.?.points) orelse return false;
-                const bp = slice([2]f32, b_fx.points.items(), y.clip_path.?.points) orelse return false;
-                if (ap.len != bp.len) return false;
-                for (ap, bp) |p, q| if (p[0] != q[0] or p[1] != q[1]) return false;
-                x.clip_path.?.points = .{ 0, 0 };
-                y.clip_path.?.points = .{ 0, 0 };
-            }
-            x.filters = .{ 0, 0 };
-            y.filters = .{ 0, 0 };
-            x.backdrop = .{ 0, 0 };
-            y.backdrop = .{ 0, 0 };
-            x.masks = .{ 0, 0 };
-            y.masks = .{ 0, 0 };
-            // A place in a 3D rendering context: what it is compared.
-            const as = a_fx.spaceOf(x);
-            const bs = b_fx.spaceOf(y);
-            if ((as == null) != (bs == null)) return false;
-            if (as != null and !std.meta.eql(as.?, bs.?)) return false;
-            x.space = 0;
-            y.space = 0;
-            // As far as what it holds reaches: what it holds compared.
-            x.ink = null;
-            y.ink = null;
+        .deco => |d| {
+            if (!samePieces(a_fx, d.pieces, b_fx, b.deco.pieces)) return false;
+            var x = d;
+            var y = b.deco;
+            x.pieces = .{ 0, 0 };
+            y.pieces = .{ 0, 0 };
             return std.meta.eql(x, y);
         },
+        .icon => |i| return std.meta.eql(i.data.ptr, b.icon.data.ptr) and i.data.len == b.icon.data.len and i.x == b.icon.x and i.y == b.icon.y and i.size == b.icon.size and i.pen == b.icon.pen,
+        .tiles => |t| return sameTiles(a_fx, t, b_fx, b.tiles),
+        .shaped => |sh| {
+            // Its regions compared, what their shapes read with them.
+            var x = sh;
+            var y = b.shaped;
+            inline for (.{ "plus", "minus", "within", "outside" }) |name| {
+                const i = @field(x, name);
+                const k = @field(y, name);
+                if ((i == fx.no_region) != (k == fx.no_region)) return false;
+                if (i != fx.no_region and !sameRegion(a_fx, i, b_fx, k)) return false;
+                @field(x, name) = 0;
+                @field(y, name) = 0;
+            }
+            return std.meta.eql(x, y);
+        },
+        // Kept out of this frame: two groups' copies are large.
+        .group => |*g| return sameGroup(a_fx, g, b_fx, &b.group),
     }
+}
+
+/// Two groups alike (`sameEffect`), what their places in the store
+/// hold compared.
+noinline fn sameGroup(a_fx: *const fx.Store, a: *const fx.Group, b_fx: *const fx.Store, b: *const fx.Group) bool {
+    var x = a.*;
+    var y = b.*;
+    if (!sameFilters(a_fx, x.filters, b_fx, y.filters)) return false;
+    if (!sameFilters(a_fx, x.backdrop, b_fx, y.backdrop)) return false;
+    const am = slice(fx.MaskLayer, a_fx.masks.items(), x.masks) orelse return false;
+    const bm = slice(fx.MaskLayer, b_fx.masks.items(), y.masks) orelse return false;
+    if (am.len != bm.len) return false;
+    for (am, bm) |p, q| {
+        if (p.composite != q.composite or p.luminance != q.luminance or p.none != q.none) return false;
+        if (!sameTiles(a_fx, p.tiles, b_fx, q.tiles)) return false;
+    }
+    if (x.clip_path != null and y.clip_path != null) {
+        const ap = slice([2]f32, a_fx.points.items(), x.clip_path.?.points) orelse return false;
+        const bp = slice([2]f32, b_fx.points.items(), y.clip_path.?.points) orelse return false;
+        if (ap.len != bp.len) return false;
+        for (ap, bp) |p, q| if (p[0] != q[0] or p[1] != q[1]) return false;
+        x.clip_path.?.points = .{ 0, 0 };
+        y.clip_path.?.points = .{ 0, 0 };
+        const at = slice(u8, a_fx.texts.items(), x.clip_path.?.text) orelse return false;
+        const bt = slice(u8, b_fx.texts.items(), y.clip_path.?.text) orelse return false;
+        if (!std.mem.eql(u8, at, bt)) return false;
+        x.clip_path.?.text = .{ 0, 0 };
+        y.clip_path.?.text = .{ 0, 0 };
+    }
+    x.filters = .{ 0, 0 };
+    y.filters = .{ 0, 0 };
+    x.backdrop = .{ 0, 0 };
+    y.backdrop = .{ 0, 0 };
+    x.masks = .{ 0, 0 };
+    y.masks = .{ 0, 0 };
+    // A place in a 3D rendering context: what it is compared.
+    const as = a_fx.spaceOf(x);
+    const bs = b_fx.spaceOf(y);
+    if ((as == null) != (bs == null)) return false;
+    if (as != null and !std.meta.eql(as.?, bs.?)) return false;
+    x.space = 0;
+    y.space = 0;
+    // As far as what it holds reaches: what it holds compared.
+    x.ink = null;
+    y.ink = null;
+    return std.meta.eql(x, y);
+}
+
+/// Two lines' pieces alike (`fx.Store.pieces`, since 1.73).
+fn samePieces(a_fx: *const fx.Store, a: [2]u32, b_fx: *const fx.Store, b: [2]u32) bool {
+    if (a[1] != b[1]) return false;
+    if (a[1] == 0) return true;
+    const ap = slice([2]i32, a_fx.pieces.items(), a) orelse return false;
+    const bp = slice([2]i32, b_fx.pieces.items(), b) orelse return false;
+    for (ap, bp) |p, q| if (p[0] != q[0] or p[1] != q[1]) return false;
+    return true;
+}
+
+/// Two regions of border shapes alike (`fx.Region`, since 1.73): their
+/// polygons' points and their paths' data compared.
+fn sameRegion(a_fx: *const fx.Store, i: u32, b_fx: *const fx.Store, k: u32) bool {
+    if (i >= a_fx.regions.len or k >= b_fx.regions.len) return false;
+    var x = a_fx.regions.items()[i];
+    var y = b_fx.regions.items()[k];
+    const ap = slice([2]f32, a_fx.points.items(), x.shape.points) orelse return false;
+    const bp = slice([2]f32, b_fx.points.items(), y.shape.points) orelse return false;
+    if (ap.len != bp.len) return false;
+    for (ap, bp) |p, q| if (p[0] != q[0] or p[1] != q[1]) return false;
+    const at = slice(u8, a_fx.texts.items(), x.shape.text) orelse return false;
+    const bt = slice(u8, b_fx.texts.items(), y.shape.text) orelse return false;
+    if (!std.mem.eql(u8, at, bt)) return false;
+    x.shape.points = .{ 0, 0 };
+    y.shape.points = .{ 0, 0 };
+    x.shape.text = .{ 0, 0 };
+    y.shape.text = .{ 0, 0 };
+    return std.meta.eql(x, y);
 }
 
 fn sameTiles(a_fx: *const fx.Store, a: fx.Tiles, b_fx: *const fx.Store, b: fx.Tiles) bool {

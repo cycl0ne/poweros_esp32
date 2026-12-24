@@ -54,6 +54,8 @@ css/css-values/random-item-serialize.html	*	not every browser: random-item()
 css/css-values/calc-size/calc-size-parsing.html	*	not every browser: calc-size()
 css/css-values/inherit-function-parsing.html	*	not every browser: inherit()
 css/css-lists/parsing/content-invalid.html	none)	Chrome 159: counter()'s and counters()' style none read, as CSS 2 has it (css.library 1.41 follows it)
+css/css-text/parsing/text-autospace-computed.html	*	Chrome 159: text-autospace of normal and no-autospace alone, no-autospace at first (css.library 1.43 follows it)
+css/css-text/parsing/text-autospace-valid.html	*	Chrome 159: text-autospace of normal and no-autospace alone (css.library 1.43 follows it)
 css/css-inline/parsing/vertical-align-valid.html	*	not every browser: vertical-align as a shorthand of baseline-source, alignment-baseline and baseline-shift
 css/css-fonts/parsing/font-synthesis-valid.html	oblique-only	not every browser: font-synthesis' oblique-only
 css/css-fonts/parsing/font-synthesis-style-valid.html	oblique-only	not every browser: font-synthesis' oblique-only
@@ -65,7 +67,7 @@ css/css-images/parsing/image-function-valid.html	cross-fade(	not every browser: 
 css/css-images/parsing/image-function-valid.html	image(url(	not every browser: image() of a picture
 css/css-masking/parsing/clip-path-half-border-box-valid.html	*	not every browser: half-border-box
 css/css-borders/border-width-hairline.html	*	not every browser: hairline
-css/css-backgrounds/parsing/background-clip-valid.html	border-area	not every browser: background-clip: border-area
+css/css-backgrounds/parsing/background-clip-valid.html	border-area text	background-clip: border-area text, the union, has no BackgroundClip value (r35 proposal: border_area_text)
 css/css-backgrounds/parsing/background-position-x-valid.html	x-start	not every browser: background-position-x's x-start and x-end
 css/css-backgrounds/parsing/background-position-x-valid.html	x-end	not every browser: background-position-x's x-start and x-end
 css/css-backgrounds/parsing/background-position-y-valid.html	y-start	not every browser: background-position-y's y-start and y-end
@@ -175,8 +177,8 @@ css/css-values/viewport-units-scrollbars-compute.html	needs_layout	needs layout 
 
 # Not every browser, in the computed values.
 css/css-color/parsing/opacity-auto-computed.tentative.html	auto	not every browser: opacity: auto
-css/css-backgrounds/parsing/background-clip-computed.html	border-area	not every browser: background-clip: border-area
-css/css-backgrounds/parsing/background-computed.html	border-area	not every browser: background-clip: border-area
+css/css-backgrounds/parsing/background-clip-computed.html	border-area text	background-clip: border-area text, the union, has no BackgroundClip value (r35 proposal: border_area_text)
+css/css-backgrounds/parsing/background-computed.html	border-area text	background-clip: border-area text, the union, has no BackgroundClip value (r35 proposal: border_area_text)
 css/css-backgrounds/parsing/background-position-x-computed.html	x-start	not every browser: background-position-x's x-start and x-end
 css/css-backgrounds/parsing/background-position-x-computed.html	x-end	not every browser: background-position-x's x-start and x-end
 css/css-backgrounds/parsing/background-position-y-computed.html	y-start	not every browser: background-position-y's y-start and y-end
@@ -204,9 +206,6 @@ css/css-overflow/parsing/scroll-buttons-valid.html	*	not every browser: ::scroll
 
 # The layout's properties (css.library 1.7), what they do not take yet.
 css/css-flexbox/parsing/flex-computed.html	cqw	row 13: container units
-css/css-flexbox/balance/flex-flow-valid.html	*	not every browser: flex-wrap: balance
-css/css-flexbox/balance/flex-wrap-computed.html	*	not every browser: flex-wrap: balance
-css/css-flexbox/balance/flex-wrap-valid.html	*	not every browser: flex-wrap: balance
 css/css-flexbox/parsing/flex-basis-stretch-function.html	stretch(	not every browser: stretch()
 css/css-shapes/parsing/shape-outside-half-border-box-valid.html	*	not every browser: half-border-box
 css/css-shapes/parsing/shape-outside-computed.html	path(	row 6: path() written as CSS Shapes normalizes its data
@@ -283,3 +282,7 @@ css/css-anchor-position/position-anchor-match-parent.html	*	Chrome 159: position
 css/css-forms/parsing/checkmark-pseudo-element.html	*	customizable select: ::checkmark, which css.library does not read yet (round 33's proposal P11)
 css/css-forms/parsing/picker-icon-pseudo-element.html	*	customizable select: ::picker-icon, which css.library does not read yet (round 33's proposal P11)
 css/css-forms/parsing/picker-select-pseudo-element.html	*	customizable select: ::picker(select), which css.library does not read yet (round 33's proposal P11)
+
+# css.library 1.43: the test sets Ahem, whose ch is an em; the host tests
+# have no fonts, so ch is half an em (CSS Values 4 §6.1.1's fallback).
+css/css-text-decor/parsing/text-decoration-inset-computed.html	1ch	the host tests have no fonts: ch is half an em, not Ahem's em

@@ -614,6 +614,11 @@ pub const Box = struct {
     /// box, and its last's; null without a line.
     first_baseline: ?i32 = null,
     last_baseline: ?i32 = null,
+    /// An orthogonal flow's first and last baselines, which it has none
+    /// of across its parent's lines (`frame.layoutFramed`): from its
+    /// border box's block-start side, in its own frame - what a column
+    /// flex container's items align by (since 1.73).
+    own_baselines: [2]?i32 = .{ null, null },
     /// What a MathML box draws besides its text and its CSS paint: bars,
     /// glyphs of an operator stretched (`math/marks.zig`, since 1.53).
     marks: []const math_marks.Mark = &.{},
@@ -944,6 +949,13 @@ pub const Face = struct {
     metrics: seam.Metrics,
     /// The em, in 64ths.
     size: i32,
+    /// `line-height: normal` where it is not its metrics' (64ths; 0 for
+    /// theirs): a face `text-fit` scales its font's at the size it was
+    /// laid out at, scaled (`flow.Layout.face`, since 1.73).
+    normal: i32 = 0,
+    /// For such a face: the face it scales, and by how much.
+    fit_from: ?*const Face = null,
+    fit: f32 = 1,
     /// The features it was opened with, where they are not its font
     /// group's own (`flow.Layout.variant`): kept while it is open, as the
     /// seam may read them as long. Since 1.34.

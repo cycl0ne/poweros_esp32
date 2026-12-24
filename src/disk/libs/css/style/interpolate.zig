@@ -88,7 +88,14 @@ fn listItem(comptime P: type) ?type {
 
 /// A struct's fields as they are mixed: one alone, or a count and the
 /// list after it.
-const Entry = struct { name: []const u8, list: ?[]const u8 = null };
+const Entry = struct {
+    name: []const u8,
+    list: ?[]const u8 = null,
+    /// How many items each the count counts: two for a shape's points,
+    /// an x and a y each (since 1.43; one before, which mixed and kept
+    /// half of them).
+    per: u32 = 1,
+};
 
 fn planOf(comptime T: type) []const Entry {
     comptime {
@@ -99,7 +106,8 @@ fn planOf(comptime T: type) []const Entry {
         while (i < fields.len) : (i += 1) {
             const f = fields[i];
             if (f.type == u32 and i + 1 < fields.len and listItem(fields[i + 1].type) != null) {
-                list = list ++ &[_]Entry{.{ .name = f.name, .list = fields[i + 1].name }};
+                const per: u32 = if (T == css.ShapeOutside and std.mem.eql(u8, f.name, "point_count")) 2 else 1;
+                list = list ++ &[_]Entry{.{ .name = f.name, .list = fields[i + 1].name, .per = per }};
                 i += 1;
             } else list = list ++ &[_]Entry{.{ .name = f.name }};
         }
@@ -144,10 +152,25 @@ fn Ops(comptime T: type) type {
                     return all_smooth;
                 },
                 .@"struct" => |s| if (s.layout != .@"packed") {
+                    // `text-fit` flips half way, as Chrome 159 animates
+                    // it (1.43).
+                    if (T == css.TextFit) {
+                        out.* = if (p < 0.5) x.* else y.*;
+                        return false;
+                    }
                     if (T == css.Colour) return mixColour(out, x, y, p);
                     if (T == css.LengthPercentage) return mixLength(out, x, y, p);
                     if (comptime isIndividual(T)) return mixIndividual(T, out, x, y, p);
                     if (comptime isGapList(T)) return mixGapList(T, b, out, x, y, p);
+                    if (T == css.ShapeOutside and x.kind == .path and y.kind == .path) return mixPath(b, out, x, y, p);
+                    if (T == css.ShapeOutside and x.kind == y.kind and !givenAlike(x, y)) {
+                        var xs = x.*;
+                        var ys = y.*;
+                        makeGivenAlike(&xs, &ys);
+                        const mixed = try Ops(T).mix(b, out, &xs, &ys, p);
+                        if (!mixed) out.* = if (p < 0.5) x.* else y.*;
+                        return mixed;
+                    }
                     if (@hasField(T, "kind") and x.kind != y.kind) {
                         out.* = if (p < 0.5) x.* else y.*;
                         return false;
@@ -157,7 +180,9 @@ fn Ops(comptime T: type) type {
                     @setEvalBranchQuota(100_000);
                     inline for (comptime planOf(T)) |e| {
                         if (e.list) |l| {
-                            all_smooth = try mixList(@typeInfo(@FieldType(T, l)).optional.child, b, &@field(result, e.name), &@field(result, l), @field(x.*, e.name), @field(x.*, l), @field(y.*, e.name), @field(y.*, l), p) and all_smooth;
+                            var count: u32 = 0;
+                            all_smooth = try mixList(@typeInfo(@FieldType(T, l)).optional.child, b, &count, &@field(result, l), @field(x.*, e.name) * e.per, @field(x.*, l), @field(y.*, e.name) * e.per, @field(y.*, l), p) and all_smooth;
+                            @field(result, e.name) = count / e.per;
                         } else {
                             all_smooth = try Ops(@FieldType(T, e.name)).mix(b, &@field(result, e.name), &@field(x.*, e.name), &@field(y.*, e.name), p) and all_smooth;
                         }
@@ -190,7 +215,7 @@ fn Ops(comptime T: type) type {
                     return true;
                 },
                 .@"struct" => |s| if (s.layout != .@"packed") {
-                    if (T == css.Colour) return false;
+                    if (T == css.Colour or T == css.TextFit) return false;
                     if (T == css.LengthPercentage) return addLength(out, beneath);
                     if (comptime isIndividual(T)) return addIndividual(T, out, beneath, accumulate);
                     if (@hasField(T, "kind") and out.kind != beneath.kind) return false;
@@ -198,7 +223,7 @@ fn Ops(comptime T: type) type {
                     inline for (comptime planOf(T)) |e| {
                         if (e.list) |l| {
                             if (@field(sum, e.name) != @field(beneath.*, e.name)) return false;
-                            if (!sameItems(@typeInfo(@FieldType(T, l)).optional.child, @field(sum, e.name), @field(sum, l), @field(beneath.*, l))) return false;
+                            if (!sameItems(@typeInfo(@FieldType(T, l)).optional.child, @field(sum, e.name) * e.per, @field(sum, l), @field(beneath.*, l))) return false;
                         } else if (!try Ops(@FieldType(T, e.name)).add(b, &@field(sum, e.name), &@field(beneath.*, e.name), accumulate)) return false;
                     }
                     out.* = sum;
@@ -221,7 +246,7 @@ fn Ops(comptime T: type) type {
                     return true;
                 },
                 .@"struct" => |s| {
-                    if (s.layout == .@"packed") return false;
+                    if (s.layout == .@"packed" or T == css.TextFit) return false;
                     if (T == css.Colour) return true;
                     if (T == css.LengthPercentage) return x.kind != .expression and y.kind != .expression;
                     if (comptime isIndividual(T)) {
@@ -229,11 +254,18 @@ fn Ops(comptime T: type) type {
                         return mixIndividual(T, &out, x, y, 0.5);
                     }
                     if (comptime isGapList(T)) return gapListMixes(T, x, y);
+                    if (T == css.ShapeOutside and x.kind == .path and y.kind == .path) return pathsMix(x, y);
+                    if (T == css.ShapeOutside and x.kind == y.kind and !givenAlike(x, y)) {
+                        var xs = x.*;
+                        var ys = y.*;
+                        makeGivenAlike(&xs, &ys);
+                        return Ops(T).mixes(&xs, &ys);
+                    }
                     if (@hasField(T, "kind") and x.kind != y.kind) return false;
                     @setEvalBranchQuota(100_000);
                     inline for (comptime planOf(T)) |e| {
                         if (e.list) |l| {
-                            if (!smoothList(@typeInfo(@FieldType(T, l)).optional.child, @field(x.*, e.name), @field(x.*, l), @field(y.*, e.name), @field(y.*, l))) return false;
+                            if (!smoothList(@typeInfo(@FieldType(T, l)).optional.child, @field(x.*, e.name) * e.per, @field(x.*, l), @field(y.*, e.name) * e.per, @field(y.*, l))) return false;
                         } else if (!Ops(@FieldType(T, e.name)).mixes(&@field(x.*, e.name), &@field(y.*, e.name))) return false;
                     }
                     return true;
@@ -263,8 +295,8 @@ fn Ops(comptime T: type) type {
                     @setEvalBranchQuota(100_000);
                     inline for (comptime planOf(T)) |e| {
                         if (e.list) |l| {
-                            const n = @field(x.*, e.name);
-                            if (n != @field(y.*, e.name)) return false;
+                            const n = @field(x.*, e.name) * e.per;
+                            if (n != @field(y.*, e.name) * e.per) return false;
                             const xs = @field(x.*, l);
                             const ys = @field(y.*, l);
                             if (xs != ys) {
@@ -304,7 +336,7 @@ fn Ops(comptime T: type) type {
                         if (e.list) |l| {
                             const Item = @typeInfo(@typeInfo(@FieldType(T, l)).optional.child).pointer.child;
                             if (@field(v.*, l)) |items| {
-                                const n = @field(v.*, e.name);
+                                const n = @field(v.*, e.name) * e.per;
                                 const copied = try k.alloc(Item, @max(n, 1));
                                 @memcpy(copied[0..n], items[0..n]);
                                 for (copied[0..n]) |*item| if (!try Ops(Item).copy(k, item)) return false;
@@ -344,7 +376,7 @@ fn Ops(comptime T: type) type {
                     inline for (comptime planOf(T)) |e| {
                         if (e.list) |l| {
                             const Item = @typeInfo(@typeInfo(@FieldType(T, l)).optional.child).pointer.child;
-                            try keepList(Item, b, @field(v.*, e.name), &@field(v.*, l));
+                            try keepList(Item, b, @field(v.*, e.name) * e.per, &@field(v.*, l));
                         } else try Ops(@FieldType(T, e.name)).keepDeep(b, &@field(v.*, e.name));
                     }
                 },
@@ -358,6 +390,167 @@ fn Ops(comptime T: type) type {
             }
         }
     };
+}
+
+/// A path's data (`path()`) read a command at a time: its letter and
+/// its numbers - an arc's flags as the digit each is, which may stand
+/// without a separator -, the letter again where numbers go on past a
+/// command's (a moveto's then lineto's).
+const PathReader = struct {
+    text: []const u8,
+    at: usize = 0,
+    letter: u8 = 0,
+
+    const Command = struct { letter: u8, count: usize, numbers: [7]f64 };
+
+    fn countOf(letter: u8) ?usize {
+        return switch (std.ascii.toLower(letter)) {
+            'z' => 0,
+            'h', 'v' => 1,
+            'm', 'l', 't' => 2,
+            's', 'q' => 4,
+            'c' => 6,
+            'a' => 7,
+            else => null,
+        };
+    }
+
+    fn skip(r: *PathReader) void {
+        while (r.at < r.text.len and (std.ascii.isWhitespace(r.text[r.at]) or r.text[r.at] == ',')) r.at += 1;
+    }
+
+    fn number(r: *PathReader, flag: bool) ?f64 {
+        r.skip();
+        if (r.at >= r.text.len) return null;
+        if (flag) {
+            const c = r.text[r.at];
+            if (c != '0' and c != '1') return null;
+            r.at += 1;
+            return @floatFromInt(c - '0');
+        }
+        const start = r.at;
+        if (r.text[r.at] == '+' or r.text[r.at] == '-') r.at += 1;
+        var dot = false;
+        while (r.at < r.text.len) : (r.at += 1) {
+            const c = r.text[r.at];
+            if (std.ascii.isDigit(c)) continue;
+            if (c == '.' and !dot) {
+                dot = true;
+                continue;
+            }
+            if ((c == 'e' or c == 'E') and r.at > start) {
+                r.at += 1;
+                if (r.at < r.text.len and (r.text[r.at] == '+' or r.text[r.at] == '-')) r.at += 1;
+                while (r.at < r.text.len and std.ascii.isDigit(r.text[r.at])) r.at += 1;
+            }
+            break;
+        }
+        return std.fmt.parseFloat(f64, r.text[start..r.at]) catch null;
+    }
+
+    /// The next command; null at the end, or where the data is wrong
+    /// (`failed`).
+    fn next(r: *PathReader, failed: *bool) ?Command {
+        r.skip();
+        if (r.at >= r.text.len) return null;
+        const c = r.text[r.at];
+        if (countOf(c) != null) {
+            r.letter = c;
+            r.at += 1;
+        } else if (r.letter == 0 or r.letter == 'z' or r.letter == 'Z') {
+            failed.* = true;
+            return null;
+        } else if (r.letter == 'M') {
+            r.letter = 'L';
+        } else if (r.letter == 'm') {
+            r.letter = 'l';
+        }
+        var out = Command{ .letter = r.letter, .count = countOf(r.letter).?, .numbers = undefined };
+        for (0..out.count) |i| {
+            const flag = (out.letter == 'a' or out.letter == 'A') and (i == 3 or i == 4);
+            out.numbers[i] = r.number(flag) orelse {
+                failed.* = true;
+                return null;
+            };
+        }
+        return out;
+    }
+};
+
+/// Whether two `path()`s mix (`mixPath`): of one fill rule, their
+/// commands of one letter each.
+/// Whether two basic shapes of a kind both name, or both leave out,
+/// `inset()`'s rounded corners and a circle's or an ellipse's centre.
+fn givenAlike(x: *const css.ShapeOutside, y: *const css.ShapeOutside) bool {
+    return x.round_given == y.round_given and x.at_given == y.at_given;
+}
+
+/// Two basic shapes of a kind made to both name `inset()`'s rounded
+/// corners and a circle's or an ellipse's centre where one does: the
+/// other's are the defaults - square corners, the centre of the box -,
+/// as Blink mixes `inset(0px)` with `inset(20px round 20px)` (since 1.43;
+/// before they were flipped half way).
+fn makeGivenAlike(x: *css.ShapeOutside, y: *css.ShapeOutside) void {
+    if (x.round_given != y.round_given) {
+        const bare = if (x.round_given) y else x;
+        bare.round = .{ .{}, .{}, .{}, .{} };
+        x.round_given = true;
+        y.round_given = true;
+    }
+    if (x.at_given != y.at_given) {
+        const bare = if (x.at_given) y else x;
+        bare.at = (css.ShapeOutside{}).at;
+        x.at_given = true;
+        y.at_given = true;
+    }
+}
+
+fn pathsMix(x: *const css.ShapeOutside, y: *const css.ShapeOutside) bool {
+    if (x.fill_rule != y.fill_rule) return false;
+    var a = PathReader{ .text = std.mem.span(x.path orelse return false) };
+    var c = PathReader{ .text = std.mem.span(y.path orelse return false) };
+    var failed = false;
+    while (true) {
+        const one = a.next(&failed);
+        const two = c.next(&failed);
+        if (failed) return false;
+        if (one == null or two == null) return one == null and two == null;
+        if (one.?.letter != two.?.letter) return false;
+    }
+}
+
+/// Two `path()`s mixed number by number where their commands pair up
+/// (`pathsMix`), an arc's flags flipped half way, as Blink's
+/// `SVGPathBlender` blends two of one form (css.library 1.43): written
+/// again as path data.
+fn mixPath(b: *Builder, out: *css.ShapeOutside, x: *const css.ShapeOutside, y: *const css.ShapeOutside, p: f64) Error!bool {
+    if (!pathsMix(x, y)) {
+        out.* = if (p < 0.5) x.* else y.*;
+        return false;
+    }
+    const xt = std.mem.span(x.path.?);
+    const yt = std.mem.span(y.path.?);
+    // A number written takes at most 32 characters.
+    const room = b.context.memory.alloc(u8, (xt.len + yt.len) * 34 + 16) orelse return error.OutOfMemory;
+    defer b.context.memory.free(u8, room);
+    var w: std.Io.Writer = .fixed(room);
+    var a = PathReader{ .text = xt };
+    var c = PathReader{ .text = yt };
+    var failed = false;
+    while (a.next(&failed)) |one| {
+        const two = c.next(&failed).?;
+        w.writeByte(if (one.letter == 'z') 'Z' else one.letter) catch unreachable;
+        for (0..one.count) |i| {
+            const flag = (one.letter == 'a' or one.letter == 'A') and (i == 3 or i == 4);
+            const v: f32 = if (flag) @floatCast(if (p < 0.5) one.numbers[i] else two.numbers[i]) else @floatCast(lerp(one.numbers[i], two.numbers[i], p));
+            w.print(" {d}", .{v}) catch unreachable;
+        }
+        w.writeByte(' ') catch unreachable;
+    }
+    var result = x.*;
+    result.path = try computed.keep(b, std.mem.trimEnd(u8, w.buffered(), " "));
+    out.* = result;
+    return true;
 }
 
 /// A list's items kept again in the cascade's memory, each with its
@@ -387,7 +580,10 @@ fn mixColour(out: *css.Colour, x: *const css.Colour, y: *const css.Colour, at: f
     const c = computed.toColour(y.*);
     const method = colour.Method{ .space = if (x.legacy and y.legacy) .srgb else .oklab };
     const shares = [2]?f64{ (1 - p) * 100, p * 100 };
-    const mixed = colour.mix(&.{ a, c }, &shares, method);
+    var mixed = colour.mix(&.{ a, c }, &shares, method);
+    // Two legacy colours mixed in sRGB are one too: Chrome 159 writes
+    // a transition's or an animation's colour back as `rgb()` (1.43).
+    if (method.space == .srgb) mixed.legacy = true;
     out.* = computed.fromColour(mixed);
     return true;
 }
@@ -402,6 +598,10 @@ fn mixLength(out: *css.LengthPercentage, x: *const css.LengthPercentage, y: *con
         .percent = @floatCast(lerp(x.percent, y.percent, p)),
         .kind = if (x.kind == y.kind) x.kind else .both,
     };
+    // A sum whose length came to nothing a percentage alone, as Chrome
+    // 159 gives it - `0px` to `100%` half way `50%`, `calc(0% + 5px)`
+    // kept (since 1.43).
+    if (out.kind == .both and out.px == 0) out.* = .{ .percent = out.percent, .kind = .percentage };
     return true;
 }
 
@@ -1024,6 +1224,10 @@ fn composeRange(group: Group, b: *Builder, under: *const anyopaque, offset: usiz
 
 fn composeIn(comptime G: type, b: *Builder, out: *G, ug: *const G, offset: usize, size: usize, accumulate: bool) Error!void {
     @setEvalBranchQuota(100_000);
+    // Each field's adding in a frame of its own, not all of the group's
+    // in this one: their copies of the values - two shapes of a box's
+    // `border-shape`, lists of 64 items - would make it many kilobytes
+    // (programs run on 32 KB stacks).
     inline for (comptime planOf(G)) |e| {
         const at = @offsetOf(G, e.name);
         const F = @FieldType(G, e.name);
@@ -1031,21 +1235,21 @@ fn composeIn(comptime G: type, b: *Builder, out: *G, ug: *const G, offset: usize
             // A struct of the group's the slot is in (an axis's rules
             // in the gaps group, 1.42): its fields, as the slot's.
             if (offset < at + @sizeOf(F) and offset + size > at) {
-                try composeIn(F, b, &@field(out.*, e.name), &@field(ug.*, e.name), offset -| at, size, accumulate);
+                try @call(.never_inline, composeIn, .{ F, b, &@field(out.*, e.name), &@field(ug.*, e.name), offset -| at, size, accumulate });
             }
         } else if (comptime e.list == null and @typeInfo(F) == .array) {
             const C = @typeInfo(F).array.child;
             for (0..@typeInfo(F).array.len) |i| {
                 const item_at = at + i * @sizeOf(C);
                 if (item_at >= offset and item_at < offset + size) {
-                    _ = try Ops(C).add(b, &@field(out.*, e.name)[i], &@field(ug.*, e.name)[i], accumulate);
+                    _ = try @call(.never_inline, Ops(C).add, .{ b, &@field(out.*, e.name)[i], &@field(ug.*, e.name)[i], accumulate });
                 }
             }
         } else if (at >= offset and at < offset + size) {
             if (e.list) |l| {
-                try composeList(@typeInfo(@FieldType(G, l)).optional.child, b, &@field(out.*, e.name), &@field(out.*, l), @field(ug.*, e.name), @field(ug.*, l), accumulate);
+                try @call(.never_inline, composeList, .{ @typeInfo(@FieldType(G, l)).optional.child, b, &@field(out.*, e.name), &@field(out.*, l), @field(ug.*, e.name), @field(ug.*, l), accumulate });
             } else {
-                _ = try Ops(F).add(b, &@field(out.*, e.name), &@field(ug.*, e.name), accumulate);
+                _ = try @call(.never_inline, Ops(F).add, .{ b, &@field(out.*, e.name), &@field(ug.*, e.name), accumulate });
             }
         }
     }
@@ -1067,9 +1271,16 @@ fn composeList(comptime P: type, b: *Builder, count: *u32, items: *?P, un: u32, 
         }
         return;
     }
-    var room: [most_items]Item = undefined;
+    if (n + (if (joined and !accumulate) un else 0) > most_items) return;
+    // Room for the list on the stack for small items, else in the
+    // cascade's memory, given back once the list is kept (`keepSlice`
+    // copies it): 64 transforms would make the frame 7.5 KB (programs
+    // run on 32 KB stacks).
+    const small = @sizeOf(Item) * most_items <= 2048;
+    var stack_room: [if (small) most_items else 0]Item = undefined;
+    const room: []Item = if (small) &stack_room else b.context.memory.alloc(Item, most_items) orelse return error.OutOfMemory;
+    defer if (!small) b.context.memory.free(Item, room);
     if (joined and !accumulate) {
-        if (n + un > most_items) return;
         @memcpy(room[0..un], us.?[0..un]);
         @memcpy(room[un..][0..n], items.*.?[0..n]);
         count.* = n + un;

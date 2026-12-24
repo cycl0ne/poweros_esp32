@@ -328,7 +328,199 @@ pub const Fonts = struct {
         /// character is then sorted by its character map's glyph across
         /// (since 1.67).
         along: ?*const fn (context: *anyopaque, font: *anyopaque, char: u32, down: bool, alone: bool, out: *Along) bool = null,
+        /// Where the ink of `text` drawn in `font` with `spacing` - from
+        /// the left, read from right to left where `rtl` - crosses the
+        /// band `top` to `bottom` below the baseline (64ths, less than 0
+        /// above it), as Skia's `SkTextBlob::getIntercepts` finds it for
+        /// Blink's `text-decoration-skip-ink`: for each glyph laid as
+        /// it is drawn, in the font that draws it, the span across from
+        /// the leftmost to the rightmost place its outline's segments
+        /// cross the band's edges or have a point - an end or a control
+        /// point - inside it (`interceptOf`); into `out`, in 64ths from
+        /// the text's left, as many as there is room for: how many that
+        /// is. The text laid out from `fraction` 64ths past a whole
+        /// pixel, where its left stands on the page, its glyphs on the
+        /// pixels they are drawn on. Null where the seam tells none: no
+        /// line skips any ink (since 1.73).
+        intercepts: ?*const fn (context: *anyopaque, font: *anyopaque, text: []const u8, spacing: Spacing, rtl: bool, fraction: i32, top: i32, bottom: i32, out: []Span) usize = null,
     };
+
+    /// A span across a text (`VTable.intercepts`), in 64ths from its
+    /// left.
+    pub const Span = struct { from: i32, to: i32 };
+
+    /// Where the ink of `text` crosses the band `top` to `bottom` below
+    /// its baseline (`VTable.intercepts`) - a band of no height where
+    /// they are one, which its edge alone crosses -, into `out`: how
+    /// many spans.
+    pub fn intercepts(f: Fonts, font: *anyopaque, text: []const u8, spacing: Spacing, rtl: bool, fraction: i32, top: i32, bottom: i32, out: []Span) usize {
+        const find = f.vtable.intercepts orelse return 0;
+        if (text.len == 0 or out.len == 0 or bottom < top) return 0;
+        return @min(find(f.context, font, text, spacing, rtl, @mod(fraction, unit), top, bottom, out), out.len);
+    }
+
+    /// The span across in which a glyph's outline crosses a band, as
+    /// Skia's `SkGlyph::ensureIntercepts` finds it: its segments - vector
+    /// verbs and their points, in the font's units, y up - scaled by
+    /// `scale` pixels a unit, the glyph's origin `x` pixels right and
+    /// `up` pixels above the baseline; the band `top` to `bottom` pixels
+    /// below the baseline. Each line's and curve's crossings of the
+    /// band's two edges, and each of its points - ends and control
+    /// points - strictly inside it, widen the span. Null where the glyph
+    /// does not reach the band.
+    pub fn interceptOf(verbs: []const u8, points: []const vector.Point, scale: f32, x: f32, up: f32, top: f32, bottom: f32) ?[2]f32 {
+        var span: [2]f32 = .{ std.math.floatMax(f32), -std.math.floatMax(f32) };
+        var p: usize = 0;
+        var last: [2]f32 = .{ 0, 0 };
+        var start: [2]f32 = .{ 0, 0 };
+        const at = struct {
+            fn pt(q: vector.Point, s: f32, dx: f32, dy: f32) [2]f32 {
+                // Skia's glyph paths are y down.
+                return .{ q.x * s + dx, -(q.y * s + dy) };
+            }
+        };
+        for (verbs) |verb| {
+            switch (verb) {
+                vector.SEG_MOVE => {
+                    if (p >= points.len) return null;
+                    last = at.pt(points[p], scale, x, up);
+                    start = last;
+                    p += 1;
+                },
+                vector.SEG_LINE => {
+                    if (p >= points.len) return null;
+                    const q = at.pt(points[p], scale, x, up);
+                    p += 1;
+                    crossSegment(&span, &.{ last, q }, top, bottom);
+                    last = q;
+                },
+                vector.SEG_QUAD => {
+                    if (p + 1 >= points.len) return null;
+                    const c = at.pt(points[p], scale, x, up);
+                    const q = at.pt(points[p + 1], scale, x, up);
+                    p += 2;
+                    crossSegment(&span, &.{ last, c, q }, top, bottom);
+                    last = q;
+                },
+                vector.SEG_CUBIC => {
+                    if (p + 2 >= points.len) return null;
+                    const c1 = at.pt(points[p], scale, x, up);
+                    const c2 = at.pt(points[p + 1], scale, x, up);
+                    const q = at.pt(points[p + 2], scale, x, up);
+                    p += 3;
+                    crossSegment(&span, &.{ last, c1, c2, q }, top, bottom);
+                    last = q;
+                },
+                vector.SEG_CLOSE => {
+                    // The contour closed by a line back to its start, as
+                    // a path's iterator gives it.
+                    if (last[0] != start[0] or last[1] != start[1]) crossSegment(&span, &.{ last, start }, top, bottom);
+                    last = start;
+                },
+                else => return null,
+            }
+        }
+        if (!(span[0] < span[1])) return null;
+        return span;
+    }
+
+    /// A segment of degree 1 to 3 (`pts`, y down) widening `span` where
+    /// it crosses the edges `top` and `bottom` or has a point strictly
+    /// between them (`interceptOf`).
+    fn crossSegment(span: *[2]f32, pts: []const [2]f32, top: f32, bottom: f32) void {
+        for (pts) |q| {
+            if (top < q[1] and q[1] < bottom) widen(span, q[0]);
+        }
+        for ([2]f32{ top, bottom }) |edge| {
+            switch (pts.len) {
+                2 => {
+                    const t = (edge - pts[0][1]) / (pts[1][1] - pts[0][1]);
+                    if (0 <= t and t < 1) widen(span, pts[0][0] + t * (pts[1][0] - pts[0][0]));
+                },
+                3 => {
+                    // y(t) = a t² + b t + c.
+                    const y0: f64 = pts[0][1];
+                    const y1: f64 = pts[1][1];
+                    const y2: f64 = pts[2][1];
+                    const a = y0 - 2 * y1 + y2;
+                    const b = 2 * (y1 - y0);
+                    const c = y0 - edge;
+                    var roots: [2]f64 = undefined;
+                    const n = quadRoots(a, b, c, &roots);
+                    for (roots[0..n]) |t| {
+                        const u = 1 - t;
+                        widen(span, @floatCast(u * u * pts[0][0] + 2 * u * t * pts[1][0] + t * t * pts[2][0]));
+                    }
+                },
+                else => {
+                    // The cubic's crossings, found on each of 16 pieces
+                    // where y passes the edge, by halving.
+                    const ys = [4]f64{ pts[0][1], pts[1][1], pts[2][1], pts[3][1] };
+                    const xs = [4]f64{ pts[0][0], pts[1][0], pts[2][0], pts[3][0] };
+                    const pieces = 16;
+                    var t0: f64 = 0;
+                    var v0 = cubicAt(ys, 0) - edge;
+                    for (1..pieces + 1) |i| {
+                        const t1 = @as(f64, @floatFromInt(i)) / pieces;
+                        const v1 = cubicAt(ys, t1) - edge;
+                        if (v0 == 0) {
+                            widen(span, @floatCast(cubicAt(xs, t0)));
+                        } else if ((v0 < 0) != (v1 < 0) and v1 != 0) {
+                            var lo = t0;
+                            var hi = t1;
+                            var vlo = v0;
+                            for (0..40) |_| {
+                                const mid = (lo + hi) / 2;
+                                const vm = cubicAt(ys, mid) - edge;
+                                if ((vm < 0) == (vlo < 0)) {
+                                    lo = mid;
+                                    vlo = vm;
+                                } else hi = mid;
+                            }
+                            widen(span, @floatCast(cubicAt(xs, (lo + hi) / 2)));
+                        }
+                        t0 = t1;
+                        v0 = v1;
+                    }
+                },
+            }
+        }
+    }
+
+    fn cubicAt(v: [4]f64, t: f64) f64 {
+        const u = 1 - t;
+        return u * u * u * v[0] + 3 * u * u * t * v[1] + 3 * u * t * t * v[2] + t * t * t * v[3];
+    }
+
+    /// The roots of a t² + b t + c in [0, 1].
+    fn quadRoots(a: f64, b: f64, c: f64, out: *[2]f64) usize {
+        var n: usize = 0;
+        if (@abs(a) < 1e-12) {
+            if (@abs(b) < 1e-12) return 0;
+            const t = -c / b;
+            if (t >= 0 and t <= 1) {
+                out[0] = t;
+                n = 1;
+            }
+            return n;
+        }
+        const d = b * b - 4 * a * c;
+        if (d < 0) return 0;
+        const r = @sqrt(d);
+        for ([2]f64{ (-b - r) / (2 * a), (-b + r) / (2 * a) }) |t| {
+            if (t >= 0 and t <= 1 and n < 2) {
+                if (n == 1 and t == out[0]) continue;
+                out[n] = t;
+                n += 1;
+            }
+        }
+        return n;
+    }
+
+    fn widen(span: *[2]f32, x: f32) void {
+        span[0] = @min(span[0], x);
+        span[1] = @max(span[1], x);
+    }
 
     /// The ideographs a character `VTable.along` sorts is shaped after,
     /// the first its font has: a run of punctuation alone is of no

@@ -100,7 +100,7 @@ const left = box_mod.left;
 
 /// The physical side each side of frame `f` is: its top (block-start),
 /// right (line-right), bottom (block-end) and left (line-left).
-fn sidesOf(f: Frame) [4]usize {
+pub fn sidesOf(f: Frame) [4]usize {
     return switch (f) {
         .horizontal => .{ top, right, bottom, left },
         .rl => .{ right, bottom, left, top },
@@ -535,6 +535,7 @@ pub fn layoutFramed(l: *Layout, b: *Box, cb: flow.Containing, outer: Frame) Erro
         // its parent's lines - what aligns it makes one of its edges (CSS
         // Writing Modes 3's 4.3).
         std.mem.swap(i32, &b.width, &b.height);
+        b.own_baselines = .{ b.first_baseline, b.last_baseline };
         b.first_baseline = null;
         b.last_baseline = null;
         acrossOuter(b, cb);

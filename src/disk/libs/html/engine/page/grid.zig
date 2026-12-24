@@ -2930,8 +2930,9 @@ fn offsetOf(a: Alignment, free: i32) i32 {
 }
 
 /// The container's baselines (§10.8): its first row's items aligned by
-/// their first baselines, else the first of its items in that row; its
-/// last row's aligned by their last, else the last there - one made up
+/// their first baselines, else by their last, else the first of its
+/// items in that row; its last row's aligned by their last, else by their
+/// first, else the last there - one made up
 /// of an item's border box where it has none (`box.madeUpBaseline`: its
 /// middle in a column set on its middle line, since 1.38).
 fn baselines(g: *Grid) void {
@@ -2949,10 +2950,16 @@ fn baselines(g: *Grid) void {
     }
     var first: ?*const Item = null;
     var first_aligned: ?*const Item = null;
+    var first_other: ?*const Item = null;
     var last: ?*const Item = null;
     var last_aligned: ?*const Item = null;
+    var last_other: ?*const Item = null;
     for (items) |*it| {
         if (it.virtual != null) continue;
+        // One aligned by its last baseline is aligned in the row it ends
+        // in, by its first in the row it begins in.
+        if (it.align_y.place == .last_baseline and it.end(row) == first_row +| 1 and first_other == null) first_other = it;
+        if (it.align_y.place == .baseline and it.start[row] == last_row -| 1 and last_other == null) last_other = it;
         if (it.start[row] == first_row) {
             if (it.align_y.place == .baseline and first_aligned == null) first_aligned = it;
             if (first == null or it.start[column] < first.?.start[column]) first = it;
@@ -2962,6 +2969,12 @@ fn baselines(g: *Grid) void {
             if (last == null or it.start[column] >= last.?.start[column]) last = it;
         }
     }
+    // Items aligned by their other baselines in the first or the last
+    // row before the first or the last item there: Chrome 159 gives a
+    // grid whose last row's items align by their first baselines its last
+    // baseline from theirs (flex-align-baseline-grid-001; since 1.73).
+    if (first_aligned == null) first_aligned = first_other;
+    if (last_aligned == null) last_aligned = last_other;
     if (first_aligned orelse first) |it| {
         const c = it.box;
         box.first_baseline = c.y +| (c.first_baseline orelse box_mod.madeUpBaseline(box, c));

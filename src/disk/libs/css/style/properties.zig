@@ -124,6 +124,8 @@ const border_widths = sideNames("border-", "-width");
 const border_styles = sideNames("border-", "-style");
 const border_colours = sideNames("border-", "-color");
 const radii: []const []const u8 = &.{ "border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius" };
+/// The corners' shapes, in the radii's order (1.43).
+const corner_shapes: []const []const u8 = &.{ "corner-top-left-shape", "corner-top-right-shape", "corner-bottom-right-shape", "corner-bottom-left-shape" };
 const sizes: []const []const u8 = &.{ "width", "height" };
 const min_sizes: []const []const u8 = &.{ "min-width", "min-height" };
 const max_sizes: []const []const u8 = &.{ "max-width", "max-height" };
@@ -316,6 +318,9 @@ pub const table = [_]Property{
     long("text-decoration-style", false, "solid", "solid | double | dotted | dashed | wavy"),
     long("text-decoration-color", false, "currentcolor", "<color>"),
     long("text-decoration-thickness", false, "auto", "auto | from-font | <length-percentage>"),
+    // CSS Text Decoration 4's `text-decoration-inset` (1.43), not
+    // inherited; Chrome 159 rejects `auto auto` and `5px auto`.
+    long("text-decoration-inset", false, "0px", "<length-percentage>{1,2} | auto"),
     long("text-decoration-skip-ink", true, "auto", "auto | none | all"),
     long("text-underline-offset", true, "auto", "auto | <length-percentage>"),
     long("text-underline-position", true, "auto", "auto | [ from-font | under ] || [ left | right ]"),
@@ -404,7 +409,11 @@ pub const table = [_]Property{
     // Alignment 3): row 7. A legacy flex box's direction for
     // `-webkit-line-clamp` (CSS Overflow 4 §4.2).
     long("flex-direction", false, "row", "row | row-reverse | column | column-reverse"),
-    long("flex-wrap", false, "nowrap", "nowrap | wrap | wrap-reverse"),
+    // CSS Flexbox 2's `balance` (1.43), which wraps - `wrap` with it
+    // said nothing more -; `flex-line-count` not inherited, as Chrome 159
+    // reads them.
+    long("flex-wrap", false, "nowrap", "nowrap | [ wrap | wrap-reverse ] || balance"),
+    long("flex-line-count", false, "1", "<integer [1,∞]>"),
     long("flex-grow", false, "0", "<number [0,∞]>"),
     long("flex-shrink", false, "1", "<number [0,∞]>"),
     long("flex-basis", false, "auto", "content | <'width'>"),
@@ -608,6 +617,14 @@ pub const table = [_]Property{
     // and `distribute`, which Chrome 159 reads as `inter-character` and
     // so writes back and computes (`legacyAlias`).
     long("text-justify", true, "auto", "auto | none | inter-word | inter-character | distribute"),
+    // CSS Text 4's `text-autospace` (1.43), inherited, as Chrome 159
+    // reads it: `normal` and `no-autospace` alone - not `auto`, the
+    // `ideograph-*` keywords, `punctuation`, `insert` nor `replace` -,
+    // `no-autospace` at first though the draft says `normal`.
+    long("text-autospace", true, "no-autospace", "normal | no-autospace"),
+    // CSS Text 5's `text-fit` (1.43), inherited, as Chrome 159 reads it:
+    // `grow` or `shrink`, how, and how far at most; not a method alone.
+    long("text-fit", true, "none", "none | [ grow | shrink ] [ consistent | per-line | per-line-all ]? <percentage [0,∞]>?"),
     // CSS Multi-column Layout 2's (1.34): how high the columns are, and
     // whether more than fit go in rows below.
     long("column-height", false, "auto", "auto | <length [0,∞]>"),
@@ -662,6 +679,20 @@ pub const table = [_]Property{
     long("column-rule-visibility-items", false, "normal", "normal | all | around | between"),
     long("row-rule-visibility-items", false, "normal", "normal | all | around | between"),
     long("rule-overlap", false, "row-over-column", "row-over-column | column-over-row"),
+    // CSS Box 4's `margin-trim` (1.43), not inherited, as Chrome 159
+    // reads it: the block ends alone - `inline`, `inline-start` and
+    // `inline-end` are not read, with the others or alone.
+    long("margin-trim", false, "none", "none | block | [ block-start || block-end ]"),
+    // CSS Borders 4's corner shapes (1.43), not inherited, as Chrome 159
+    // reads them: each a keyword or `superellipse()`, computed to the
+    // latter's parameter.
+    long("corner-top-left-shape", false, "round", "<corner-shape-value>"),
+    long("corner-top-right-shape", false, "round", "<corner-shape-value>"),
+    long("corner-bottom-right-shape", false, "round", "<corner-shape-value>"),
+    long("corner-bottom-left-shape", false, "round", "<corner-shape-value>"),
+    // CSS Borders 4's `border-shape` (1.43), not inherited, as Chrome 159
+    // reads it: one or two basic shapes, each on a box.
+    long("border-shape", false, "none", "none | [ <basic-shape> <border-shape-box>? ]{1,2}"),
 
     // Logical properties (CSS Logical 1): each one of a physical set.
     logicalSides("margin-", "", "margin-top", margins)[0],
@@ -692,6 +723,10 @@ pub const table = [_]Property{
     logicalOf("border-start-end-radius", "border-top-left-radius", radii, .start_end),
     logicalOf("border-end-start-radius", "border-top-left-radius", radii, .end_start),
     logicalOf("border-end-end-radius", "border-top-left-radius", radii, .end_end),
+    logicalOf("corner-start-start-shape", "corner-top-left-shape", corner_shapes, .start_start),
+    logicalOf("corner-start-end-shape", "corner-top-left-shape", corner_shapes, .start_end),
+    logicalOf("corner-end-start-shape", "corner-top-left-shape", corner_shapes, .end_start),
+    logicalOf("corner-end-end-shape", "corner-top-left-shape", corner_shapes, .end_end),
     logicalOf("inline-size", "width", sizes, .inline_axis),
     logicalOf("block-size", "width", sizes, .block_axis),
     logicalOf("min-inline-size", "min-width", min_sizes, .inline_axis),
@@ -743,6 +778,18 @@ pub const table = [_]Property{
     short("container", "<'container-name'> [ / <'container-type'> ]?", &.{ "container-name", "container-type" }, .parts),
     // CSS Anchor Positioning 1's (1.42).
     short("position-try", "<'position-try-order'>? <'position-try-fallbacks'>", &.{ "position-try-order", "position-try-fallbacks" }, .parts),
+    // CSS Borders 4's (1.43): all four corners, two of a side - the
+    // physical ones left to right and top to bottom, the logical ones
+    // start to end -; Chrome 159 reads no `corner-start-shape`.
+    short("corner-shape", "<'corner-top-left-shape'>{1,4}", corner_shapes, .sides),
+    short("corner-top-shape", "<'corner-top-left-shape'>{1,2}", &.{ "corner-top-left-shape", "corner-top-right-shape" }, .pair),
+    short("corner-right-shape", "<'corner-top-left-shape'>{1,2}", &.{ "corner-top-right-shape", "corner-bottom-right-shape" }, .pair),
+    short("corner-bottom-shape", "<'corner-top-left-shape'>{1,2}", &.{ "corner-bottom-left-shape", "corner-bottom-right-shape" }, .pair),
+    short("corner-left-shape", "<'corner-top-left-shape'>{1,2}", &.{ "corner-top-left-shape", "corner-bottom-left-shape" }, .pair),
+    short("corner-block-start-shape", "<'corner-top-left-shape'>{1,2}", &.{ "corner-start-start-shape", "corner-start-end-shape" }, .pair),
+    short("corner-block-end-shape", "<'corner-top-left-shape'>{1,2}", &.{ "corner-end-start-shape", "corner-end-end-shape" }, .pair),
+    short("corner-inline-start-shape", "<'corner-top-left-shape'>{1,2}", &.{ "corner-start-start-shape", "corner-end-start-shape" }, .pair),
+    short("corner-inline-end-shape", "<'corner-top-left-shape'>{1,2}", &.{ "corner-start-end-shape", "corner-end-end-shape" }, .pair),
     // `column-wrap` is reset to its initial value (Multi-column Layout 2).
     short("columns", "[ <'column-width'> || <'column-count'> ] [ / <'column-height'> ]?", &.{ "column-width", "column-count", "column-height", "column-wrap" }, .parts),
     // Lists of rules since 1.42 (CSS Gap Decorations 1): each rule's
@@ -1089,7 +1136,7 @@ const named_table = [_]struct { []const u8, Node }{
     .{ "icc-color()", compile("icc-color( <ident> [ ,? <number> ]+ )") },
     // CSS Backgrounds 3's (E29).
     .{ "bg-image", compile("none | <image>") },
-    .{ "bg-clip", compile("<visual-box> | text") },
+    .{ "bg-clip", compile("<visual-box> | border-area | text") },
     // Its longest forms first: an item of a list is the first way it
     // matches.
     .{ "bg-position", compile("[ center | [ left | right ] <length-percentage>? ] && [ center | [ top | bottom ] <length-percentage>? ] | [ left | center | right | <length-percentage> ] [ top | center | bottom | <length-percentage> ] | [ left | center | right | top | bottom | <length-percentage> ]") },
@@ -1097,8 +1144,10 @@ const named_table = [_]struct { []const u8, Node }{
     .{ "repeat-style", compile("repeat-x | repeat-y | [ repeat | space | round | no-repeat ]{1,2}") },
     .{ "attachment", compile("scroll | fixed | local") },
     .{ "visual-box", compile("content-box | padding-box | border-box") },
-    .{ "bg-layer", compile("<bg-image> || <bg-position> [ / <bg-size> ]? || <repeat-style> || <attachment> || <visual-box> || <visual-box>") },
-    .{ "final-bg-layer", compile("<'background-color'> || <bg-image> || <bg-position> [ / <bg-size> ]? || <repeat-style> || <attachment> || <visual-box> || <visual-box>") },
+    .{ "bg-layer", compile("<bg-image> || <bg-position> [ / <bg-size> ]? || <repeat-style> || <attachment> || <bg-box> || <bg-box>") },
+    .{ "final-bg-layer", compile("<'background-color'> || <bg-image> || <bg-position> [ / <bg-size> ]? || <repeat-style> || <attachment> || <bg-box> || <bg-box>") },
+    // A layer's boxes: `border-area` (since 1.43) its clip alone.
+    .{ "bg-box", compile("<visual-box> | border-area") },
     // CSS Transforms 1 and 2's functions, which a registered custom
     // property's syntax names. `transform` takes the two-dimensional
     // ones (E24, brought forward from row 8) and the three-dimensional
@@ -1207,6 +1256,11 @@ const named_table = [_]struct { []const u8, Node }{
     .{ "gap-rule", compile("<line-width> || <line-style> || <color>") },
     .{ "gap-rule-or-repeat", compile("<gap-rule> | repeat( [ <integer [1,∞]> | auto ] , <gap-rule># )") },
     .{ "gap-inset", compile("<length-percentage> | overlap-join") },
+    // CSS Borders 4's (1.43): a corner's shape.
+    // CSS Borders 4's (1.43): the box a border shape is on, Chrome
+    // 159's `half-border-box` among them.
+    .{ "border-shape-box", compile("<geometry-box> | half-border-box") },
+    .{ "corner-shape-value", compile("round | scoop | bevel | notch | square | squircle | superellipse( <number> | infinity | -infinity )") },
 };
 
 const named_map = std.StaticStringMap(u16).initComptime(blk: {
@@ -2418,9 +2472,30 @@ fn expandBackground(memory: Memory, store: *grammar.Store, p: *const Property, s
         const sides = splitPosition(position);
         const at = matches[g];
         const comma = if (k > 0) matches[commas[k]] else at;
+        // `border-area` the clip wherever it is, the other box the
+        // origin - the border box where there is none -, as Chrome 159
+        // reads them; two of it not read.
+        var origin = boxes[0];
+        var clip = if (box_count == 2) boxes[1] else boxes[0];
+        var border_box: [1]grammar.Match = undefined;
+        const area = [2]?grammar.Match{ borderAreaIn(boxes[0]), if (box_count == 2) borderAreaIn(boxes[1]) else null };
+        if (area[0] != null and area[1] != null) return false;
+        if (area[0]) |m| {
+            clip = boxes[0];
+            if (box_count == 2) {
+                origin = boxes[1];
+            } else {
+                const node = findKeyword(&get(lookup("background-origin").?).grammar, "border-box") orelse unreachable;
+                border_box[0] = .{ .node = node, .role = .leaf, .start = m.start, .end = m.end };
+                origin = &border_box;
+            }
+        } else if (area[1] != null) {
+            origin = boxes[0];
+            clip = boxes[1];
+        }
         const parts = [names.len][]const grammar.Match{
             image,  sides.x[0..sides.x_len], sides.y[0..sides.y_len], size,
-            repeat, attachment,              boxes[0],                if (box_count == 2) boxes[1] else boxes[0],
+            repeat, attachment,              origin,                  clip,
         };
         for (&lists, parts) |*list, item| try list.item(memory, comma, at, item);
     }
@@ -2429,6 +2504,14 @@ fn expandBackground(memory: Memory, store: *grammar.Store, p: *const Property, s
         given[longhandSlot(p, longhand)] = try list.value(memory, store);
     }
     return true;
+}
+
+/// The `border-area` keyword among a layer box's matches, if it is one.
+fn borderAreaIn(matches: []const grammar.Match) ?grammar.Match {
+    for (matches) |m| {
+        if (m.role == .leaf and m.node.kind == .keyword and std.ascii.eqlIgnoreCase(m.node.text, "border-area")) return m;
+    }
+    return null;
 }
 
 /// Row 15's shorthands of lists: `animation`, `transition`,

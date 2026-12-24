@@ -67,7 +67,8 @@ fn expectComputed(style: *const css.Style, expected: []const u8) !void {
 test "initial-letter at the end of css.Layout's fields (1.42)" {
     const at = @offsetOf(css.Layout, "initial_letter");
     try testing.expectEqual(std.mem.alignForward(usize, @offsetOf(css.Layout, "baseline_source") + 1, 4), at);
-    try testing.expectEqual(std.mem.alignForward(usize, at + @sizeOf(css.InitialLetter), @alignOf(css.Layout)), @sizeOf(css.Layout));
+    // `margin-trim` after it since 1.43 (tests/boxtrim.zig).
+    try testing.expectEqual(at + @sizeOf(css.InitialLetter), @offsetOf(css.Layout, "margin_trim"));
     try testing.expectEqual(@as(usize, 12), @sizeOf(css.InitialLetter));
     const il = css.InitialLetter{};
     try testing.expectEqual(@as(f32, 0), il.size);

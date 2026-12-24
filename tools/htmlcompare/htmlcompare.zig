@@ -1109,6 +1109,9 @@ const Fonts = struct {
     snapped: bool = false,
     /// The cascade's hook for a font's units (`ex`, `ch` ...).
     hook: css.FontHook = .{ .function = fontHook },
+    /// While a text's intercepts are found (`interceptsOf`): where its
+    /// glyphs cross the band, in place of drawing them.
+    catching: ?*Catching = null,
     /// Room for a glyph's contours and its segments, for the largest of
     /// the fonts; and for a varied one's deltas.
     points: []tt.outline.Point = &.{},
@@ -1140,6 +1143,10 @@ const Fonts = struct {
     made: std.ArrayList(Made) = .empty,
     /// The texts measured down a column, kept (`columnLength`).
     columns: ColumnMeasures = .{},
+    /// Where texts' glyphs crossed bands (`interceptsOf`), kept as the
+    /// machine keeps them (`page/_page.zig`'s `Held.crossed`): the faces
+    /// are the run's.
+    crossed: html.page_ink.Cuts = .{},
     /// The faces at the sizes rasters drawn at a scale draw them, made as
     /// they are drawn (`zoomedFace`).
     zoomed: std.ArrayList(ZoomedFace) = .empty,
@@ -1474,7 +1481,47 @@ const Fonts = struct {
             .around = widthAround,
             .column_around = columnAround,
             .along = alongOf,
+            .intercepts = interceptsOf,
         } };
+    }
+
+    /// Where a text's glyphs cross a band, as html.library 1.73 finds it
+    /// on the machine (`page/_page.zig`'s `interceptsIn`): the text laid
+    /// out as it is drawn (`draw`), each glyph's outline - in the face
+    /// that draws it - crossing the band as Skia finds it
+    /// (`seam.Fonts.interceptOf`), in 64ths from the text's left.
+    fn interceptsOf(context: *anyopaque, handle: *anyopaque, text: []const u8, spacing: seam.Spacing, rtl: bool, fraction: i32, top: i32, bottom: i32, out: []seam.Fonts.Span) usize {
+        const f: *Fonts = @ptrCast(@alignCast(context));
+        const face: *const Face = @ptrCast(@alignCast(handle));
+        if (face.em <= 0) return 0;
+        const key = html.page_ink.keyOf(face, false, text, spacing, rtl, top, bottom, 0, fraction, null);
+        if (f.crossed.find(key, text.len)) |kept| {
+            const n = @min(kept.len, out.len);
+            for (out[0..n], kept[0..n]) |*o, k| o.* = .{ .from = k[0], .to = k[1] };
+            return n;
+        }
+        const n = interceptsFound(f, face, text, spacing, rtl, fraction, top, bottom, out);
+        var room: [128][2]i32 = undefined;
+        if (n <= room.len) {
+            for (room[0..n], out[0..n]) |*r, o| r.* = .{ o.from, o.to };
+            f.crossed.keep(page_memory, key, text.len, room[0..n]);
+        }
+        return n;
+    }
+
+    /// `interceptsOf` found anew.
+    fn interceptsFound(f: *Fonts, face: *const Face, text: []const u8, spacing: seam.Spacing, rtl: bool, fraction: i32, top: i32, bottom: i32, out: []seam.Fonts.Span) usize {
+        const context: *anyopaque = f;
+        const handle: *anyopaque = @constCast(face);
+        var catching = Catching{ .top = @as(f32, @floatFromInt(top)) / unit, .bottom = @as(f32, @floatFromInt(bottom)) / unit, .out = out };
+        const was = f.catching;
+        f.catching = &catching;
+        defer f.catching = was;
+        var nowhere: Raster = undefined;
+        const from: i32 = fraction + if (rtl) width(context, handle, text, spacing, true) else 0;
+        f.draw(&nowhere, face, text, from, 0, 0xFF000000, spacing, rtl, null);
+        for (out[0..catching.n]) |*sp| sp.* = .{ .from = sp.from - fraction, .to = sp.to - fraction };
+        return catching.n;
     }
 
     /// The glyph a character is drawn as in a face and where its ink
@@ -2303,6 +2350,24 @@ const Fonts = struct {
     /// outline filled or stroked. On a line turned onto a column, turned
     /// with it.
     fn paintGlyph(f: *Fonts, r: *Raster, how: *const GlyphPaint, index: u32, x: f32, up: f32) void {
+        if (f.catching) |c| {
+            if (how.turn != null or c.n == c.out.len) return;
+            // Where this glyph crossed this band before, as html.library
+            // keeps it (`Outlines.crossings`): from its origin.
+            const slot = crossingSlot(&how.face.font, index, how.s, up, c.top, c.bottom);
+            const local = if (slot.font == @as(*const anyopaque, &how.face.font) and slot.index == index and slot.s == how.s and slot.up == up and slot.top == c.top and slot.bottom == c.bottom)
+                (if (slot.crosses) slot.span else return)
+            else found: {
+                const segments = f.segmentsOf(&how.face.font, index) orelse return;
+                const got = seam.Fonts.interceptOf(f.verbs[0..segments.verb_count], f.segment_points[0..segments.point_count], how.s, 0, up, c.top, c.bottom);
+                slot.* = .{ .font = &how.face.font, .index = index, .s = how.s, .up = up, .top = c.top, .bottom = c.bottom, .crosses = got != null, .span = got orelse .{ 0, 0 } };
+                break :found got orelse return;
+            };
+            const span = [2]f32{ x + local[0], x + local[1] };
+            c.out[c.n] = .{ .from = @intFromFloat(@floor(span[0] * unit)), .to = @intFromFloat(@ceil(span[1] * unit)) };
+            c.n += 1;
+            return;
+        }
         const y = how.baseline - up;
         const m = vector.Matrix{ .a = how.s, .d = -how.s, .e = x, .f = y };
         if (how.turn) |turn| return f.paintIn(r, how, index, turn.turned(m));
@@ -2429,6 +2494,37 @@ const Fonts = struct {
         return true;
     }
 };
+
+/// Where a text's glyphs cross a band (`Fonts.interceptsOf`): the band
+/// in pixels below the baseline, the spans found so far.
+const Catching = struct {
+    top: f32,
+    bottom: f32,
+    out: []seam.Fonts.Span,
+    n: usize = 0,
+};
+
+/// A glyph's crossing of a band (`Fonts.paintGlyph` catching), from its
+/// origin, kept: one in each slot, the last that came there.
+const Crossing = struct {
+    font: ?*const anyopaque = null,
+    index: u32 = 0,
+    s: f32 = 0,
+    up: f32 = 0,
+    top: f32 = 0,
+    bottom: f32 = 0,
+    crosses: bool = false,
+    span: [2]f32 = .{ 0, 0 },
+};
+
+var crossings: [2048]Crossing = @splat(.{});
+
+fn crossingSlot(font: *const anyopaque, index: u32, s: f32, up: f32, top: f32, bottom: f32) *Crossing {
+    var key: u64 = @intFromPtr(font);
+    for ([_]u32{ index, @bitCast(s), @bitCast(up), @bitCast(top), @bitCast(bottom) }) |v| key = (key ^ v) *% 0x9E3779B97F4A7C15;
+    key ^= key >> 29;
+    return &crossings[@intCast(key % crossings.len)];
+}
 
 /// How a text is drawn, run by run (`eachRun`): from the left on, or
 /// read from right to left from its right end leftwards.
@@ -3940,7 +4036,21 @@ fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *con
             bottom = z.whole(1, bottom);
         };
         switch (item.kind) {
-            .rect => r.fillRect(left, top, right, bottom, item.colour),
+            .rect => {
+                const pieces = paint.piecesOf(store, &item_in);
+                if (pieces.len == 0) {
+                    r.fillRect(left, top, right, bottom, item.colour);
+                    continue;
+                }
+                // A decoration's line in the pieces its text's ink leaves,
+                // as DrawPage draws it (html.library 1.73).
+                for (pieces) |piece| {
+                    if (item.vertical)
+                        r.fillRect(left, pixels(item.y +| piece[0]), right, pixels(item.y +| piece[1]), item.colour)
+                    else
+                        r.fillRect(pixels(item.x +| piece[0]), top, pixels(item.x +| piece[1]), bottom, item.colour);
+                }
+            },
             .text => {
                 // Beyond the canvas: passed by, as DrawPage culls it - a
                 // page as long as one may be ends where the places
@@ -4381,7 +4491,21 @@ fn drawZoomed(fonts: *Fonts, r: *Raster, z: effects.Zoom, item: *const paint.Ite
     const edges = [4]f32{ z.at(0, @floatFromInt(left)), z.at(1, @floatFromInt(top)), z.at(0, @floatFromInt(right)), z.at(1, @floatFromInt(bottom)) };
     const whole = [4]i32{ roundOf(edges[0]), roundOf(edges[1]), roundOf(edges[2]), roundOf(edges[3]) };
     switch (item.kind) {
-        .rect => coverRect(r, edges, item.colour),
+        .rect => {
+            const pieces = paint.piecesOf(store, listed);
+            if (pieces.len == 0) return coverRect(r, edges, item.colour);
+            for (pieces) |piece| {
+                var at = edges;
+                if (item.vertical) {
+                    at[1] = z.at(1, @floatFromInt(pixels(item.y +| piece[0])));
+                    at[3] = z.at(1, @floatFromInt(pixels(item.y +| piece[1])));
+                } else {
+                    at[0] = z.at(0, @floatFromInt(pixels(item.x +| piece[0])));
+                    at[2] = z.at(0, @floatFromInt(pixels(item.x +| piece[1])));
+                }
+                coverRect(r, at, item.colour);
+            }
+        },
         .text, .stroke => {
             const handle = item.font orelse return;
             const face: *const Face = @ptrCast(@alignCast(handle));
@@ -7609,9 +7733,16 @@ fn hoverLinks(ctx: *Context, page: *page_mod.Page, document: *const html.tree.Do
         if (hover_all) if (page.nodeSeenBox(n)) |r| {
             _ = try page.scrollNode(null, 0, @max(0, r.y - 100 * 64) & ~@as(i32, 63));
         };
+        // The list drawn before: the one kept to compare with where the
+        // page is painted again (`Page.repaint`).
+        const drawn_before = page.display.items();
         const t = hostClock();
         _ = try page.setState(n, sdk.html.HTMLSTATE_HOVER, sdk.html.HTMLSTATE_HOVER);
         const i = @intFromEnum(page.redrawn);
+        // The list kept is the one drawn before where the page was
+        // painted again; where it was only set in place (`Page.moved`),
+        // one painted earlier.
+        const spare_fresh = drawn_before.len == 0 or (page.spare.items().ptr == drawn_before.ptr and page.spare.items().len == drawn_before.len);
         counts[i] += 1;
         took[i] += hostClock() - t;
         if (page.redrawn == .painted and page.moves.count > 0) {
@@ -7632,6 +7763,15 @@ fn hoverLinks(ctx: *Context, page: *page_mod.Page, document: *const html.tree.Do
                     tree.nameOf(n), tree.attributeValue(n, "id") orelse "", tree.attributeValue(n, "class") orelse "", hovered,
                 });
             }
+        } else if (page.redrawn == .painted and page.moved_apart and !spare_fresh) {
+            // The list set in place with no group in it to set
+            // (`Page.moved`) and not painted again: nothing in it drawn
+            // otherwise - the list kept from before is one painted
+            // earlier, not the one before (`Page.repaint`). Where the
+            // state painted it again and a transition it started was set
+            // in place, the lists are compared as below.
+            unchanged += 1;
+            held[0] += 1;
         } else if (page.redrawn == .painted) {
             switch (page.changed) {
                 .part => |p| {

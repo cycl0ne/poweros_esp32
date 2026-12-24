@@ -400,7 +400,31 @@ pub const LIBRARY_VERSION = 1;
 /// to whole pixels. `-webkit-` aliases count in will-change; a style
 /// attribute's declaration list drops braces as Blink does. The style
 /// builder made in place (a style's deepest frame 7 KB less).
-pub const LIBRARY_REVISION = 42;
+/// 43: as Chrome 159 reads, computes and writes them back:
+/// `text-decoration-inset` (`css.DecorationInset`,
+/// `css.Box.text_decoration_inset`; `auto`, one or two lengths or
+/// percentages, two equal ends written as one); `margin-trim`
+/// (`css.MarginTrim`, `css.Layout.margin_trim`; block, block-start,
+/// block-end, both written `block`); the corner shapes
+/// (`css.Edges.corner_shape`: corner-*-shape physical and logical
+/// longhands, corner-shape and its side shorthands, keywords computed
+/// to superellipse(K) - round 1, squircle 2, bevel 0, scoop -1, square
+/// +infinity, notch -infinity); `border-shape` (`css.BorderShape`, one
+/// or two basic shapes on their boxes) and `background-clip:
+/// border-area` (`css.BackgroundClip.border_area`, also through the
+/// background shorthand); `flex-wrap: balance` and `flex-line-count`;
+/// `text-autospace` (`css.TextAutospace`, initial no-autospace as in
+/// Chrome 159) and `text-fit` (`css.TextFit`, flipped half way when
+/// interpolated); none of them inherited but text-autospace. polygon()
+/// with as many points as are written (128 before); shape()'s second
+/// control point only after a `/`. Interpolation: colours mixed in
+/// sRGB written as rgb(); path() mixed number by number where the
+/// commands pair up; a shape's points mixed as x and y pairs (half of
+/// them before); basic shapes with `round` or `at` on one side mixed
+/// with the other's defaults; a length and percentage whose length
+/// comes to nothing written as the percentage; a composed list's room
+/// off the stack (no frame over 4 KB).
+pub const LIBRARY_REVISION = 43;
 const BUILD_DATE = "24.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

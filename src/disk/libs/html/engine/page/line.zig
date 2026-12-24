@@ -381,6 +381,10 @@ const Content = struct {
     /// Ruby: the columns whose annotations hang as `ruby-overhang:
     /// spaces` has it (`ruby.fit`, since 1.67), by `Unit.hang_of`.
     hangs: List(ruby.Hang) = .{},
+    /// `text-autospace` (since 1.73): where a space is put between an
+    /// ideograph and a letter or numeral beside it (`findAutospaces`),
+    /// in the order of the text.
+    autospaces: List(AutoSpace) = .{},
     /// The block lays its lines out in a vertical frame: its text is set
     /// down columns (row 17's part C2, since 1.29), measured along them
     /// (`columnOf`) and its lines' measures split about the line it
@@ -394,6 +398,9 @@ const Content = struct {
     /// text is (`combinedLength`), no line broken inside it, its white
     /// space hanging nowhere.
     combines: bool = false,
+    /// Put in again at a scale for `text-fit` (`Fit`, since 1.73): the
+    /// styles its boxes' content is put in, their fonts scaled.
+    fitting: ?*Fitting = null,
 
     fn deinit(c: *Content) void {
         const m = c.l.memory;
@@ -410,15 +417,32 @@ const Content = struct {
         c.paragraphs.deinit(m);
         c.trims.deinit(m);
         c.hangs.deinit(m);
+        c.autospaces.deinit(m);
     }
 
     /// The style a box's content is put in now: its first line's while
     /// that is being put in.
     fn styleOf(c: *const Content, b: *const Box) *const css.Style {
         if (c.first) {
-            if (b.line) |ln| return ln;
+            if (b.line) |ln| return c.fitStyle(ln);
         }
-        return b.style;
+        return c.fitStyle(b.style);
+    }
+
+    /// `st`, or where the content is put in at a scale for `text-fit`
+    /// (`fitting`) a copy of it with its font that many times as large,
+    /// made once; `st` itself where there is not the memory.
+    fn fitStyle(c: *const Content, st: *const css.Style) *const css.Style {
+        const f = c.fitting orelse return st;
+        for (f.styles.items()) |x| {
+            if (x.from == st) return x.to;
+        }
+        const font = c.l.fittedFont(st.font, f.scale) catch return st;
+        const made = c.l.pool.create(css.Style) orelse return st;
+        made.* = st.*;
+        made.font = font;
+        f.styles.append(c.l.memory, .{ .from = st, .to = made }) catch {};
+        return made;
     }
 
     /// The block's font and its root inline box's measures, in its first
@@ -440,6 +464,113 @@ const Content = struct {
         if (c.first) try c.endFirst();
         try c.resolveLevels();
         try c.trimBeside();
+        try c.findAutospaces();
+    }
+
+    /// The places of the text where `text-autospace: normal` puts a
+    /// space (CSS Text 4's 6.4), as Blink's `InlineNode::
+    /// ApplyTextAutoSpace` finds them: between an ideograph and a letter
+    /// or numeral (`autospaceClass`) side by side in text items of
+    /// `normal` - across the edges of inline boxes, not across an inline
+    /// block, a forced break, a box out of the flow, a text set upright
+    /// down a column or combined across it. The space is an eighth of
+    /// the font size of the character before it (Blink's ideographic
+    /// advance where the face has its own `水`, an em in the CJK faces),
+    /// put after that character (`autospaceIn`), and none at the end of
+    /// a line, as Chrome 159 lays it out.
+    fn findAutospaces(c: *Content) Error!void {
+        c.autospaces.clear();
+        if (!c.l.text_autospace) return;
+        const text = c.text.items();
+        var last: AutospaceClass = .other;
+        var amount: i32 = 0;
+        // Where the character before began.
+        var before: usize = 0;
+        for (c.items.items()) |item| {
+            switch (item.kind) {
+                .open, .close => continue,
+                .text => {},
+                else => {
+                    last = .other;
+                    continue;
+                },
+            }
+            if (item.end == item.start) continue;
+            const st = item.style;
+            if (st.text.text_autospace != .normal or c.standsDown(st) or c.combined(item)) {
+                last = .other;
+                continue;
+            }
+            // Chinese: its punctuation of `zhPunctuation` as letters.
+            var chinese: ?bool = null;
+            var i: usize = item.start;
+            while (i < item.end) {
+                const r = utf8.read(text[i..item.end]);
+                i += @max(r.length, 1);
+                var class = autospaceClass(c.l.unicode_base, r.char);
+                // A mark is of the character it is on: no space before
+                // it, the one after it as after that character.
+                if (class == .mark) continue;
+                if (class == .other and zhPunctuation(r.char)) {
+                    if (chinese == null) chinese = isChinese(languageOf(c.l, item.box));
+                    if (chinese.?) class = .letter;
+                }
+                const at = i - @max(r.length, 1);
+                if ((class == .ideograph and last == .letter) or (class == .letter and last == .ideograph)) {
+                    // After a run read from right to left, before the
+                    // character of the run after it.
+                    const ahead = c.levels_found and c.levelAt(@intCast(before)) & 1 != 0 and c.levelAt(@intCast(before)) != c.levelAt(@intCast(at));
+                    try c.autospaces.append(c.l.memory, .{ .at = @intCast(at), .amount = amount, .ahead = ahead });
+                }
+                before = at;
+                last = class;
+                amount = @intFromFloat(@round(st.font.size * @as(f32, seam.unit) / 8));
+            }
+        }
+    }
+
+    /// The width `text-autospace` puts in the text from `start` to `end`
+    /// (`findAutospaces`): after each of its characters a space follows,
+    /// its last's too - and before each, its first's too, that follows a
+    /// run read from right to left (`AutoSpace.ahead`).
+    fn autospaceIn(c: *const Content, start: u32, end: u32) i32 {
+        const all = c.autospaces.items();
+        if (all.len == 0 or end <= start) return 0;
+        var k = if (start > 0) autospaceAfter(all, start - 1) else 0;
+        var sum: i32 = 0;
+        while (k < all.len and all[k].at <= end) : (k += 1) {
+            const a = all[k];
+            if (if (a.ahead) a.at < end else a.at > start) sum +|= a.amount;
+        }
+        return sum;
+    }
+
+    /// The space `text-autospace` puts after the character before `at`
+    /// (not `AutoSpace.ahead`): none at a line's end; 0 for none.
+    fn autospaceEnding(c: *const Content, at: u32) i32 {
+        const all = c.autospaces.items();
+        if (all.len == 0 or at == 0) return 0;
+        const k = autospaceAfter(all, at - 1);
+        return if (k < all.len and all[k].at == at and !all[k].ahead) all[k].amount else 0;
+    }
+
+    /// The space `text-autospace` puts before the character at `at`
+    /// after a run read from right to left (`AutoSpace.ahead`): a piece
+    /// of text begun there is drawn after it (`buildLine`); 0 for none.
+    fn autospaceAhead(c: *const Content, at: u32) i32 {
+        const all = c.autospaces.items();
+        if (all.len == 0 or at == 0) return 0;
+        const k = autospaceAfter(all, at - 1);
+        return if (k < all.len and all[k].at == at and all[k].ahead) all[k].amount else 0;
+    }
+
+    /// The first place of `findAutospaces` after `start` and before
+    /// `limit`, where a piece of text drawn ends (`build`); else null.
+    fn autospaceCut(c: *const Content, start: u32, limit: u32) ?u32 {
+        const all = c.autospaces.items();
+        if (all.len == 0) return null;
+        const k = autospaceAfter(all, start);
+        return if (k < all.len and all[k].at < limit) all[k].at else null;
     }
 
     /// The levels of the bidirectional algorithm of the block's text,
@@ -628,7 +759,12 @@ const Content = struct {
     /// is around it, every side that joins with a joiner (since 1.57).
     /// Down a column the same, set as the column sets it
     /// (`seam.Fonts.lengthAround`, since 1.69).
+    /// With `text-autospace`'s spaces in it (`autospaceIn`, since 1.73).
     fn widthWith(c: *const Content, item: Item, start: u32, end: u32, spacing: seam.Spacing, around: Around) i32 {
+        return c.bareWidth(item, start, end, spacing, around) +| c.autospaceIn(start, end);
+    }
+
+    fn bareWidth(c: *const Content, item: Item, start: u32, end: u32, spacing: seam.Spacing, around: Around) i32 {
         if (c.symbolLength(item, start, end)) |length| return length;
         if (c.combined(item)) return combinedLength(item, start, end);
         const rtl = c.levelAt(start) & 1 != 0;
@@ -1380,17 +1516,29 @@ const Content = struct {
     /// its orientation splits it (`verticalIn`). Null where it is drawn
     /// in its own font alone, which a text of ASCII is taken to be, or
     /// its line height is not `normal`.
+    ///
+    /// A text `text-fit` scales counts its own font too: its line, with
+    /// its leading split, at the size the text was laid out at, scaled
+    /// (`Face.fit_from`) - Blink's shape result is of that size, the
+    /// half of the leading above down to a whole pixel there (since
+    /// 1.73): its line box that much higher than its strut alone.
     fn fallbackReach(c: *const Content, item: Item, start: u32, end: u32) ?[2]i32 {
         if (item.kind != .text or item.style.font.line_height.kind != .normal or c.menuLine(item.style)) return null;
         const face = item.face orelse return null;
+        var reach: [2]i32 = .{ std.math.minInt(i32), std.math.minInt(i32) };
+        if (face.fit_from) |base| if (c.columnOf(item.style) == null) {
+            const v = verticalLed(base.metrics.normalLineHeight(), base.metrics.ascent, base.metrics.descent);
+            const s: f64 = face.fit;
+            reach = .{ @intFromFloat(@round(@as(f64, @floatFromInt(v.ascent)) * s)), @intFromFloat(@round(@as(f64, @floatFromInt(v.descent)) * s)) };
+        };
+        const own: ?[2]i32 = if (reach[0] == std.math.minInt(i32)) null else reach;
         const text = c.text.items()[@min(start, c.text.len)..@min(end, c.text.len)];
         for (text) |byte| {
             if (byte >= 0x80) break;
-        } else return null;
+        } else return own;
         var lines: [8]seam.Fonts.Line = undefined;
         const n = c.l.fonts.fallbacks(face.font, text, &lines);
-        if (n == 0) return null;
-        var reach: [2]i32 = .{ std.math.minInt(i32), std.math.minInt(i32) };
+        if (n == 0) return own;
         for (lines[0..n]) |line| {
             const m = seam.Metrics{ .ascent = line.ascent, .descent = line.descent, .line_gap = line.line_gap };
             const sides: [2]i32 = if (c.columnOf(item.style)) |o| o.sides(&m) else .{ m.ascent, m.descent };
@@ -1498,7 +1646,8 @@ const Content = struct {
     /// on the nearest 64th, as Blink takes them, `alphabetic` the baseline
     /// itself - in a column too, where they stand as across (`edgesOf`).
     fn textEdges(c: *const Content, first: bool) Error![2]i32 {
-        const style = if (first) (c.block.line orelse c.block.style) else c.block.style;
+        // At the scale `text-fit` put the content in at (since 1.73).
+        const style = c.fitStyle(if (first) (c.block.line orelse c.block.style) else c.block.style);
         const root = if (first) c.root_first else c.root;
         const edge = style.text.text_box_edge;
         if (!c.column and (edge.auto or edge.over == .text)) return edgesOf(edge, null, root.font_ascent, root.font_descent, false);
@@ -1512,18 +1661,20 @@ const Content = struct {
         c.first = false;
         c.switched_item = @intCast(c.items.len);
         c.root_first = c.root;
-        c.block_face = try c.l.face(c.block.style.font);
-        c.root = c.verticalIn(c.block.style, c.block_face, c.block.node);
+        const block_style = c.styleOf(c.block);
+        c.block_face = try c.l.face(block_style.font);
+        c.root = c.verticalIn(block_style, c.block_face, c.block.node);
         for (c.stack.items(), 0..) |k, depth| {
             const b = c.items.items()[k].box;
-            const face = try c.l.face(b.style.font);
+            const own = c.styleOf(b);
+            const face = try c.l.face(own.font);
             const parent: Vertical = if (depth == 0) c.root else c.later.items()[depth - 1].v;
             const parent_face = if (depth == 0) c.block_face else c.later.items()[depth - 1].face;
-            var v = c.verticalIn(b.style, face, b.node);
+            var v = c.verticalIn(own, face, b.node);
             v.parent = if (depth == 0) none else c.stack.items()[depth - 1];
             if (b.flags.ruby_column) {
                 v.shift = parent.shift;
-            } else placeVertically(c.l, &v, b.style, &parent, parent_face);
+            } else placeVertically(c.l, &v, own, &parent, parent_face);
             try c.later.append(c.l.memory, .{ .item = k, .v = v, .face = face });
         }
     }
@@ -1544,6 +1695,37 @@ const Content = struct {
             if (c.laterOf(index)) |x| return x.v;
         }
         return c.vertical.items()[index];
+    }
+
+    /// Whether item `index` is in the inline box `box` (an `open` item's
+    /// index; every item is in `none`, the block's own).
+    fn within(c: *const Content, index: u32, box: u32, first: bool) bool {
+        var up = c.verticalAt(index, first).parent;
+        var depth: usize = 0;
+        while (depth < 256) : (depth += 1) {
+            if (up == box) return true;
+            if (up == none) return false;
+            up = c.verticalAt(up, first).parent;
+        }
+        return false;
+    }
+
+    /// Whether what item `index`, in the inline box `box`, gives the line
+    /// is part of `box`'s height before `box` ends: not where a box at the
+    /// top or the bottom is between them - its height waits for the
+    /// nearest such box round it, or the line's (Blink's pending
+    /// descendants, `ApplyBaselineShift`) -, unless `box` is that or the
+    /// block's own (since 1.73).
+    fn unitesInto(c: *const Content, index: u32, box: u32, first: bool) bool {
+        if (box == none or c.verticalAt(box, first).edge != .no) return true;
+        var up = index;
+        var depth: usize = 0;
+        while (up != box and up != none and depth < 256) : (depth += 1) {
+            const v = c.verticalAt(up, first);
+            if (v.edge != .no) return false;
+            up = v.parent;
+        }
+        return true;
     }
 
     /// Before an item is put in: the first line's content ends here
@@ -1585,6 +1767,16 @@ const Content = struct {
                 try c.reachSwitch();
                 var v = c.textVertical();
                 v.parent = c.parentIndex();
+                // In quirks mode its own line height where it gives the
+                // line one (`Texted`): its box's font led as it says
+                // (Blink's `EnsureTextMetrics` of its style; since 1.73).
+                if (c.l.line_quirks) {
+                    const st = c.fitStyle(b.style);
+                    const face = try c.l.face(st.font);
+                    const own = verticalLed(lineHeight(st, face), v.font_ascent, v.font_descent);
+                    v.ascent = own.ascent;
+                    v.descent = own.descent;
+                }
                 const at: u32 = @intCast(c.text.len);
                 _ = try c.addItem(.{ .kind = .line_break, .box = b, .style = b.style, .start = at, .end = at }, v);
                 c.after_space = true;
@@ -1832,6 +2024,9 @@ const Content = struct {
         if (t.kind == .capitalize) try transform.capitals(m, c.l.unicode_base, c.text.items()[c.word_start..], text, &capitals);
         var next_capital: usize = 0;
         while (next_capital < capitals.len and capitals.items()[next_capital] < b.text_from) next_capital += 1;
+        // The rules of case of its language (since 1.73).
+        const tailoring = if (transforming) transform.tailoringOf(languageOf(c.l, b)) else .none;
+        var title_i_end: usize = 0;
         var i: usize = b.text_from;
         while (i < text.len) {
             if (c.first and c.items.len == c.switch_item and c.text.len >= c.switch_at) {
@@ -1839,7 +2034,7 @@ const Content = struct {
                 // style.
                 try c.endRun(b, st, face, v, start, run);
                 try c.endFirst();
-                st = b.style;
+                st = c.styleOf(b);
                 face = try c.l.face(st.font);
                 t = st.text.text_transform;
                 transforming = transforms(t, b);
@@ -1883,7 +2078,20 @@ const Content = struct {
                     const final = t.kind == .lowercase and read.char == capital_sigma and c.endsWord(text[i + length ..]);
                     // Its word may go on in the next box's text.
                     if (final and onlyIgnorable(c.l.unicode_base, text[i + length ..])) c.sigma = @intCast(c.text.len);
-                    try c.putTransformed(t, text[i..][0..length], read.char, title, final, i);
+                    if (tailoring == .none) {
+                        try c.putTransformed(t, text[i..][0..length], read.char, title, final, i);
+                    } else {
+                        var chars: [3]u32 = undefined;
+                        const out = transform.applyIn(c.l.unicode_base, t, tailoring, text, i, read.char, title, final, i == title_i_end and i > 0, &chars);
+                        if (title and (read.char == 'i' or read.char == 'I')) title_i_end = i + out.length;
+                        if (out.length != length) {
+                            // The marks after it went into it.
+                            try c.putChars(text[i..][0..out.length], none, out.chars, i);
+                            i += out.length;
+                            continue;
+                        }
+                        try c.putChars(text[i..][0..length], read.char, out.chars, i);
+                    }
                     // A fullwidth bracket or dot `full-width` made, set
                     // apart as one written so is (since 1.70).
                     if (!combining and !presents and try c.trimmedPut(b, st, face, v, &start, &run, i, length, written, before_space)) {
@@ -1937,7 +2145,9 @@ const Content = struct {
                         _ = try c.addItem(.{ .kind = .line_break, .box = b, .style = st, .start = at, .end = at }, v);
                         start = at;
                         c.word_start = at;
-                        c.after_space = false;
+                        // A collapsible space after it is at a line's
+                        // start: dropped, as after a `<br>` (since 1.73).
+                        c.after_space = true;
                         run = .{ .source = @intCast(i), .after_space = false };
                         continue;
                     }
@@ -2052,9 +2262,16 @@ const Content = struct {
     /// them; where that is not one character of its own length, an anchor
     /// keeps where it went.
     fn putTransformed(c: *Content, t: css.TextTransform, bytes: []const u8, char: u32, title: bool, final: bool, source: usize) Error!void {
-        const m = c.l.memory;
         var chars: [3]u32 = undefined;
         const out = transform.apply(c.l.unicode_base, t, char, title, final, &chars);
+        return c.putChars(bytes, char, out, source);
+    }
+
+    /// A character of a box's text, `bytes` at `source` in it, written as
+    /// `out`; where that is not one character of its own length, an
+    /// anchor keeps where it went.
+    fn putChars(c: *Content, bytes: []const u8, char: u32, out: []const u32, source: usize) Error!void {
+        const m = c.l.memory;
         if (out.len == 1 and out[0] == char) return c.text.appendSlice(m, bytes);
         const start: u32 = @intCast(c.text.len);
         var encoded: [12]u8 = undefined;
@@ -2928,7 +3145,7 @@ fn colourBaseline(b: *const Box) i32 {
 pub fn lineHeight(style: *const css.Style, face: *const Face) i32 {
     const lh = style.font.line_height;
     return switch (lh.kind) {
-        .normal => face.metrics.normalLineHeight(),
+        .normal => if (face.normal > 0) face.normal else face.metrics.normalLineHeight(),
         .number => seam.fromPx(lh.value * style.font.size),
         .length => seam.fromPx(lh.value),
     };
@@ -3031,6 +3248,72 @@ fn placeVertically(l: *Layout, v: *Vertical, style: *const css.Style, parent: *c
         .bottom => .bottom,
         else => .no,
     };
+}
+
+/// A space `text-autospace` puts before the character at `at` of the
+/// content's text, after the one before it (`Content.findAutospaces`):
+/// `amount` wide (64ths). Where the one before is in a run read from
+/// right to left and the one at `at` is not of it (`ahead`), the space
+/// goes before the run after it, as Blink puts it at the start of the
+/// next item where the one before is not left to right
+/// (`TextAutoSpace::InsertSpaceBefore`): drawn on that run's side.
+const AutoSpace = struct { at: u32, amount: i32, ahead: bool = false };
+
+/// What `text-autospace` puts a space between (CSS Text 4's 6.4.1), as
+/// Blink's `TextAutoSpace::GetType` sorts a character: an ideograph -
+/// of the Han script, or one of U+3041 to U+30FF and U+31C0 to U+31FF
+/// that is no punctuation -; a letter, a mark or a decimal digit that
+/// is not fullwidth; or another.
+/// A mark (`mark`) is of the character before it.
+const AutospaceClass = enum { ideograph, letter, mark, other };
+
+/// The punctuation Chrome 159 spaces as letters in a text of Chinese
+/// (`lang="zh"`): `! # % & , . : ; ? @ \ §` - not `" ' * /`, a bracket,
+/// `·` or `…` -, as measured there.
+fn zhPunctuation(char: u32) bool {
+    return switch (char) {
+        '!', '#', '%', '&', ',', '.', ':', ';', '?', '@', '\\', 0xA7 => true,
+        else => false,
+    };
+}
+
+/// Whether a language (`languageOf`) is Chinese: `zh`, or `zh-` and more.
+fn isChinese(language: ?[]const u8) bool {
+    const lang = language orelse return false;
+    if (lang.len < 2 or std.ascii.toLower(lang[0]) != 'z' or std.ascii.toLower(lang[1]) != 'h') return false;
+    return lang.len == 2 or lang[2] == '-' or lang[2] == '_';
+}
+
+fn autospaceClass(unicode_base: *UnicodeBase, char: u32) AutospaceClass {
+    if (char < 0x80) {
+        const ch: u8 = @intCast(char);
+        return if (std.ascii.isAlphanumeric(ch)) .letter else .other;
+    }
+    const class = unicode_base.CharClass(char);
+    const punctuation = class == .punctuation or class == .dash or class == .open;
+    if (((char >= 0x3041 and char <= 0x30FF) or (char >= 0x31C0 and char <= 0x31FF)) and !punctuation) return .ideograph;
+    const han: u32 = @as(u32, 'H') << 24 | @as(u32, 'a') << 16 | @as(u32, 'n') << 8 | 'i';
+    if (unicode_base.CharScript(char, unicode.UNICODE_SCRIPT) == han) return .ideograph;
+    if (class == .mark) return .mark;
+    const letter = switch (class) {
+        .upper, .lower, .title, .letter, .digit => true,
+        else => false,
+    };
+    // Fullwidth (East Asian Width F): the ideographic space and the
+    // forms of U+FF01 to U+FF60 and U+FFE0 to U+FFE6.
+    const fullwidth = char == 0x3000 or (char >= 0xFF01 and char <= 0xFF60) or (char >= 0xFFE0 and char <= 0xFFE6);
+    return if (letter and !fullwidth) .letter else .other;
+}
+
+/// The first of `all` (in order) after `start`.
+fn autospaceAfter(all: []const AutoSpace, start: u32) usize {
+    var low: usize = 0;
+    var high: usize = all.len;
+    while (low < high) {
+        const mid = (low + high) / 2;
+        if (all[mid].at <= start) low = mid + 1 else high = mid;
+    }
+    return low;
 }
 
 /// A piece the content is cut into for breaking: an edge, an inline
@@ -3601,8 +3884,11 @@ fn unitsOf(c: *Content, units: *List(Unit)) Error!void {
                     const word = c.wordWidth(item, at, word_end, end, spacing);
                     u.ideographic = !allBlank(text[word_end..end]);
                     u.hang = if (u.ideographic) c.widthOf(item, word_end, end, spacing) else c.spacesWidth(item, word_end, end, spacing);
+                    // A space `text-autospace` puts after it hangs too:
+                    // none at the end of a line (since 1.73).
                     u.kept = item.style.text.white_space_collapse == .preserve;
                     u.width = word + u.hang;
+                    if (word_end == end and end > at) u.hang +|= c.autospaceEnding(end);
                     u.least = u.width;
                     if (item.style.text.hyphens != .none and mem.endsWith(u8, text[at..end], soft_hyphen)) {
                         u.hyphen = c.lengthOf(item, hyphenOf(item.style), spacing, false);
@@ -3645,11 +3931,29 @@ const Indent = struct {
     amount: i32 = 0,
     hanging: bool = false,
     each_line: bool = false,
+    /// Its block's first line is the first formatted line of an element
+    /// (`formatsFirst`).
+    formats_first: bool = true,
 
     fn of(in: Indent, first: bool) i32 {
-        return if (first != in.hanging) in.amount else 0;
+        return if ((first and in.formats_first) != in.hanging) in.amount else 0;
     }
 };
+
+/// Whether `block`'s first line is the first formatted line of an
+/// element, which `text-indent` indents: not where it is an anonymous
+/// block after something else in a block container, as Blink asks
+/// (`CanContainFirstFormattedLine`; since 1.73) - an anonymous flex or
+/// grid item is indented still -, under `each-line` too, as Chrome 159
+/// has it (WPT's text-indent-each-line-after-block-level-box asks
+/// otherwise).
+fn formatsFirst(block: *const Box) bool {
+    if (!block.flags.anonymous or block.node != null or block.pseudo != .none) return true;
+    const up = block.parent orelse return true;
+    const inside = up.style.box.display.inside;
+    if (inside != .flow and inside != .flow_root) return true;
+    return up.first == block;
+}
 
 /// Where a line that ends at the forced break `units[i]` ends: past the
 /// ends of the boxes closed right after it, which Blink keeps on it -
@@ -4219,13 +4523,16 @@ fn cutUnit(c: *Content, units: *List(Unit), unit: u32, at: u32, width: i32) Erro
     rest.start = at;
     rest.break_before = true;
     rest.inside = true;
-    rest.width = c.wordWidth(item, at, word_end, u.end, spacingOf(l, item.style)) + u.hang;
+    // `text-autospace`'s space at its end counted once, in its hang
+    // (since 1.73); the one at the cut hangs off the piece before.
+    const spaced = if (word_end == u.end and u.end > at) c.autospaceEnding(u.end) else 0;
+    rest.width = c.wordWidth(item, at, word_end, u.end, spacingOf(l, item.style)) + u.hang - spaced;
     rest.least = rest.width;
     var before = u;
     before.end = at;
     before.width = width;
     before.least = width;
-    before.hang = 0;
+    before.hang = c.autospaceEnding(at);
     before.hyphen = 0;
     units.items()[unit] = before;
     try units.insert(l.memory, unit + 1, rest);
@@ -4422,6 +4729,405 @@ fn bisect(c: *Content, units: *List(Unit), spans: *List(Span), width: i32, inden
     try breakLines(c, units, upper, indent, spans);
 }
 
+/// `text-fit` (CSS Text 5's 9.1, since 1.73): the content of a block put
+/// in again at a scale - each style its boxes' content is put in made
+/// again with its font `scale` times as large (`Content.fitStyle`), all
+/// else as it is: lengths computed (`em` too), a line height given as a
+/// length, as Blink leaves them unscaled.
+const Fitting = struct {
+    scale: f32,
+    styles: List(FitStyle) = .{},
+};
+const FitStyle = struct { from: *const css.Style, to: *const css.Style };
+
+/// The content of a block put in again at a scale (`Fit.contentAt`):
+/// whether it came to the same items as the block's own, which it is
+/// laid out in place of where it did.
+const Alt = struct {
+    c: Content,
+    fitting: Fitting,
+    same: bool = false,
+};
+
+/// A piece of text on a line built at another scale (`Fit`): its
+/// fragment, and the style and the face its item had there.
+const FitMark = struct { fragment: u32, style: *const css.Style, face: ?*const Face };
+
+/// How `text-fit` grows or shrinks a block's lines to fill its width, as
+/// Chrome 159 does (Blink's `MeasurePerBlockScale` and `LineFitter`):
+/// the lines broken at the fonts' own sizes, then each line's text
+/// scaled - its inline boxes' margins, borders and padding, its inline
+/// blocks, its fixed letter and word spacing as they are - so that the
+/// line is as wide as the block: `consistent` all lines by the least
+/// scale any line takes (one within 2 pixels of the width taking none),
+/// `per-line-all` each line by its own, `per-line` each but the last; a
+/// `grow` only up, a `shrink` only down, a percentage the most it may
+/// go. Chrome draws a line's text scaled as it paints it; here its
+/// content is put in again with its fonts at the scale (`Fitting`) and
+/// the line built in that - its height from the scaled fonts, a line
+/// height of a length not scaled - and the items of each line given the
+/// styles and faces they were built in (`apply`). Not in a block with a
+/// float, an initial letter or ruby in it, as Blink has it.
+const Fit = struct {
+    /// Each line's scale; none where no line is fitted.
+    scales: List(f32) = .{},
+    /// The content put in at the last scale asked for.
+    alt: ?*Alt = null,
+    marks: List(FitMark) = .{},
+    /// The content the line being built is built in (`begin`), swapped
+    /// into the block's.
+    current: ?*Content = null,
+
+    /// Line `index` built in the content put in at its scale, in place
+    /// of the block's own (`swapMeasures`), till `end`. Out of `layout`,
+    /// whose frame stays small.
+    fn begin(fit: *Fit, c: *Content, styled_first: bool, index: usize) Error!void {
+        const l = c.l;
+        fit.current = null;
+        const scale = fit.scaleOf(index);
+        if (scale == 1) return;
+        const alt = try fit.contentAt(l, c, styled_first, scale) orelse return;
+        swapMeasures(c, alt);
+        fit.current = alt;
+    }
+
+    /// The line `begin` began, its fragments `frags` from `first`:
+    /// marked, and the block's content swapped back.
+    fn end(fit: *Fit, c: *Content, frags: []const box_mod.Fragment, first: u32) Error!void {
+        const l = c.l;
+        const alt = fit.current orelse return;
+        fit.current = null;
+        defer swapMeasures(c, alt);
+        try fit.mark(l, c, frags, first);
+    }
+
+    /// The scales of the lines of `c` (`measure`), kept off `layout`'s
+    /// stack; null where none is fitted.
+    noinline fn make(c: *Content, units: []const Unit, spans: []const Span, width: i32, styled_first: bool) Error!?*Fit {
+        const l = c.l;
+        const fit = l.memory.create(Fit) orelse return error.OutOfMemory;
+        fit.* = .{};
+        errdefer destroy(l, fit);
+        try fit.measure(c, units, spans, width);
+        if (fit.scales.len == 0) {
+            destroy(l, fit);
+            return null;
+        }
+        try fit.begin(c, styled_first, 0);
+        return fit;
+    }
+
+    /// The line built ended (`end`), its fragments from `first`, and
+    /// line `index` begun (`begin`) - after the last, the text of the
+    /// lines put in `out` in the styles and faces they were built in
+    /// (`apply`), the faces `text-spacing-trim` gave first as `layout`
+    /// gives them for a block not fitted: one call a line, `layout`'s
+    /// frame kept small.
+    noinline fn next(fit: *Fit, c: *Content, first: u32, styled_first: bool, index: usize, out: *box_mod.Lines, lines: []const box_mod.Line, fragments: []box_mod.Fragment) Error!void {
+        try fit.end(c, fragments[first..], first);
+        if (index < fit.scales.len) return fit.begin(c, styled_first, index);
+        for (c.trims.items()) |t| out.items[t.item].face = c.items.items()[t.item].face;
+        try fit.apply(c, out, lines, fragments);
+    }
+
+    noinline fn destroy(l: *Layout, fit: *Fit) void {
+        fit.deinit(l);
+        l.memory.destroy(Fit, fit);
+    }
+
+    noinline fn deinit(fit: *Fit, l: *Layout) void {
+        fit.drop(l);
+        fit.scales.deinit(l.memory);
+        fit.marks.deinit(l.memory);
+    }
+
+    noinline fn drop(fit: *Fit, l: *Layout) void {
+        const a = fit.alt orelse return;
+        a.c.deinit();
+        a.fitting.styles.deinit(l.memory);
+        l.memory.destroy(Alt, a);
+        fit.alt = null;
+    }
+
+    fn scaleOf(fit: *const Fit, line: usize) f32 {
+        return if (line < fit.scales.len) fit.scales.items()[line] else 1;
+    }
+
+    /// Whether `text-fit` fits the lines of the content `c`.
+    fn applies(l: *const Layout, c: *const Content) bool {
+        if (!l.text_fit or c.block.style.text.text_fit.kind == .none) return false;
+        return !c.sizing and !c.has_floats and c.letter == none and !c.ruby;
+    }
+
+    /// The scale of each line of `spans`, from the lines built at the
+    /// fonts' own sizes (`buildLine`, its fragments let go).
+    fn measure(fit: *Fit, c: *Content, units: []const Unit, spans: []const Span, width: i32) Error!void {
+        const l = c.l;
+        const m = l.memory;
+        // Each line's width, how much of it is text that scales, and
+        // whether it ends its paragraph - the block's last line, or one
+        // a forced break ends (Blink's `LineInfo::IsLastLine`).
+        var measured: List([3]i32) = .{};
+        defer measured.deinit(m);
+        {
+            var scratch: List(box_mod.Fragment) = .{};
+            defer scratch.deinit(m);
+            var open: List(u32) = .{};
+            defer open.deinit(m);
+            const after = c.after.len;
+            defer c.after.len = after;
+            var soft = false;
+            for (spans, 0..) |span, index| {
+                const last_line = index + 1 == spans.len;
+                const forced = endsForced(c, units, span.end);
+                const on = units[span.first..span.end];
+                c.trimLine(on, width, span.indent, soft);
+                soft = !forced;
+                scratch.len = 0;
+                const used = try buildLine(l, c, on, &scratch, &open, span.indent, width, !last_line and !forced);
+                try measured.append(m, .{ used, flexibleOf(l, c, scratch.items()), @intFromBool(last_line or forced) });
+            }
+        }
+        const tf = c.block.style.text.text_fit;
+        const grow = tf.kind == .grow;
+        const limit: ?f32 = if (tf.limit > 0) tf.limit / 100 else null;
+        // Blink's epsilon: two device pixels.
+        const epsilon = 2 * seam.unit;
+        if (tf.method == .consistent) {
+            var least = std.math.inf(f32);
+            for (measured.items()) |u| {
+                const remaining = width - u[0];
+                if (remaining > -epsilon and remaining < epsilon) continue;
+                if (u[1] <= 0 or remaining + u[1] <= 0) continue;
+                least = @min(least, @as(f32, @floatFromInt(remaining + u[1])) / @as(f32, @floatFromInt(u[1])));
+            }
+            if (!std.math.isFinite(least)) return;
+            const s = restrictFit(least, grow, limit);
+            if (s == 1 or (s < 1 and grow) or (s > 1 and !grow)) return;
+            for (measured.items()) |_| try fit.scales.append(m, s);
+            return;
+        }
+        var any = false;
+        for (measured.items()) |u| {
+            const diff = width - u[0];
+            var s: f32 = 1;
+            const near = diff > -epsilon and diff < epsilon;
+            const wrong_way = (diff > 0 and !grow) or (diff < 0 and grow);
+            // `per-line` keeps a paragraph's last line as it is - before
+            // a forced break too, as Blink's `LineFitter::MeasureScale`.
+            const last_kept = tf.method == .per_line and u[2] != 0;
+            if (!near and !wrong_way and !last_kept and u[1] > 0) {
+                s = restrictFit(@as(f32, @floatFromInt(width - (u[0] - u[1]))) / @as(f32, @floatFromInt(u[1])), grow, limit);
+            }
+            if (!(s > 0) or !std.math.isFinite(s)) s = 1;
+            if (s != 1) any = true;
+            try fit.scales.append(m, s);
+        }
+        if (!any) fit.scales.len = 0;
+    }
+
+    /// The content of `c`'s block put in again at `scale`, kept for the
+    /// lines after; null where it did not come to the same items.
+    noinline fn contentAt(fit: *Fit, l: *Layout, c: *const Content, styled_first: bool, scale: f32) Error!?*Content {
+        if (fit.alt) |a| {
+            if (a.fitting.scale == scale) return if (a.same) &a.c else null;
+            fit.drop(l);
+        }
+        const a = l.memory.create(Alt) orelse return error.OutOfMemory;
+        a.* = .{ .c = .{ .l = l, .block = c.block, .inner = c.inner, .first = styled_first, .switch_item = c.switch_item, .switch_at = c.switch_at }, .fitting = .{ .scale = scale } };
+        a.c.fitting = &a.fitting;
+        fit.alt = a;
+        try a.c.begin();
+        a.same = sameItems(c, &a.c);
+        return if (a.same) &a.c else null;
+    }
+
+    /// Notes the styles and faces of the text of a line built in the
+    /// content put in at its scale.
+    noinline fn mark(fit: *Fit, l: *Layout, c: *const Content, frags: []const box_mod.Fragment, first: u32) Error!void {
+        const items = c.items.items();
+        for (frags, 0..) |f, k| {
+            if (f.kind != .text) continue;
+            const item = items[f.item];
+            try fit.marks.append(l.memory, .{ .fragment = first + @as(u32, @intCast(k)), .style = item.style, .face = item.face });
+        }
+    }
+
+    /// The items of the lines given the styles and faces their text was
+    /// built in (`marks`): a text item whose pieces are on lines of other
+    /// scales cut where each such line begins, each part an item of its
+    /// own - its source and white space walked to where it begins
+    /// (`Walk`) -, in the order of the content; the fragments pointed at
+    /// the items as they are now.
+    fn apply(fit: *Fit, c: *const Content, out: *box_mod.Lines, lines: []const box_mod.Line, fragments: []box_mod.Fragment) Error!void {
+        if (fit.marks.len == 0) return;
+        const l = c.l;
+        const text_length = c.text.len;
+        const anchors = c.anchors.items();
+        const m = l.memory;
+        const old = out.items;
+        const mark_of = m.alloc(u32, fragments.len) orelse return error.OutOfMemory;
+        defer m.free(u32, mark_of);
+        @memset(mark_of, none);
+        for (fit.marks.items(), 0..) |mk, k| mark_of[mk.fragment] = @intCast(k);
+        const line_of = m.alloc(u32, fragments.len) orelse return error.OutOfMemory;
+        defer m.free(u32, line_of);
+        @memset(line_of, 0);
+        for (lines, 0..) |ln, k| @memset(line_of[ln.first..][0..ln.count], @intCast(k));
+        // Each item's text fragments in the order of the lines.
+        const from = m.alloc(u32, old.len + 1) orelse return error.OutOfMemory;
+        defer m.free(u32, from);
+        @memset(from, 0);
+        for (fragments) |f| {
+            if (f.kind == .text) from[f.item + 1] += 1;
+        }
+        for (1..from.len) |k| from[k] += from[k - 1];
+        const order = m.alloc(u32, from[old.len]) orelse return error.OutOfMemory;
+        defer m.free(u32, order);
+        {
+            const fill = m.alloc(u32, old.len) orelse return error.OutOfMemory;
+            defer m.free(u32, fill);
+            @memcpy(fill, from[0..old.len]);
+            for (fragments, 0..) |f, k| {
+                if (f.kind != .text) continue;
+                order[fill[f.item]] = @intCast(k);
+                fill[f.item] += 1;
+            }
+        }
+        const moved = m.alloc(u32, old.len) orelse return error.OutOfMemory;
+        defer m.free(u32, moved);
+        var made: List(Item) = .{};
+        defer made.deinit(m);
+        const Piece = struct { line: u32, start: u32, mark: u32 };
+        var pieces: List(Piece) = .{};
+        defer pieces.deinit(m);
+        const marks = fit.marks.items();
+        for (old, 0..) |item, index| {
+            moved[index] = @intCast(made.len);
+            const own = order[from[index]..from[index + 1]];
+            if (item.kind != .text or own.len == 0) {
+                try made.append(m, item);
+                continue;
+            }
+            pieces.len = 0;
+            for (own) |k| {
+                const f = fragments[k];
+                const start: u32 = if (f.start >= text_length) std.math.maxInt(u32) else f.start;
+                if (pieces.len > 0) {
+                    const last = &pieces.items()[pieces.len - 1];
+                    if (last.line == line_of[k] or sameMark(marks, last.mark, mark_of[k])) {
+                        if (last.line == line_of[k]) last.start = @min(last.start, start);
+                        continue;
+                    }
+                }
+                try pieces.append(m, .{ .line = line_of[k], .start = start, .mark = mark_of[k] });
+            }
+            // A part begins where its first line's text does, after the
+            // part before it.
+            var kept: usize = 1;
+            for (pieces.items()[1..]) |p| {
+                const floor = if (kept == 1) item.start else pieces.items()[kept - 1].start;
+                if (p.start == std.math.maxInt(u32) or p.start <= floor or p.start >= item.end) continue;
+                pieces.items()[kept] = p;
+                kept += 1;
+            }
+            pieces.len = kept;
+            var walk = Walk.of(anchors, &item);
+            for (pieces.items(), 0..) |p, k| {
+                var part = item;
+                if (k > 0) {
+                    part.start = p.start;
+                    while (walk.out < p.start) _ = walk.next() orelse break;
+                    part.source = @intCast(walk.i);
+                    part.after_space = walk.after;
+                }
+                if (k + 1 < pieces.len) part.end = pieces.items()[k + 1].start;
+                if (p.mark != none) {
+                    part.style = marks[p.mark].style;
+                    part.face = marks[p.mark].face;
+                }
+                try made.append(m, part);
+            }
+            // Its fragments of the part of their line.
+            for (own) |k| {
+                var p: usize = 0;
+                while (p + 1 < pieces.len and pieces.items()[p + 1].line <= line_of[k]) p += 1;
+                fragments[k].item = moved[index] + @as(u32, @intCast(p));
+            }
+        }
+        for (fragments) |*f| {
+            if (f.kind != .text) f.item = moved[f.item];
+        }
+        const items = l.pool.alloc(Item, made.len) orelse return error.OutOfMemory;
+        @memcpy(items, made.items());
+        out.items = items;
+    }
+
+    fn sameMark(marks: []const FitMark, a: u32, b: u32) bool {
+        if (a == b) return true;
+        if (a == none or b == none) return false;
+        return marks[a].style == marks[b].style and marks[a].face == marks[b].face;
+    }
+};
+
+/// A scale kept within `text-fit`'s limit, a factor (Blink's
+/// `RestrictScale`): a growth no more than it, a shrink no less.
+fn restrictFit(scale: f32, grow: bool, limit: ?f32) f32 {
+    const most = limit orelse return scale;
+    return if (grow) @min(scale, @max(most, 1)) else @max(scale, @min(most, 1));
+}
+
+/// Whether the content put in again at a scale came to the same items
+/// as the block's own.
+fn sameItems(a: *const Content, b: *const Content) bool {
+    if (!mem.eql(u8, a.text.items(), b.text.items()) or a.items.len != b.items.len) return false;
+    if (a.vertical.len != b.vertical.len or a.later.len != b.later.len or a.trims.len != b.trims.len or a.autospaces.len != b.autospaces.len) return false;
+    for (a.items.items(), b.items.items()) |x, y| {
+        if (x.kind != y.kind or x.box != y.box or x.start != y.start or x.end != y.end) return false;
+    }
+    return true;
+}
+
+/// What of a line's text `text-fit` scales (Blink's flexible size): its
+/// text's widths, the fixed letter and word spacing in them left out -
+/// but not what hangs, its tabs and its hyphen.
+fn flexibleOf(l: *Layout, c: *const Content, frags: []const box_mod.Fragment) i32 {
+    const items = c.items.items();
+    var sum: i32 = 0;
+    for (frags) |f| {
+        if (f.kind != .text or f.hangs or f.tab or f.hyphen) continue;
+        const item = items[f.item];
+        const t = item.style.text;
+        const letter: i32 = if (!t.letter_spacing.normal and t.letter_spacing.value.kind == .length) seam.fromPx(t.letter_spacing.value.px) else 0;
+        const word: i32 = if (t.word_spacing.kind == .length) seam.fromPx(t.word_spacing.px) else 0;
+        if (letter == 0 and word == 0) {
+            sum +|= f.width;
+            continue;
+        }
+        var spacing = spacingOf(l, item.style);
+        spacing.letter -= letter;
+        spacing.word -= word;
+        sum +|= c.widthWith(item, f.start, f.end, spacing, .{ .before = f.around_before, .after = f.around_after });
+    }
+    return sum;
+}
+
+/// The measures of a block's content and those of its content put in at
+/// a scale changed over, the one laid out in the other's place
+/// (`Fit`): its items, how they sit, its root inline box, the brackets
+/// of `text-spacing-trim`, the spaces of `text-autospace`, its scale.
+noinline fn swapMeasures(a: *Content, b: *Content) void {
+    mem.swap(List(Item), &a.items, &b.items);
+    mem.swap(List(Vertical), &a.vertical, &b.vertical);
+    mem.swap(Vertical, &a.root, &b.root);
+    mem.swap(Vertical, &a.root_first, &b.root_first);
+    mem.swap(List(Later), &a.later, &b.later);
+    mem.swap(*const Face, &a.block_face, &b.block_face);
+    mem.swap(List(Content.Trimmed), &a.trims, &b.trims);
+    mem.swap(List(AutoSpace), &a.autospaces, &b.autospaces);
+    mem.swap(?*Fitting, &a.fitting, &b.fitting);
+}
+
 /// A block's inline content laid out in lines `width` wide: beside the
 /// floats of its formatting context where they reach its lines, or
 /// where floats are in it (`layoutAround`).
@@ -4436,7 +5142,7 @@ pub fn layout(l: *Layout, block: *Box, width: i32, inner: flow.Containing) Error
     defer units.deinit(l.memory);
     try unitsOf(&c, &units);
     const indent_style = block.style.text.text_indent;
-    const indent = Indent{ .amount = l.length(indent_style.value, width), .hanging = indent_style.hanging, .each_line = indent_style.each_line };
+    const indent = Indent{ .amount = l.length(indent_style.value, width), .hanging = indent_style.hanging, .each_line = indent_style.each_line, .formats_first = formatsFirst(block) };
     var spans: List(Span) = .{};
     defer spans.deinit(l.memory);
     try breakLines(&c, &units, width, indent, &spans);
@@ -4490,9 +5196,14 @@ pub fn layout(l: *Layout, block: *Box, width: i32, inner: flow.Containing) Error
     var open_boxes: List(u32) = .{};
     defer open_boxes.deinit(l.memory);
     var y: i32 = 0;
+    // `text-fit` (since 1.73): each line's scale, and the content put in
+    // at it (`Fit`).
+    var fit: ?*Fit = null;
+    defer if (fit) |f| Fit.destroy(l, f);
     if (around) {
         y = try layoutAround(&c, &units, width, indent, &lines, &fragments, &open_boxes, &result, styled_first);
     } else {
+        if (Fit.applies(l, &c)) fit = try Fit.make(&c, units.items(), spans.items(), width, styled_first);
         // The room above the line, or how far what is above reaches
         // into it (`placeLine`).
         var space = inner.annotation_space;
@@ -4529,6 +5240,9 @@ pub fn layout(l: *Layout, block: *Box, width: i32, inner: flow.Containing) Error
                 result.last_baseline = ln.top +| ln.baseline;
             }
             try lines.append(l.memory, ln);
+            // Each line built in the content put in at its scale, in
+            // place of the block's own (`Fit.next`).
+            if (fit) |f| try f.next(&c, ln.first, styled_first, index + 1, out, lines.items(), fragments.items());
         }
         result.end_space = space;
     }
@@ -4537,7 +5251,10 @@ pub fn layout(l: *Layout, block: *Box, width: i32, inner: flow.Containing) Error
     if (letter_mod.isLetter(l, block)) y = try shapeLetterLines(&c, lines.items(), fragments.items(), &result);
     // The faces the lines gave the brackets and dots of
     // `text-spacing-trim` (`Content.trimLine`).
-    for (c.trims.items()) |t| out.items[t.item].face = c.items.items()[t.item].face;
+    // A block `text-fit` fits gave them with its last line (`Fit.next`).
+    if (fit == null) for (c.trims.items()) |t| {
+        out.items[t.item].face = c.items.items()[t.item].face;
+    };
     out.lines = l.pool.alloc(box_mod.Line, lines.len) orelse return error.OutOfMemory;
     @memcpy(out.lines, lines.items());
     out.fragments = l.pool.alloc(box_mod.Fragment, fragments.len) orelse return error.OutOfMemory;
@@ -4784,6 +5501,12 @@ fn layoutAround(c: *Content, units: *List(Unit), width: i32, indent: Indent, lin
     while (start < units.len) : (index += 1) {
         var high: i32 = if (letter_placed) strut else @max(strut, letter_high);
         var tries: usize = 0;
+        // The tries a pixel lower beside a shape, the try the last of
+        // them was, and the height the line was laid out at before this
+        // one beside a shape.
+        var steps: usize = 0;
+        var tries_from: usize = 0;
+        var high_before: ?i32 = null;
         var floats_mark = l.bfc.mark();
         // The floats before the line's (`text-box-trim`).
         const line_mark = floats_mark;
@@ -4830,7 +5553,7 @@ fn layoutAround(c: *Content, units: *List(Unit), width: i32, indent: Indent, lin
             // Where it does not fit: lower, or in less room.
             var lower: ?i32 = null;
             var higher: ?i32 = null;
-            if (taken and tries < 2 * l.bfc.floats.len + 8) {
+            if (taken and tries - tries_from < 2 * l.bfc.floats.len + 8) {
                 // Lower only past the floats there before the line: those
                 // it placed go down with it (Blink's layout opportunities,
                 // the last taken overflowing) - and only where the block
@@ -4839,12 +5562,30 @@ fn layoutAround(c: *Content, units: *List(Unit), width: i32, indent: Indent, lin
                 const before = prior.room(top_y, top_y +| high, inner.bfc_x, inner.bfc_x +| width, true);
                 if (used > available and before.intruded and wraps(block.style)) {
                     if (prior.nextEdge(top_y)) |edge| lower = edge - inner.bfc_y;
-                } else if (ln.height > high) {
+                    // Beside a float's shape a pixel lower at a time, as
+                    // Blink tries each place of the line there (since
+                    // 1.73).
+                    if (lower != null and steps < 1 << 16 and prior.shapedAt(top_y)) {
+                        lower = @min(lower.?, y +| seam.unit);
+                        steps += 1;
+                        tries_from = tries + 1;
+                    }
+                } else if (ln.height != high) {
                     const across = l.bfc.room(top_y, top_y +| ln.height, inner.bfc_x, inner.bfc_x +| width, true);
-                    if (across.width() < available and used > across.width()) higher = ln.height;
+                    if (ln.height > high and across.width() < available and used > across.width()) higher = ln.height;
                     // Beside a shape the room is the line's whole
-                    // height's (Blink's lines again at their height).
-                    if (across.shaped and (across.left != room.left or across.right != room.right)) higher = ln.height;
+                    // height's: the line laid out again at its height
+                    // where the room is otherwise, but for one that
+                    // goes back and forth between two heights, which
+                    // only gets less (Blink's `use_new_size`).
+                    if (across.shaped or room.shaped) {
+                        const new_width = across.width();
+                        const use_new = if (high_before == ln.height) new_width < available else new_width != available;
+                        if (use_new) {
+                            high_before = high;
+                            higher = ln.height;
+                        }
+                    }
                 }
             }
             if (lower != null or higher != null) {
@@ -4860,6 +5601,7 @@ fn layoutAround(c: *Content, units: *List(Unit), width: i32, indent: Indent, lin
                 if (lower) |to| {
                     y = to;
                     high = if (letter_placed) strut else @max(strut, letter_high);
+                    high_before = null;
                 } else {
                     high = higher.?;
                 }
@@ -5078,7 +5820,7 @@ fn shapeLetterLines(c: *Content, lines: []box_mod.Line, fragments: []box_mod.Fra
         var found = false;
         const frags = fragments[ln.first..][0..ln.count];
         // From its start: past its indent where that is on the left.
-        var pen: i32 = if (index == 0 and c.block.style.text.direction != .rtl) c.l.length(c.block.style.text.text_indent.value, 0) else 0;
+        var pen: i32 = if (index == 0 and c.block.style.text.direction != .rtl and formatsFirst(c.block)) c.l.length(c.block.style.text.text_indent.value, 0) else 0;
         // In the order they stand in from the left.
         var order: [16]u32 = undefined;
         var count: usize = 0;
@@ -5271,12 +6013,23 @@ fn buildLine(l: *Layout, c: *Content, units: []const Unit, fragments: *List(box_
                     // script's run, apart from what follows of another,
                     // as Blink shapes it (`scriptCut`, 1.72): a piece
                     // ends after it, as at a tab.
-                    const cut = c.scriptCut(item, piece, tab_found);
+                    // And where `text-autospace` puts a space (since
+                    // 1.73): the piece drawn with it after its end.
+                    const script_cut = c.scriptCut(item, piece, tab_found);
+                    const cut = c.autospaceCut(piece, script_cut orelse tab_found) orelse script_cut;
                     const tab_at = cut orelse tab_found;
                     while (walked <= j and units[walked].start < tab_at) : (walked += 1) _ = pen.width(c, units, @intCast(walked), x);
+                    // A space of `text-autospace` before the piece, after
+                    // a run read from right to left (`autospaceAhead`):
+                    // room of its own before it, with no glyph.
+                    const lead = c.autospaceAhead(piece);
+                    if (lead > 0 and tab_at > piece) {
+                        try fragments.append(m, .{ .kind = .text, .item = u.item, .x = x, .width = lead, .start = piece, .end = piece, .tab = true, .level = level });
+                        x +|= lead;
+                    }
                     if (cut != null) {
                         const around = c.aroundIn(piece, tab_at, line_from, line_to);
-                        const w = c.widthWith(item, piece, tab_at, spacing, around);
+                        const w = c.widthWith(item, piece, tab_at, spacing, around) -| (if (tab_at > piece) lead else 0);
                         const joins = c.joinsAt(piece, tab_at);
                         try fragments.append(m, .{ .kind = .text, .item = u.item, .x = x, .width = w, .start = piece, .end = tab_at, .level = level, .join_before = joins.before, .join_after = joins.after, .around_before = around.before, .around_after = around.after });
                         x +|= w;
@@ -5285,7 +6038,9 @@ fn buildLine(l: *Layout, c: *Content, units: []const Unit, fragments: *List(box_
                     }
                     if (tab_at > piece) {
                         const around = c.aroundIn(piece, tab_at, line_from, line_to);
-                        const w = c.widthWith(item, piece, tab_at, spacing, around);
+                        // None of `text-autospace` at the line's end.
+                        const unspaced = if (j == last_text and tab_at == end) c.autospaceEnding(end) else 0;
+                        const w = c.widthWith(item, piece, tab_at, spacing, around) -| unspaced -| lead;
                         const joins = c.joinsAt(piece, tab_at);
                         try fragments.append(m, .{ .kind = .text, .item = u.item, .x = x, .width = w, .start = piece, .end = tab_at, .level = level, .join_before = joins.before, .join_after = joins.after, .around_before = around.before, .around_after = around.after });
                         x +|= w;
@@ -6146,7 +6901,11 @@ fn takesRoom(c: *const Content, units: []const Unit) bool {
             .out => {},
             .open, .close => {
                 const b = item.box;
-                if (b.margin[left] + b.border[left] + b.padding[left] != 0 or b.margin[right] + b.border[right] + b.padding[right] != 0) return true;
+                // In quirks and limited-quirks mode a margin alone makes
+                // no line (Blink's `IsInlineBoxStartEmpty`, since 1.73).
+                const quirks = c.l.line_quirks;
+                if ((if (quirks) 0 else b.margin[left]) +| b.border[left] +| b.padding[left] != 0 or
+                    (if (quirks) 0 else b.margin[right]) +| b.border[right] +| b.padding[right] != 0) return true;
             },
         }
     }
@@ -6266,20 +7025,44 @@ fn heightOf(c: *Content, units: []const Unit, frags: []box_mod.Fragment, ln: *bo
     // `AnnotationBoxBlockAxisMargins`, since 1.62).
     const annotation = c.block.flags.ruby_annotation;
     const boxed = annotation and boxedAnnotation(c.block);
-    var above: i32 = if (boxed) root.font_ascent else if (annotation) 0 else root.ascent;
-    var below: i32 = if (boxed) root.font_descent else if (annotation) 0 else root.descent;
+    // In quirks and limited-quirks mode the block's strut counts only on
+    // a line with text or a forced break of the block's own - or of a
+    // list item -, an inline box's only where it has those on the line or
+    // a border or a padding at a side it has there (`Texted`; Blink's
+    // `LineHeightMode::kQuirk`).
+    const quirky = c.l.line_quirks and !annotation and !c.block.flags.list_item;
+    const texts: Texted = if (quirky) .of(c, frags, units, first) else .{};
+    const strut_counts = !quirky or texts.counts(c, none, null);
+    // Without the strut the line reaches nothing yet - not 0, which a
+    // `<br>` of a negative leading would not go below (Blink's empty
+    // metrics).
+    const unreached = Edges.nothing;
+    var above: i32 = if (boxed) root.font_ascent else if (annotation) 0 else if (!strut_counts) unreached else root.ascent;
+    var below: i32 = if (boxed) root.font_descent else if (annotation) 0 else if (!strut_counts) unreached else root.descent;
     var edge_height: i32 = 0;
     // The same without the ruby annotations (`Line.annotation_room`).
     var plain_above = above;
     var plain_below = below;
     // And without the emphasis marks' bands either: Blink's line box
     // (`Room`).
-    var box_above = above -| if (boxed or annotation) 0 else root.marks[0];
-    var box_below = below -| if (boxed or annotation) 0 else root.marks[1];
+    var box_above = above -| if (boxed or annotation or !strut_counts) 0 else root.marks[0];
+    var box_below = below -| if (boxed or annotation or !strut_counts) 0 else root.marks[1];
     // Ruby: the annotations of all the rubies on the line in rows, each
     // moved out by what `annotationRows` leaves in its fragment's `y`.
     const rows = c.ruby;
     if (rows) annotationRows(c, frags, first);
+    // The inline boxes at the top or the bottom, each as high as it and
+    // what is in it reach about its baseline (`Edges`); a picture there
+    // as high as it is (`Edges.of`).
+    var edges: Edges = .{};
+    for (frags) |f| {
+        if (f.kind != .box or annotation) continue;
+        const v = c.verticalAt(f.item, first);
+        if (v.edge == .no) continue;
+        // In quirks mode an inline box's own height only as `Texted`
+        // counts it.
+        edges.add(f.item, v, !(quirky and !texts.counts(c, f.item, &f)));
+    }
     for (frags) |f| {
         var v = c.verticalAt(f.item, first);
         if (rows and f.kind == .atomic and items[f.item].box.flags.ruby_annotation) rise(&v, f.y);
@@ -6293,9 +7076,11 @@ fn heightOf(c: *Content, units: []const Unit, frags: []box_mod.Fragment, ln: *bo
             // box's own font where its line height is `normal` (1.57).
             const reach = if (annotation) c.emReach(items[f.item], f.start, f.end) else c.fallbackReach(items[f.item], f.start, f.end) orelse continue;
             const parent = c.verticalAt(v.parent, first);
-            if (parent.edge != .no) {
-                edge_height = @max(edge_height, @max(parent.ascent, reach[0]) +| @max(parent.descent, reach[1]));
-                continue;
+            if (edges.len > 0 or parent.edge != .no) {
+                if (edges.within(c, v.parent, first)) |e| {
+                    e.reach(reach[0] -| parent.shift, reach[1] +| parent.shift);
+                    continue;
+                }
             }
             above = @max(above, reach[0] -| parent.shift);
             below = @max(below, reach[1] +| parent.shift);
@@ -6305,9 +7090,24 @@ fn heightOf(c: *Content, units: []const Unit, frags: []box_mod.Fragment, ln: *bo
             box_below = @max(box_below, reach[1] +| parent.shift);
             continue;
         }
-        if (v.edge != .no) {
-            edge_height = @max(edge_height, v.ascent +| v.descent);
-            continue;
+        if (quirky and f.kind == .box and !texts.counts(c, f.item, &f)) {
+            // But one at its parent's text top or bottom is a point of
+            // no height there (Blink's pending empty metrics made
+            // `FontHeight()` and moved; since 1.73).
+            const kind = items[f.item].box.style.box.vertical_align.kind;
+            if (kind != .text_top and kind != .text_bottom) continue;
+            const at = if (kind == .text_top) v.ascent -| v.shift else -(v.descent +| v.shift);
+            v.ascent = at;
+            v.descent = -at;
+            v.shift = 0;
+            v.marks = .{ 0, 0 };
+        }
+        if (v.edge != .no) continue;
+        if (edges.len > 0) {
+            if (edges.within(c, v.parent, first)) |e| {
+                e.reach(v.ascent -| v.shift, v.descent +| v.shift);
+                continue;
+            }
         }
         above = @max(above, v.ascent -| v.shift);
         below = @max(below, v.descent +| v.shift);
@@ -6317,6 +7117,27 @@ fn heightOf(c: *Content, units: []const Unit, frags: []box_mod.Fragment, ln: *bo
         box_above = @max(box_above, v.ascent -| v.marks[0] -| v.shift);
         box_below = @max(box_below, v.descent -| v.marks[1] +| v.shift);
     }
+    // In quirks mode the `<br>`s that give the line a height (`Texted`).
+    for (texts.breaks[0..texts.breaks_len]) |index| {
+        const v = c.verticalAt(index, first);
+        // One in a box at the top or the bottom part of that box's height.
+        if (edges.len > 0) {
+            if (edges.within(c, v.parent, first)) |e| {
+                e.reach(v.ascent -| v.shift, v.descent +| v.shift);
+                continue;
+            }
+        }
+        above = @max(above, v.ascent -| v.shift);
+        below = @max(below, v.descent +| v.shift);
+        plain_above = @max(plain_above, v.ascent -| v.shift);
+        plain_below = @max(plain_below, v.descent +| v.shift);
+        box_above = @max(box_above, v.ascent -| v.shift);
+        box_below = @max(box_below, v.descent +| v.shift);
+    }
+    // What reaches nothing yet, nothing.
+    inline for (.{ &above, &below, &plain_above, &plain_below, &box_above, &box_below }) |v| {
+        if (v.* <= unreached / 2) v.* = 0;
+    }
     // An outside marker's picture on the first line, its bottom on the
     // baseline: the line as high as it reaches, as Blink lays the
     // marker out in the line (since 1.62); a text marker's line as far
@@ -6324,6 +7145,36 @@ fn heightOf(c: *Content, units: []const Unit, frags: []box_mod.Fragment, ln: *bo
     above = @max(above, marker);
     plain_above = @max(plain_above, marker);
     box_above = @max(box_above, marker);
+    for (frags) |f| {
+        const e = edges.of(c, f, first, annotation) orelse continue;
+        edge_height = @max(edge_height, e.height());
+    }
+    if (quirky) {
+        // In quirks mode an inline box that gives the line no height
+        // itself (`Texted`) but holds another box or a picture there is
+        // as high as its line height for those at the top or the bottom
+        // to align against - Blink's box fragments in its
+        // `MetricsForTopAndBottomAlign` (since 1.73).
+        var tops = false;
+        var bottoms = false;
+        for (frags) |f| {
+            const e = edges.of(c, f, first, annotation) orelse continue;
+            if (e.at == .top) tops = true;
+            if (e.at == .bottom) bottoms = true;
+        }
+        for (frags) |f| {
+            if (!tops and !bottoms) break;
+            if (f.kind != .box or texts.counts(c, f.item, &f)) continue;
+            const v = c.verticalAt(f.item, first);
+            if (v.edge != .no or edges.within(c, v.parent, first) != null) continue;
+            const parent_of = for (frags) |g| {
+                if ((g.kind == .box or g.kind == .atomic) and c.verticalAt(g.item, first).parent == f.item) break true;
+            } else false;
+            if (!parent_of) continue;
+            if (tops) above = @max(above, v.ascent -| v.shift);
+            if (bottoms) below = @max(below, v.descent +| v.shift);
+        }
+    }
     if (edge_height > 0) {
         // The boxes at the top or bottom, in order, each against what
         // the line reaches so far, as Blink aligns them
@@ -6331,17 +7182,9 @@ fn heightOf(c: *Content, units: []const Unit, frags: []box_mod.Fragment, ln: *bo
         // reaches further down, the rest keeping to the top; one at the
         // bottom further up, the rest keeping to the bottom.
         for (frags) |f| {
-            if (f.kind == .out) continue;
-            if (f.kind == .atomic and f.item == c.letter) continue;
-            if (annotation and (f.kind == .box or (boxed and f.kind == .text))) continue;
-            const v = c.verticalAt(f.item, first);
-            const at, const height = if (f.kind == .text) blk: {
-                const parent = c.verticalAt(v.parent, first);
-                if (parent.edge == .no) continue;
-                const reach = if (annotation) c.emReach(items[f.item], f.start, f.end) else c.fallbackReach(items[f.item], f.start, f.end) orelse continue;
-                break :blk .{ parent.edge, @max(parent.ascent, reach[0]) +| @max(parent.descent, reach[1]) };
-            } else .{ v.edge, v.ascent +| v.descent };
-            switch (at) {
+            const e = edges.of(c, f, first, annotation) orelse continue;
+            const height = e.height();
+            switch (e.at) {
                 .no => {},
                 .top => below = @max(below, height -| above),
                 .bottom => above = @max(above, height -| below),
@@ -6356,12 +7199,17 @@ fn heightOf(c: *Content, units: []const Unit, frags: []box_mod.Fragment, ln: *bo
         var v = c.verticalAt(f.item, first);
         if (rows and f.kind == .atomic and item.box.flags.ruby_annotation) rise(&v, f.y);
         var shift = v.shift;
-        if (v.edge == .top) shift = v.ascent -| above;
-        if (v.edge == .bottom) shift = below -| v.descent;
+        // A box at the top or the bottom where all it holds reaches to
+        // there; what is in it moved with it (since 1.73).
+        if (v.edge != .no and f.kind != .text) {
+            if (edges.of(c, f.*, first, annotation)) |e| shift = e.placed(above, below);
+        }
+        const moved = if (edges.len > 0 and (f.kind == .text or v.edge == .no)) edges.moveOf(c, v.parent, first, above, below) else 0;
+        if (f.kind != .text) shift +|= moved;
         switch (f.kind) {
             .text => {
                 const parent = c.verticalAt(v.parent, first);
-                f.y = above +| parent.shift;
+                f.y = above +| parent.shift +| moved;
             },
             .box => {
                 const b = item.box;
@@ -6384,6 +7232,177 @@ fn heightOf(c: *Content, units: []const Unit, frags: []box_mod.Fragment, ln: *bo
     if (c.flipped) flipLine(items, frags, ln);
     return true;
 }
+
+/// The boxes a line's text and forced breaks are in, for quirks mode's
+/// line heights (`heightOf`): the first few - all of them counted where
+/// there are more, as outside quirks mode.
+const Texted = struct {
+    boxes: [32]u32 = undefined,
+    len: usize = 0,
+    all: bool = false,
+    /// The line's `<br>`s that give it a height of their own (`of`).
+    breaks: [4]u32 = undefined,
+    breaks_len: usize = 0,
+
+    fn of(c: *const Content, frags: []const box_mod.Fragment, units: []const Unit, first: bool) Texted {
+        var t: Texted = .{};
+        for (frags) |f| {
+            if (f.kind != .text or f.end <= f.start) continue;
+            t.add(c.verticalAt(f.item, first).parent);
+        }
+        // A `<br>` gives a height of its own line height (`collectOne`)
+        // where nothing before it on the line in its box - text, an
+        // atomic box, an inline box with a border or a padding - has
+        // given that box one (Blink's control items, since 1.73).
+        const items = c.items.items();
+        for (units, 0..) |u, k| {
+            if (items[u.item].kind != .line_break) continue;
+            const parent = c.verticalAt(u.item, first).parent;
+            const sized = t.all or std.mem.indexOfScalar(u32, t.boxes[0..t.len], parent) != null or for (units[0..k]) |e| {
+                const item = items[e.item];
+                const gives = switch (item.kind) {
+                    .text => e.end > e.start,
+                    .atomic => true,
+                    .open => item.box.border[left] != 0 or item.box.padding[left] != 0,
+                    else => false,
+                };
+                if (gives and (e.item == parent or c.within(e.item, parent, first)) and c.unitesInto(e.item, parent, first)) break true;
+            } else false;
+            if (!sized and t.breaks_len < t.breaks.len) {
+                t.breaks[t.breaks_len] = u.item;
+                t.breaks_len += 1;
+            }
+        }
+        return t;
+    }
+
+    fn add(t: *Texted, parent: u32) void {
+        if (t.all or std.mem.indexOfScalar(u32, t.boxes[0..t.len], parent) != null) return;
+        if (t.len == t.boxes.len) {
+            t.all = true;
+            return;
+        }
+        t.boxes[t.len] = parent;
+        t.len += 1;
+    }
+
+    /// Whether the box of item `index` - the block's own for `none` -
+    /// counts towards the line's height: it has text on the line, or an
+    /// inline box, its part `frag`, a border or a padding at a side that
+    /// part has - not a margin (Blink's empty items in quirks mode,
+    /// `IsInlineBoxStartEmpty`).
+    fn counts(t: *const Texted, c: *const Content, index: u32, frag: ?*const box_mod.Fragment) bool {
+        if (t.all) return true;
+        if (index != none) {
+            const b = c.items.items()[index].box;
+            const f = frag orelse return true;
+            if (f.left_edge and (b.border[left] != 0 or b.padding[left] != 0)) return true;
+            if (f.right_edge and (b.border[right] != 0 or b.padding[right] != 0)) return true;
+        }
+        return std.mem.indexOfScalar(u32, t.boxes[0..t.len], index) != null;
+    }
+};
+
+/// A line's boxes at the top or the bottom (`vertical-align`), for
+/// `heightOf`: each as high as it and what it holds reach about its
+/// baseline - the boxes and text in it, but those in a box at the top
+/// or the bottom in it, which is one of its own -, as Blink unites a
+/// box's children's metrics into it and aligns it by them
+/// (`ApplyBaselineShift`; since 1.73). The first few; what is in more
+/// counts as it sits.
+const Edges = struct {
+    const Edge = struct {
+        item: u32,
+        at: @FieldType(Vertical, "edge"),
+        /// Its baseline's distance below the block's as it sat.
+        shift: i32,
+        ascent: i32,
+        descent: i32,
+
+        /// What is in it reaching `a` above the block's baseline and `d`
+        /// below, as it sat.
+        fn reach(e: *Edge, a: i32, d: i32) void {
+            e.ascent = @max(e.ascent, a +| e.shift);
+            e.descent = @max(e.descent, d -| e.shift);
+        }
+
+        /// Its baseline's distance below the block's once put at the top
+        /// or the bottom of a line reaching `above` and `below`.
+        fn placed(e: *const Edge, above: i32, below: i32) i32 {
+            return if (e.at == .top) counted(e.ascent) -| above else below -| counted(e.descent);
+        }
+
+        fn height(e: *const Edge) i32 {
+            return counted(e.ascent) +| counted(e.descent);
+        }
+
+        /// A reach that counts nothing yet as none.
+        fn counted(v: i32) i32 {
+            return if (v <= nothing / 2) 0 else v;
+        }
+    };
+
+    /// A box's height that counts not yet.
+    const nothing: i32 = std.math.minInt(i32) / 4;
+
+    boxes: [16]Edge = undefined,
+    len: usize = 0,
+
+    fn add(es: *Edges, item: u32, v: Vertical, counts: bool) void {
+        if (es.len == es.boxes.len or es.find(item) != null) return;
+        es.boxes[es.len] = .{ .item = item, .at = v.edge, .shift = v.shift, .ascent = if (counts) v.ascent else nothing, .descent = if (counts) v.descent else nothing };
+        es.len += 1;
+    }
+
+    /// The box at the top or the bottom fragment `f` is of, where it is
+    /// one: an inline box as `add` took it up - as high as it alone
+    /// where more than `boxes` holds are on the line -, a picture as
+    /// high as it is; none for an annotation's inline box nor the
+    /// initial letter.
+    fn of(es: *Edges, c: *const Content, f: box_mod.Fragment, first: bool, annotation: bool) ?Edge {
+        if (f.kind != .box and f.kind != .atomic) return null;
+        if (annotation and f.kind == .box) return null;
+        if (f.kind == .atomic and f.item == c.letter) return null;
+        const v = c.verticalAt(f.item, first);
+        if (v.edge == .no) return null;
+        if (f.kind == .box) {
+            if (es.find(f.item)) |e| return e.*;
+        }
+        return .{ .item = f.item, .at = v.edge, .shift = v.shift, .ascent = v.ascent, .descent = v.descent };
+    }
+
+    fn find(es: *Edges, item: u32) ?*Edge {
+        for (es.boxes[0..es.len]) |*e| {
+            if (e.item == item) return e;
+        }
+        return null;
+    }
+
+    /// The box at the top or the bottom nearest round what is in the
+    /// inline box `index` (or is it): one of the line's, put in where
+    /// it has no part of its own on it.
+    fn within(es: *Edges, c: *const Content, index: u32, first: bool) ?*Edge {
+        var up = index;
+        var depth: usize = 0;
+        while (up != none and depth < 256) : (depth += 1) {
+            const v = c.verticalAt(up, first);
+            if (v.edge != .no) {
+                if (es.find(up)) |e| return e;
+                es.add(up, v, true);
+                return es.find(up);
+            }
+            up = v.parent;
+        }
+        return null;
+    }
+
+    /// How far what is in the inline box `index` moves with the box at
+    /// the top or the bottom nearest round it; 0 in none.
+    fn moveOf(es: *Edges, c: *const Content, index: u32, first: bool, above: i32, below: i32) i32 {
+        const e = es.within(c, index, first) orelse return 0;
+        return e.placed(above, below) -| e.shift;
+    }
+};
 
 /// An item sitting as `v` moved up by `by` (down where negative).
 fn rise(v: *Vertical, by: i32) void {
@@ -6598,7 +7617,7 @@ pub fn intrinsic(l: *Layout, block: *Box) Error!flow.Sizes {
     // What of it the floats met on it take.
     var line_floats: i32 = 0;
     const indent_style = block.style.text.text_indent;
-    const indent = Indent{ .amount = l.length(indent_style.value, 0), .hanging = indent_style.hanging, .each_line = indent_style.each_line };
+    const indent = Indent{ .amount = l.length(indent_style.value, 0), .hanging = indent_style.hanging, .each_line = indent_style.each_line, .formats_first = formatsFirst(block) };
     line_width = indent.of(true);
     // The places the word looked at may break at with a hyphen
     // (`hyphens: auto`), and the unit it ends before.

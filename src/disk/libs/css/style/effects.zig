@@ -375,7 +375,7 @@ pub fn backgroundClips(b: *Builder, s: Source) Error!void {
         };
         clips[n] = clip;
         boxes[n] = switch (clip) {
-            .border_box, .text => .border_box,
+            .border_box, .text, .border_area => .border_box,
             .padding_box => .padding_box,
             .content_box => .content_box,
         };
@@ -672,6 +672,68 @@ pub fn clipPath(b: *Builder, s: Source) Error!void {
         }
     }
     b.effects.clip_path = clip;
+}
+
+/// `border-shape` (since 1.43): one or two basic shapes, each on the box
+/// written after it; `half-border-box`, the box one shape is on where
+/// none is written, read as none written (Chrome 159 writes it back so),
+/// and of two shapes taken as none written too - `ClipPath.box` has no
+/// word for it.
+pub fn borderShape(b: *Builder, s: Source) Error!void {
+    var shape = css.BorderShape{};
+    // `half-border-box` written after a shape: not a geometry box, kept
+    // as no box given.
+    var half = [2]bool{ false, false };
+    var i: usize = 0;
+    while (i < s.matches.len) : (i += 1) {
+        const m = s.matches[i];
+        if (m.role == .function) {
+            if (shape.count == 2) break;
+            shape.shapes[shape.count] = .{ .kind = .shape, .shape = try computed.shapeFunction(b, s, m, s.matches[i + 1 ..][0..m.inner]) };
+            shape.count += 1;
+            i += m.inner;
+            continue;
+        }
+        if (m.role != .leaf or m.node.kind != .keyword or shape.count == 0) continue;
+        if (geometryBox(m.node.text)) |box| {
+            shape.shapes[shape.count - 1].box = box;
+            shape.shapes[shape.count - 1].box_given = true;
+        } else if (std.ascii.eqlIgnoreCase(m.node.text, "half-border-box")) half[shape.count - 1] = true;
+    }
+    // Two shapes the same on the same box: one, as Chrome 159 computes
+    // them (Blink's `HasSeparateInnerShape`).
+    if (shape.count == 2) {
+        const one = shape.shapes[0];
+        const two = shape.shapes[1];
+        const boxes_same = if (half[0] or half[1])
+            half[0] and half[1]
+        else
+            (if (one.box_given) one.box else .border_box) == (if (two.box_given) two.box else .padding_box);
+        if (boxes_same and sameShape(one.shape, two.shape)) {
+            shape.count = 1;
+            shape.shapes[1] = .{};
+        }
+    }
+    b.effects.border_shape = shape;
+}
+
+/// Whether two basic shapes are the same, their paths' data compared.
+fn sameShape(a: css.ShapeOutside, z: css.ShapeOutside) bool {
+    var x = a;
+    var y = z;
+    if (a.path != null and z.path != null) {
+        if (!std.mem.eql(u8, std.mem.span(a.path.?), std.mem.span(z.path.?))) return false;
+        x.path = null;
+        y.path = null;
+    }
+    if (a.points != null and z.points != null and a.point_count == z.point_count) {
+        const n = 2 * a.point_count;
+        if (!std.mem.eql(u8, std.mem.sliceAsBytes(a.points.?[0..n]), std.mem.sliceAsBytes(z.points.?[0..n]))) return false;
+        x.points = null;
+        y.points = null;
+    }
+    // `shape()`'s commands, kept apart, not compared: two are not one.
+    return std.meta.eql(x, y);
 }
 
 fn geometryBoxes(s: Source, list: *[most_layers]css.GeometryBox) usize {

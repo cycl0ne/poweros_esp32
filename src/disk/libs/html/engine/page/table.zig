@@ -376,6 +376,10 @@ const Grid = struct {
     table: *Box,
     collapse: bool,
     fixed: bool,
+    /// Its columns' percentages make its greatest width (`minMax`): not
+    /// where it is `width: max-content`, nor, measured, in a cell, a flex
+    /// or a grid container (Blink's `AllowColumnPercentages`, since 1.73).
+    percents: bool = true,
     /// Across and down; none where borders collapse.
     spacing: [2]i32 = .{ 0, 0 },
     columns: List(Column) = .{},
@@ -904,14 +908,15 @@ const Grid = struct {
         var plain_max: i32 = 0;
         var percent_sum: f32 = 0;
         for (g.columns.items()) |c| {
+            const percent = if (g.percents) c.percent else null;
             if (c.min) |m| {
                 min +|= if (g.fixed and c.constrained) c.most() else m;
-                if (c.percent) |p| {
+                if (percent) |p| {
                     if (p > 0 and c.most() > 0) percent_estimate = @max(percent_estimate, estimate(c.most(), 100 / p));
                 } else plain_max +|= c.most();
             }
             if (c.max) |m| max +|= m;
-            if (c.percent) |p| percent_sum += p;
+            if (percent) |p| percent_sum += p;
         }
         percent_sum = @min(percent_sum, 100);
         if (plain_max != 0 and percent_sum != 0) {
@@ -1400,12 +1405,26 @@ pub fn captionsHeight(l: *Layout, wrapper: *Box, width: i32) Error!i32 {
 /// A table wrapper's least and greatest widths: its table's border
 /// box's, its captions' least widths at least.
 pub fn intrinsic(l: *Layout, wrapper: *Box) Error!flow.Sizes {
+    return intrinsicOf(l, wrapper, true);
+}
+
+/// A table's least and greatest widths as its columns and captions make
+/// them, its own widths not counted: what a flex item's automatic least
+/// width is of (Blink's content-size suggestion), Chrome 159 flexing a
+/// table of `width: 500px` and `flex: 0 0 100px` to 100 pixels
+/// (table-as-item-specified-width; since 1.73).
+pub fn contentIntrinsic(l: *Layout, wrapper: *Box) Error!flow.Sizes {
+    return intrinsicOf(l, wrapper, false);
+}
+
+fn intrinsicOf(l: *Layout, wrapper: *Box, own: bool) Error!flow.Sizes {
     const table = tableOf(wrapper);
     var g = try Grid.init(l, table, null);
     defer g.deinit();
+    g.percents = percentsMeasured(wrapper, table);
     try g.columnWidths();
     var s = g.minMax();
-    if (!table.flags.anonymous) {
+    if (own and !table.flags.anonymous) {
         const st = table.style.box;
         const bp = g.outside() -| spacingOf(&g);
         if (fixedOf(l, st.width, bp, st.box_sizing)) |w| {
@@ -1416,6 +1435,12 @@ pub fn intrinsic(l: *Layout, wrapper: *Box) Error!flow.Sizes {
             s.min = @max(s.min, w);
             s.max = @max(s.max, w);
         }
+        // A fixed table of a percentage width as wide as all the room
+        // there is (Blink's `kTableMaxInlineSize`): Chrome 159 makes a
+        // float holding an empty one of `width: 100%` as wide as its
+        // containing block, a `max-content` flex box a million pixels
+        // (since 1.73).
+        if (g.fixed and st.width.kind == .length_percentage and st.width.value.kind != .length) s.max = @max(s.min, most_width);
     }
     var c = wrapper.first;
     while (c) |x| : (c = x.next) {
@@ -1425,6 +1450,22 @@ pub fn intrinsic(l: *Layout, wrapper: *Box) Error!flow.Sizes {
         s.max = @max(s.max, cs.min);
     }
     return s;
+}
+
+/// Whether a table's columns' percentages make its greatest width as it
+/// is measured (Blink's `AllowColumnPercentages`): not where its width
+/// is `max-content`, nor where it is in a cell, a flex or a grid
+/// container - Chrome 159 makes a flex row's table of two cells of
+/// `width: 100%` as wide as their text, not as its row
+/// (table-as-item-percent-width-cell-001), a float's as its containing
+/// block.
+fn percentsMeasured(wrapper: *const Box, table: *const Box) bool {
+    if (!table.flags.anonymous and table.style.box.width.kind == .max_content) return false;
+    var up = wrapper.parent;
+    while (up) |p| : (up = p.parent) {
+        if (p.part == .cell or box_mod.holdsItems(p)) return false;
+    }
+    return true;
 }
 
 /// The spacing across a table: before, between and after its columns
@@ -1447,6 +1488,7 @@ pub fn layoutWrapper(l: *Layout, wrapper: *Box, cb: flow.Containing) Error!flow.
     const table = tableOf(wrapper);
     var g = try Grid.init(l, table, cb.width);
     defer g.deinit();
+    g.percents = table.flags.anonymous or table.style.box.width.kind != .max_content;
     try g.columnWidths();
     const sizes = g.minMax();
     var least = sizes.min;
@@ -1463,7 +1505,18 @@ pub fn layoutWrapper(l: *Layout, wrapper: *Box, cb: flow.Containing) Error!flow.
     const bp = g.outside() -| spacingOf(&g);
     const basis = cb.percent_basis orelse cb.width;
     const given: ?i32 = if (table.flags.anonymous) null else givenWidth(l, st.width, basis, bp, st.box_sizing);
+    // `min-content`, `max-content` and `fit-content`: of its columns'
+    // widths, as Chrome 159 sizes a table of two cells of `width: 100%`
+    // and `width: min-content` as their text (since 1.73).
+    const keyword: ?i32 = if (table.flags.anonymous) null else switch (st.width.kind) {
+        .min_content => sizes.min,
+        .max_content => sizes.max,
+        .fit_content => @min(sizes.max, @max(sizes.min, room)),
+        else => null,
+    };
     if (given) |w| {
+        width = @max(w, least);
+    } else if (keyword) |w| {
         width = @max(w, least);
     } else if (flow.justifyStretches(wrapper, cb) or (cb.exact and wrapper.out.absolutely() and wrapper.style.layout.justify_self.kind == .stretch)) {
         // `justify-self: stretch`: as wide as the room it has - between

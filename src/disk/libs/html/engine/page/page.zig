@@ -180,6 +180,39 @@ pub const Options = struct {
     /// later, since 1.72: `css.Style.gaps`); false for an older one: a
     /// multi-column container's column rule alone is drawn.
     gaps: bool = true,
+    /// Whether the styles keep `margin-trim` (css.library 1.43 and
+    /// later, since 1.73); false for an older one, whose `css.Layout`
+    /// ends before it: no margin is trimmed.
+    margin_trim: bool = true,
+    /// Whether the styles keep `corner-shape` (css.library 1.43 and
+    /// later, since 1.73); false for an older one, whose `css.Edges`
+    /// ends before it: every corner is round.
+    corner_shape: bool = true,
+    /// Whether the styles keep `text-decoration-inset` (css.library 1.43
+    /// and later, since 1.73); false for an older one, whose `css.Box`
+    /// ends before it: no decoration line is inset.
+    decoration_inset: bool = true,
+    /// Whether the styles keep `text-autospace` (css.library 1.43 and
+    /// later, since 1.73); false for an older one, whose `css.Text` ends
+    /// before it: no space is put between ideographs and letters.
+    text_autospace: bool = true,
+    /// Whether the styles keep `text-fit` (css.library 1.43 and later,
+    /// since 1.73); false for an older one, whose `css.Text` ends before
+    /// it: no line is grown or shrunk to fit.
+    text_fit: bool = true,
+    /// Whether the styles keep `border-shape` (css.library 1.43 and
+    /// later, since 1.73); false for an older one, whose `css.Effects`
+    /// ends before it: no border is shaped.
+    border_shape: bool = true,
+    /// Whether `background-clip` reads `border-area` (css.library 1.43
+    /// and later, since 1.73); false for an older one: no background is
+    /// clipped to its border's area.
+    border_area: bool = true,
+    /// Whether the styles keep `flex-wrap: balance` and `flex-line-count`
+    /// (css.library 1.43 and later, since 1.73); false for an older one,
+    /// whose `css.Layout` ends before them: every flex line is filled
+    /// greedily.
+    flex_balance: bool = true,
 };
 
 /// What a state given an element did to what is drawn (`setState`):
@@ -432,7 +465,8 @@ pub const Page = struct {
             .forms = forms_mod.Forms.init(memory),
         };
         page.forms.patterns = options.patterns;
-        page.layout = .{ .memory = memory, .pool = &page.results, .fonts = options.fonts, .unicode_base = options.unicode_base, .styler = options.styler, .hyphenation = options.hyphenation, .text_justify = options.text_justify, .text_box = options.text_box, .baseline_source = options.baseline_source, .initial_letter = options.initial_letter, .anchors = options.anchors, .clip_rect = options.clip_rect, .gaps = options.gaps, .quirks = document.quirks == sdk_html.HTMLQ_QUIRKS, .abort = &page.abort };
+        page.layout = .{ .memory = memory, .pool = &page.results, .fonts = options.fonts, .unicode_base = options.unicode_base, .styler = options.styler, .hyphenation = options.hyphenation, .text_justify = options.text_justify, .text_box = options.text_box, .baseline_source = options.baseline_source, .initial_letter = options.initial_letter, .anchors = options.anchors, .clip_rect = options.clip_rect, .gaps = options.gaps, .margin_trim = options.margin_trim, .corner_shape = options.corner_shape, .decoration_inset = options.decoration_inset, .text_autospace = options.text_autospace, .text_fit = options.text_fit, .border_shape = options.border_shape, .border_area = options.border_area, .flex_balance = options.flex_balance, .quirks = document.quirks == sdk_html.HTMLQ_QUIRKS, .line_quirks = document.quirks != sdk_html.HTMLQ_NONE, .abort = &page.abort };
+        page.layout.pictures = &page.pictures;
         errdefer page.destroy();
         try page.readSheets();
         return page;
@@ -1983,8 +2017,19 @@ pub const Page = struct {
                 try page.layOut(v[0], v[1]);
             },
         }
-        // A transition the state started shown from where it starts.
-        if (page.motion_started) _ = try page.frame();
+        // A transition the state started shown from where it starts:
+        // what the state drew otherwise kept with what its first frame
+        // draws otherwise than the state did, the page painted twice.
+        if (page.motion_started) {
+            const state_changed = page.changed;
+            const state_painted = page.redrawn == .painted;
+            _ = try page.frame();
+            if (state_painted and page.redrawn == .painted) switch (state_changed) {
+                .all => page.changed = .all,
+                .nothing => {},
+                .part => |span| page.addDamage(span),
+            };
+        }
         // Controls the pointer showed or hid drawn again where they were
         // and are.
         if (media_moved and page.redrawn == .nothing and page.laid) {
@@ -2272,9 +2317,12 @@ pub const Page = struct {
                         h.x -= d[0];
                         h.y -= d[1];
                     },
-                    // Found within its clip's square; its corners not
-                    // yet.
-                    .round => {},
+                    // Not found where its corners cut it off (since
+                    // 1.73).
+                    .round => if (!page.inShape(link, h.x, h.y)) {
+                        shut = true;
+                        break;
+                    },
                     // Taken back through a transform to where what it
                     // holds is laid out (since 1.59).
                     .transform => {
@@ -2502,17 +2550,20 @@ pub const Page = struct {
     }
 
     /// Whether a point - (`x`, `y`) where the group of a `shape` link is
-    /// drawn - is in the polygon the group is cut to, as it is filled
-    /// (since 1.59).
+    /// drawn - is in the shape the group is cut to, as it is filled
+    /// (since 1.59; a polygon alone before 1.73); for a `round` link, in
+    /// its rounded box (since 1.73 - as Blink finds nothing a box's
+    /// rounded corners cut off).
     fn inShape(page: *const Page, link: paint.Link, x: i32, y: i32) bool {
         const g = switch (page.fx.effects.items()[link.effect]) {
             .group => |it| it,
             else => return true,
         };
+        const px = toPx(x -| link.area.x);
+        const py = toPx(y -| link.area.y);
+        if (link.kind == .round) return if (g.clip) |r| fx_mod.roundHolds(r, px, py) else true;
         const c = g.clip_path orelse return true;
-        if (c.kind != .polygon) return true;
-        const points = page.fx.points.items()[c.points[0]..][0..c.points[1]];
-        return inPolygon(points, toPx(x -| link.area.x), toPx(y -| link.area.y), c.evenodd);
+        return fx_mod.clipHolds(c, &page.fx, px, py);
     }
 };
 
@@ -3333,7 +3384,10 @@ const Hitter = struct {
         const own: Phase = if (box.flags.replaced and box.field == .none) .foreground else .background;
         // An inline `<svg>` is found where it draws a graphic whatever its
         // own `visibility` and `pointer-events` say (since 1.62).
-        const self = in and phase == own and elementOf(box) != null and (shown or (box.svg_hit != null and h.svgTarget(box, x, y) != null));
+        // Not where its rounded corners or its border shape cut it off
+        // (since 1.73).
+        const self = in and phase == own and elementOf(box) != null and (shown or (box.svg_hit != null and h.svgTarget(box, x, y) != null)) and
+            paint.inBorder(&h.page.layout, h.page.memory, box, h.x -| x, h.y -| y, false);
         const kept = [2]i32{ h.x, h.y };
         const kept_scroller = h.scroller;
         const kept_part = h.part;
@@ -3345,7 +3399,8 @@ const Hitter = struct {
         var within = !box.flags.skipped;
         if (within and box.flags.clips) {
             const a = paint.clipArea(box, x, y);
-            within = !(h.x < a.x or h.y < a.y or h.x >= a.x +| a.width or h.y >= a.y +| a.height);
+            within = !(h.x < a.x or h.y < a.y or h.x >= a.x +| a.width or h.y >= a.y +| a.height) and
+                paint.inBorder(&h.page.layout, h.page.memory, box, h.x -| x, h.y -| y, true);
             if (within and box.flags.scrolls) {
                 if (box.scroll) |s| {
                     h.x +|= s.x;
@@ -3958,29 +4013,6 @@ fn seenBack(turn: vector.Projective, px: f32, py: f32) ?[2]f32 {
     // Seen there in front of the eye.
     _ = turn.apply(.{ .x = lx, .y = ly }) orelse return null;
     return .{ lx, ly };
-}
-
-/// Whether a point is in a polygon, filled by the nonzero rule or the
-/// even-odd one (since 1.59).
-fn inPolygon(points: []const [2]f32, x: f32, y: f32, evenodd: bool) bool {
-    if (points.len < 3) return false;
-    var winding: i32 = 0;
-    var crossed: u32 = 0;
-    var from = points[points.len - 1];
-    for (points) |to| {
-        defer from = to;
-        const side = (to[0] - from[0]) * (y - from[1]) - (x - from[0]) * (to[1] - from[1]);
-        if (from[1] <= y) {
-            if (to[1] > y and side > 0) {
-                winding += 1;
-                crossed += 1;
-            }
-        } else if (to[1] <= y and side < 0) {
-            winding -= 1;
-            crossed += 1;
-        }
-    }
-    return if (evenodd) crossed % 2 == 1 else winding != 0;
 }
 
 fn join(a: Rect, b: Rect) Rect {

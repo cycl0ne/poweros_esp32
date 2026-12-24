@@ -988,6 +988,24 @@ pub const TextSpacingTrim = enum(u8) { normal, space_all, space_first, trim_star
 /// `text-justify` (CSS Text 3 §7.4), as Chrome 159 reads it: where a justified line widens - `auto` after its spaces and about its CJK characters, `none` nowhere, `inter_word` after its spaces only, `inter_character` between characters (`distribute` read as it). Inherited. Since 1.39.
 pub const TextJustify = enum(u8) { auto, none, inter_word, inter_character };
 
+/// `text-autospace` (CSS Text 4 §6.4): `normal` puts an eighth of the
+/// ideographic advance (`ic`) between an ideograph (Han, kana) and a
+/// letter or digit of another script next to it, as Blink's
+/// `TextAutoSpace` does; the initial `no-autospace`, as Chrome 159 has it,
+/// puts none. Since 1.43.
+pub const TextAutospace = enum(u8) { no_autospace, normal };
+
+/// `text-fit`: none, or a block's text grown or shrunk so that its lines
+/// fill its width - `consistent` one scale for the block, set by its
+/// longest line; `per-line` each line its own but the last; `per-line-all`
+/// each line its own -, at most to `limit` percent of the font size (0 for
+/// no limit). Since 1.43.
+pub const TextFit = extern struct {
+    kind: enum(u8) { none, grow, shrink } = .none,
+    method: enum(u8) { consistent, per_line, per_line_all } = .consistent,
+    limit: f32 = 0,
+};
+
 /// `text-box-trim` (CSS Inline 3 §4.1): which ends of a block container's
 /// content are trimmed to `text-box-edge` - its first line's over edge, its
 /// last line's under edge -, or an inline box's own. Since 1.41.
@@ -1008,6 +1026,19 @@ pub const TextBoxEdge = extern struct {
     auto: bool = true,
     over: TextBoxOver = .text,
     under: TextBoxUnder = .text,
+};
+
+/// `margin-trim` (CSS Box 4 §3): the ends of a box's content at which its
+/// children's margins are trimmed to nothing - the first child's
+/// block-start margin, the last's block-end margin, through children that
+/// collapse through. Chrome 159 reads the block ends alone; the inline
+/// bits are for a later Chrome. Since 1.43.
+pub const MarginTrim = packed struct(u8) {
+    block_start: bool = false,
+    block_end: bool = false,
+    inline_start: bool = false,
+    inline_end: bool = false,
+    _: u4 = 0,
 };
 
 /// `text-emphasis-style`'s shape (CSS Text Decoration 3 §3.1); `string`
@@ -1113,6 +1144,10 @@ pub const Text = extern struct {
     text_justify: TextJustify = .auto,
     /// `text-box-edge`. Since 1.41.
     text_box_edge: TextBoxEdge = .{},
+    /// `text-autospace`. Since 1.43.
+    text_autospace: TextAutospace = .no_autospace,
+    /// `text-fit`. Since 1.43.
+    text_fit: TextFit = .{},
 };
 
 /// `math-style`: a formula set as in a display, or `compact` - as in a
@@ -1160,6 +1195,16 @@ pub const DecorationStyle = enum(u8) { solid, double, dotted, dashed, wavy };
 pub const DecorationThickness = extern struct {
     kind: enum(u8) { auto, from_font, length } = .auto,
     value: LengthPercentage = .{},
+};
+
+/// `text-decoration-inset`: how far in from each end of a decorating box's
+/// piece its lines start and end - the start's, then the end's (one value
+/// both), negative out, a percentage of the piece's length; `auto` the
+/// amount Chrome takes so that neighbours' lines do not touch. Since 1.43.
+pub const DecorationInset = extern struct {
+    auto: bool = false,
+    start: LengthPercentage = .{},
+    end: LengthPercentage = .{},
 };
 
 pub const TransformOrigin = extern struct {
@@ -1265,6 +1310,8 @@ pub const Box = extern struct {
     /// `transform`, its functions in their order; none for `none` (1.2).
     transform_count: u32 = 0,
     transforms: ?[*]const Transform = null,
+    /// `text-decoration-inset`. Not inherited. Since 1.43.
+    text_decoration_inset: DecorationInset = .{},
 };
 
 pub const BorderStyle = enum(u8) { none, hidden, dotted, dashed, solid, double, groove, ridge, inset, outset };
@@ -1290,6 +1337,12 @@ pub const Edges = extern struct {
     /// Meaningful where the side's colour is `current` or `via_current`.
     /// Since 1.29.
     border_three_d: [4]u32 = .{ 0xFFEEEEEE, 0xFFEEEEEE, 0xFFEEEEEE, 0xFFEEEEEE },
+    /// `corner-top-left-shape` and the other three, in `radius`'s order, as
+    /// `superellipse()`'s parameter (CSS Borders 4 §5.3): 1 `round`, 2
+    /// `squircle`, 0 `bevel`, -1 `scoop`, +infinity `square`, -infinity
+    /// `notch`. A corner without a radius is square whatever its shape.
+    /// Not inherited. Since 1.43.
+    corner_shape: [4]f32 = .{ 1, 1, 1, 1 },
 };
 
 /// Where a box is put; not inherited. `position` and `z-index` come with
@@ -1824,6 +1877,17 @@ pub const Layout = extern struct {
     baseline_source: BaselineSource = .auto,
     /// `initial-letter`. Not inherited. Since 1.42.
     initial_letter: InitialLetter = .{},
+    /// `margin-trim`. Not inherited. Since 1.43.
+    margin_trim: MarginTrim = .{},
+    /// `flex-wrap`'s `balance` (CSS Flexbox 2): a wrapping flex box's lines
+    /// filled as evenly as they can be, as `text-wrap-style: balance`
+    /// lines; `flex_wrap` is `wrap` (`balance` alone) or `wrap_reverse`.
+    /// Since 1.43.
+    flex_wrap_balance: bool = false,
+    /// `flex-line-count`: the fewest lines a balanced flex box breaks its
+    /// items into, its intrinsic size worked out for them (>= 1). Not
+    /// inherited. Since 1.43.
+    flex_line_count: u32 = 1,
 
     /// `-webkit-box-pack` (1.28): `start` and `end` the box's own start
     /// and end along it - reversed with it -; `justify` the room shared
@@ -2066,8 +2130,23 @@ pub const OffsetPlace = extern struct {
 };
 
 /// `background-clip`'s value with what `Background.clips` has no word
-/// for: `text`, the backgrounds drawn in the glyphs alone.
-pub const BackgroundClip = enum(u8) { border_box, padding_box, content_box, text };
+/// for: `text`, the backgrounds drawn in the glyphs alone; `border-area`,
+/// in the area the borders paint (their styles' dashes and gaps, not the
+/// border box) - since 1.43. A value a later revision adds is to be read as
+/// border-box.
+pub const BackgroundClip = enum(u8) { border_box, padding_box, content_box, text, border_area };
+
+/// `border-shape` (CSS Borders 4): none; one shape - the border drawn as
+/// its outline, the border's width wide -; or two - the border the room
+/// between the outer and the inner. Each is `ClipPath`'s `shape` kind on
+/// its box; where none is given (`box_given` false), one shape is on the
+/// box halfway between the border box and the padding box (Chrome 159's
+/// `half-border-box`, which is read so), two on the border box and the
+/// padding box. Since 1.43.
+pub const BorderShape = extern struct {
+    count: u8 = 0,
+    shapes: [2]ClipPath = .{ .{}, .{} },
+};
 
 /// What a box is painted with beyond its colours and borders (1.9):
 /// pictures and gradients, shadows, outlines, picture borders, how a
@@ -2082,8 +2161,8 @@ pub const Effects = extern struct {
     background_images: ?[*]const Image = null,
     background_blend_mode_count: u32 = 0,
     background_blend_modes: ?[*]const BlendMode = null,
-    /// `background-clip` with `text`; `Background.clips` has border-box
-    /// where this has text.
+    /// `background-clip` with `text` and (since 1.43) `border-area`;
+    /// `Background.clips` has border-box where this has either.
     background_clip_count: u32 = 0,
     background_clips: ?[*]const BackgroundClip = null,
     /// `list-style-image` with its gradients (`List.list_style_image`
@@ -2186,6 +2265,8 @@ pub const Effects = extern struct {
     backface_visibility: BackfaceVisibility = .visible,
     /// `clip`. Not inherited. Since 1.42.
     clip: ClipRect = .{},
+    /// `border-shape`. Not inherited. Since 1.43.
+    border_shape: BorderShape = .{},
 };
 
 /// `clip` (CSS 2 §11.1.2, CSS Masking 1 §8): `auto`, or the rectangle an

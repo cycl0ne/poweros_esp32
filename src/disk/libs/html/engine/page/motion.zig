@@ -46,6 +46,7 @@ const box_mod = @import("box.zig");
 const flow = @import("flow.zig");
 const seam = @import("seam.zig");
 const shape_mod = @import("shape.zig");
+const fx_mod = @import("fx.zig");
 const position = @import("position.zig");
 const tree = @import("../tree.zig");
 
@@ -62,7 +63,7 @@ fn toPx(v: i32) f32 {
 }
 
 /// A rectangle in pixels from the box's border box's corner.
-const Rect = struct { x: f32, y: f32, width: f32, height: f32 };
+pub const Rect = struct { x: f32, y: f32, width: f32, height: f32 };
 
 /// A path to move along: SVG path data, closed or not, measured by the
 /// host; or a closed one of lines and arcs of ellipses, measured here.
@@ -73,13 +74,13 @@ const Outline = union(enum) {
     data: Data,
     pieces: Pieces,
 
-    const Data = struct { text: []const u8, closed: bool };
+    pub const Data = struct { text: []const u8, closed: bool };
 };
 
 /// Where an outline is built (`alongOutline`): its path data's room and
 /// the outline, taken from the page's memory (since 1.62).
 const OutlineRoom = struct {
-    room: [2048]u8,
+    room: [8192]u8,
     outline: Outline,
 };
 
@@ -440,6 +441,23 @@ fn shapeOutline(l: *flow.Layout, box: *const Box, so_given: css.ShapeOutside, wh
             if (f < 1) {
                 for (&rad) |*c| c.* = .{ c[0] * f, c[1] * f };
             }
+            // A box's corners shaped (`corner-shape`, since 1.73): its
+            // outline as they draw it, from the top left corner's end.
+            if (so.kind == .box and l.corner_shape) {
+                const h = ref.holder.?;
+                const round = fx_mod.Round{ .x = x0, .y = y0, .width = across, .height = down, .radii = rad, .shape = h.style.edges.corner_shape };
+                if (round.isShaped()) {
+                    // In memory, not on the stack.
+                    const pts = l.memory.alloc([2]f32, 256) orelse return false;
+                    defer l.memory.free([2]f32, pts);
+                    const n = fx_mod.contourPoints(round, pts);
+                    var out = Writer{ .room = room };
+                    for (pts[0..n], 0..) |q, i| out.print("{s} {d:.3} {d:.3} ", .{ if (i == 0) "M" else "L", q[0], q[1] });
+                    out.print("Z", .{});
+                    into.* = .{ .data = .{ .text = out.written() orelse return false, .closed = true } };
+                    return true;
+                }
+            }
             const pi: f32 = std.math.pi;
             // From the top left corner's end, clockwise.
             _ = ps.add(.line(.{ x0 + rad[0][0], y0 }, .{ x1 - rad[1][0], y0 }));
@@ -473,7 +491,7 @@ fn shapeOutline(l: *flow.Layout, box: *const Box, so_given: css.ShapeOutside, wh
 /// `shape()`'s commands as SVG path data, its points in the reference
 /// box `r` - across of its width, down of its height -, `to` from its
 /// corner, `by` from where the last ended.
-fn commandsOutline(l: *flow.Layout, so: css.ShapeOutside, r: Rect, room: []u8) ?Outline.Data {
+pub fn commandsOutline(l: *flow.Layout, so: css.ShapeOutside, r: Rect, room: []u8) ?Outline.Data {
     const commands = (so.commands orelse return null)[0..so.command_count];
     const w: i32 = @intFromFloat(@round(r.width * seam.unit));
     const h: i32 = @intFromFloat(@round(r.height * seam.unit));
@@ -574,6 +592,46 @@ const Writer = struct {
 fn isClosed(data: []const u8) bool {
     const kept = mem.trimEnd(u8, data, " \t\r\n\x0C");
     return kept.len > 0 and (kept[kept.len - 1] == 'z' or kept[kept.len - 1] == 'Z');
+}
+
+/// The outline of the SVG `<clipPath>` a box's `clip-path: url(#id)`
+/// names, as path data in its user space - the box's border box's
+/// pixels from its corner, as Blink lays a box's clip path out - into
+/// `room`, and whether it is filled even-odd (`clip-rule`; since 1.73).
+/// Only an HTML element's, and a `<clipPath>` of user space units with
+/// one shape in it, a path, a line, a polyline, a polygon or a
+/// rectangle, neither of them transformed nor styled; null for any
+/// other.
+pub fn clipPathData(box: *const Box, room: []u8) ?struct { text: []const u8, evenodd: bool } {
+    // An HTML element's: an SVG one's (a foreignObject) is in its
+    // svg's user space.
+    const own = box.node orelse return null;
+    if (own.space != tree.NS_HTML or box.foreign != null) return null;
+    const element = elementOf(box, box.style.effects.clip_path.url) orelse return null;
+    if (element.space != tree.NS_SVG or !mem.eql(u8, mem.span(element.name orelse return null), "clipPath")) return null;
+    if (tree.attributeValue(element, "transform") != null or tree.attributeValue(element, "style") != null) return null;
+    if (tree.attributeValue(element, "clipPathUnits")) |units| {
+        if (!mem.eql(u8, mem.trim(u8, units, " \t\r\n"), "userSpaceOnUse")) return null;
+    }
+    var only: ?*const Node = null;
+    var child = element.first;
+    while (child) |c| : (child = c.next) {
+        if (c.kind != tree.ELEMENT) continue;
+        if (only != null) return null;
+        only = c;
+    }
+    const shape = only orelse return null;
+    for ([_][]const u8{ "transform", "style", "class", "id" }) |name| {
+        if (tree.attributeValue(shape, name) != null) return null;
+    }
+    var outline: Outline = undefined;
+    if (!svgOutline(shape, room, &outline)) return null;
+    const data = switch (outline) {
+        .data => |d| d,
+        .pieces => return null,
+    };
+    const rule = mem.trim(u8, tree.attributeValue(shape, "clip-rule") orelse "nonzero", " \t\r\n");
+    return .{ .text = data.text, .evenodd = mem.eql(u8, rule, "evenodd") };
 }
 
 /// The element `url(#id)` names in the box's document.

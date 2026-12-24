@@ -6891,4 +6891,10 @@ test {
     _ = @import("tests/gap_decorations.zig");
     _ = @import("tests/review34c.zig");
     _ = @import("tests/review33b.zig");
+    _ = @import("tests/boxtrim.zig");
+    _ = @import("tests/decor.zig");
+    _ = @import("tests/review35c.zig");
+    _ = @import("tests/review35f.zig");
+    _ = @import("tests/review35e.zig");
+    _ = @import("tests/review35d.zig");
 }

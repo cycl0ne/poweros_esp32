@@ -299,6 +299,22 @@ pub fn CreatePageTagList(hb: *HTMLBase, document: *html.Document, tags: ?[*]cons
         // (since 1.72).
         .clip_rect = _page.clipRect(h),
         .gaps = _page.gaps(h),
+        // `margin-trim` and `corner-shape` where css.library keeps them
+        // (since 1.73).
+        .margin_trim = _page.marginTrim(h),
+        .corner_shape = _page.cornerShape(h),
+        // `text-decoration-inset` where css.library keeps it (since
+        // 1.73).
+        .decoration_inset = _page.decorationInset(h),
+        // `text-autospace` where css.library keeps it (since 1.73).
+        .text_autospace = _page.textAutospace(h),
+        .text_fit = _page.textFit(h),
+        // `border-shape` and `background-clip: border-area` where
+        // css.library keeps them (since 1.73).
+        .border_shape = _page.borderShape(h),
+        .border_area = _page.borderArea(h),
+        // `flex-wrap: balance` where css.library keeps it (since 1.73).
+        .flex_balance = _page.flexBalance(h),
     }) catch {
         undo(h);
         return null;

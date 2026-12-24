@@ -25,9 +25,15 @@
 //! and Greek letters, `ı` and `ȷ`, `∇` and `∂` and the Greek symbols
 //! (`mathAuto`); any other text as it is.
 //!
-//! Not yet: the rules of a language - Turkish's dotted and dotless `i`,
-//! Lithuanian's dot kept above - CSS asks where a page names its
-//! language.
+//! **A language's rules** (since 1.73; `Tailoring`, `applyIn`), where
+//! the text's language - its `lang` - asks for them, as Blink takes its
+//! case mapping's locale (ICU's): Turkish and Azeri's dotted and dotless
+//! `i`; Lithuanian's dot kept above an `i` or `j` that has an accent
+//! over it in small letters, and dropped in capitals; Greek capitals
+//! without their accents and breathings, a dialytika where a dropped
+//! accent kept two vowels apart, a disjunctive `ή` keeping its tonos and
+//! an ypogegrammeni a capital iota after its letter (ICU's
+//! `GreekUpper`); and Dutch's `ij` capitalized as one letter, `IJ`.
 
 const std = @import("std");
 const css = @import("sdk").css;
@@ -71,6 +77,306 @@ pub fn apply(unicode_base: *UnicodeBase, t: css.TextTransform, char: u32, title:
         out = into[0..out.len];
     }
     return out;
+}
+
+/// Which language's rules of case a text's characters are written by.
+pub const Tailoring = enum { none, turkic, lithuanian, greek, dutch };
+
+/// The rules of case of language `lang` - its primary subtag -, as Blink
+/// picks its case mapping's locale; none where its script subtag names
+/// another script than the rules are of (`tr-Cyrl`).
+pub fn tailoringOf(lang: ?[]const u8) Tailoring {
+    const tag = lang orelse return .none;
+    const end = std.mem.indexOfAny(u8, tag, "-_") orelse tag.len;
+    const primary = tag[0..end];
+    const names = [_]struct { []const u8, Tailoring, []const u8 }{
+        .{ "tr", .turkic, "latn" }, .{ "az", .turkic, "latn" }, .{ "lt", .lithuanian, "latn" }, .{ "el", .greek, "grek" }, .{ "nl", .dutch, "latn" },
+    };
+    for (names) |n| {
+        if (!std.ascii.eqlIgnoreCase(primary, n[0])) continue;
+        if (end < tag.len) {
+            const rest = tag[end + 1 ..];
+            const second = rest[0 .. std.mem.indexOfAny(u8, rest, "-_") orelse rest.len];
+            if (second.len == 4 and !std.ascii.eqlIgnoreCase(second, n[2])) return .none;
+        }
+        return n[1];
+    }
+    return .none;
+}
+
+/// What `applyIn` wrote: the characters, and how many bytes of the text
+/// they are of - the character's, or more where the marks after it went
+/// into them.
+pub const Tailored = struct { chars: []const u32, length: usize };
+
+/// `apply` by the rules of `tailoring`: the character at byte `at` of
+/// `text`, `char`, read with those around it. `after_title_i`: it
+/// follows an `i` or `I` `capitalize` put in title case.
+pub fn applyIn(unicode_base: *UnicodeBase, t: css.TextTransform, tailoring: Tailoring, text: []const u8, at: usize, char: u32, title: bool, final: bool, after_title_i: bool, into: *[3]u32) Tailored {
+    const own = @max(1, utf8.read(text[at..]).length);
+    var length = own;
+    const cased: ?[]const u32 = switch (tailoring) {
+        .none => null,
+        .turkic => turkic(unicode_base, t, text, at, char, title, &length, into),
+        .lithuanian => lithuanian(unicode_base, t, text, at, char, title, &length, into),
+        .greek => if (t.kind == .uppercase) greekUpper(unicode_base, text, at, char, &length, into) else null,
+        .dutch => if (t.kind == .capitalize and !title and after_title_i and (char == 'j' or char == 'J')) one('J', into) else null,
+    };
+    const out = cased orelse return .{ .chars = apply(unicode_base, t, char, title, final, into), .length = own };
+    if (t.full_width or t.full_size_kana) {
+        for (into[0..out.len]) |*c| {
+            if (t.full_width) c.* = unicode_base.FullWidthChar(c.*);
+            if (t.full_size_kana) c.* = fullSize(c.*);
+        }
+    }
+    return .{ .chars = out, .length = length };
+}
+
+/// Whether a dot above follows byte `from` of `text` at once.
+fn dotAt(text: []const u8, from: usize) bool {
+    return from < text.len and utf8.read(text[from..]).char == dot_above;
+}
+
+const dot_above: u32 = 0x307;
+
+/// Whether a dot above follows the character that ends before byte
+/// `from` of `text`, past marks of classes other than 0 and 230
+/// (`Before_Dot`).
+fn beforeDot(unicode_base: *UnicodeBase, text: []const u8, from: usize) bool {
+    var i = from;
+    while (i < text.len) {
+        const r = utf8.read(text[i..]);
+        if (r.char == dot_above) return true;
+        const class = unicode_base.CombiningClass(r.char);
+        if (class == 0 or class == 230) return false;
+        i += @max(1, r.length);
+    }
+    return false;
+}
+
+/// Whether a mark of class 230 follows before one of class 0
+/// (`More_Above`).
+fn moreAbove(unicode_base: *UnicodeBase, text: []const u8, from: usize) bool {
+    var i = from;
+    while (i < text.len) {
+        const r = utf8.read(text[i..]);
+        const class = unicode_base.CombiningClass(r.char);
+        if (class == 230) return true;
+        if (class == 0) return false;
+        i += @max(1, r.length);
+    }
+    return false;
+}
+
+fn many(into: *[3]u32, chars: []const u32) []const u32 {
+    @memcpy(into[0..chars.len], chars);
+    return into[0..chars.len];
+}
+
+/// Turkish and Azeri (Unicode's SpecialCasing.txt for `tr` and `az`):
+/// an `I` with a dot above after it a small `i`, the dot taken in
+/// (`length`).
+fn turkic(unicode_base: *UnicodeBase, t: css.TextTransform, text: []const u8, at: usize, char: u32, title: bool, length: *usize, into: *[3]u32) ?[]const u32 {
+    switch (t.kind) {
+        .uppercase => if (char == 'i') return one(0x130, into),
+        .capitalize => if (title and char == 'i') return one(0x130, into),
+        .lowercase => switch (char) {
+            0x130 => return one('i', into),
+            'I' => {
+                if (dotAt(text, at + length.*)) {
+                    length.* += 2;
+                    return one('i', into);
+                }
+                return one(if (beforeDot(unicode_base, text, at + length.*)) 'i' else 0x131, into);
+            },
+            else => {},
+        },
+        else => {},
+    }
+    return null;
+}
+
+/// Lithuanian (Unicode's SpecialCasing.txt for `lt`): in capitals the
+/// dot above a soft-dotted letter goes, taken in (`length`).
+fn lithuanian(unicode_base: *UnicodeBase, t: css.TextTransform, text: []const u8, at: usize, char: u32, title: bool, length: *usize, into: *[3]u32) ?[]const u32 {
+    switch (t.kind) {
+        .uppercase, .capitalize => if ((t.kind == .uppercase or title) and unicode_base.IsSoftDotted(char) and dotAt(text, at + length.*)) {
+            length.* += 2;
+            const how: u32 = if (t.kind == .uppercase) unicode.UNICODE_UPPER else unicode.UNICODE_TITLE;
+            return into[0..unicode_base.FullCase(char, how, into)];
+        },
+        .lowercase => switch (char) {
+            0xCC => return many(into, &.{ 'i', dot_above, 0x300 }),
+            0xCD => return many(into, &.{ 'i', dot_above, 0x301 }),
+            0x128 => return many(into, &.{ 'i', dot_above, 0x303 }),
+            'I', 'J', 0x12E => if (moreAbove(unicode_base, text, at + length.*)) {
+                return many(into, &.{ unicode_base.LowerChar(char), dot_above });
+            },
+            else => {},
+        },
+        else => {},
+    }
+    return null;
+}
+
+// ICU's `GreekUpper` letter data.
+const greek_vowel: u32 = 1 << 0;
+const greek_accent: u32 = 1 << 1;
+const greek_dialytika: u32 = 1 << 2;
+const greek_ypogegrammeni: u32 = 1 << 3;
+const greek_other: u32 = 1 << 4;
+const greek_combining_dialytika: u32 = 1 << 5;
+
+/// What a combining mark after a Greek letter adds to it (ICU's
+/// `getDiacriticData`); 0 for any other character.
+fn greekDiacritic(char: u32) u32 {
+    return switch (char) {
+        0x300, 0x301, 0x342, 0x302, 0x303, 0x311 => greek_accent,
+        0x308 => greek_combining_dialytika,
+        0x344 => greek_combining_dialytika | greek_accent,
+        0x345 => greek_ypogegrammeni,
+        0x304, 0x306, 0x313, 0x314, 0x343 => greek_other,
+        else => 0,
+    };
+}
+
+/// A Greek letter's capital without its marks and what its marks were
+/// (`greek_*`), from its canonical decomposition; null for a character
+/// that is no Greek letter.
+fn greekLetter(unicode_base: *UnicodeBase, char: u32) ?struct { upper: u32, data: u32 } {
+    if (!(char >= 0x370 and char <= 0x3FF) and !(char >= 0x1F00 and char <= 0x1FFF)) return null;
+    var base = char;
+    var data: u32 = 0;
+    var steps: u32 = 0;
+    while (steps < 4) : (steps += 1) {
+        var parts: [2]u32 = undefined;
+        const n = unicode_base.DecomposeChar(base, &parts);
+        if (n == 0) break;
+        if (n == 2) {
+            const d = greekDiacritic(parts[1]);
+            data |= if (d == greek_combining_dialytika) greek_dialytika else d;
+        }
+        base = parts[0];
+    }
+    // ΐ and ΰ: a dialytika with the tonos.
+    const upper = unicode_base.UpperChar(base);
+    if (upper < 0x391 or upper > 0x3A9) return if (base == char) null else .{ .upper = upper, .data = data };
+    switch (upper) {
+        0x391, 0x395, 0x397, 0x399, 0x39F, 0x3A5, 0x3A9 => data |= greek_vowel,
+        else => {},
+    }
+    // A capital's ypogegrammeni written as a prosgegrammeni.
+    if (char >= 0x1F88 and char <= 0x1FAF and (char & 0xF) >= 8) data |= greek_ypogegrammeni;
+    if (char == 0x1FBC or char == 0x1FCC or char == 0x1FFC) data |= greek_ypogegrammeni;
+    return .{ .upper = upper, .data = data };
+}
+
+/// The letter's data with the combining marks after it, from byte
+/// `from` of `text`; `end` where they end, `iotas` how many
+/// ypogegrammeni they hold.
+fn greekMarksAfter(text: []const u8, from: usize, end: *usize, iotas: *usize) u32 {
+    var data: u32 = 0;
+    var i = from;
+    while (i < text.len) {
+        const r = utf8.read(text[i..]);
+        const d = greekDiacritic(r.char);
+        if (d == 0) break;
+        data |= d;
+        if (d == greek_ypogegrammeni) iotas.* += 1;
+        i += @max(1, r.length);
+    }
+    end.* = i;
+    return data;
+}
+
+/// Greek in capitals (ICU's `GreekUpper::toUpper`): character `char` at
+/// byte `at` of `text`, the combining marks after it taken in
+/// (`length`).
+fn greekUpper(unicode_base: *UnicodeBase, text: []const u8, at: usize, char: u32, length: *usize, into: *[3]u32) ?[]const u32 {
+    const letter = greekLetter(unicode_base, char) orelse return null;
+    var upper = letter.upper;
+    const precomposed_accent = letter.data & greek_accent != 0;
+    var end: usize = 0;
+    var iotas: usize = @intFromBool(letter.data & greek_ypogegrammeni != 0);
+    var data = letter.data | greekMarksAfter(text, at + length.*, &end, &iotas);
+    length.* = end - at;
+    // A dialytika where the vowel before lost an accent of its own.
+    if (data & greek_vowel != 0 and (upper == 0x399 or upper == 0x3A5)) {
+        if (accentedVowelBefore(unicode_base, text, at)) data |= greek_dialytika;
+    }
+    var n: usize = 0;
+    var add_tonos = false;
+    const ypogegrammeni = data & greek_ypogegrammeni != 0;
+    if (upper == 0x397 and data & greek_accent != 0 and !ypogegrammeni and !casedBefore(unicode_base, text, at) and !casedAfter(unicode_base, text, at + length.*)) {
+        // A disjunctive `ή` keeps its tonos.
+        if (precomposed_accent) upper = 0x389 else add_tonos = true;
+    } else if (data & greek_dialytika != 0) {
+        if (upper == 0x399) {
+            upper = 0x3AA;
+            data &= ~(greek_dialytika | greek_combining_dialytika);
+        } else if (upper == 0x3A5) {
+            upper = 0x3AB;
+            data &= ~(greek_dialytika | greek_combining_dialytika);
+        }
+    }
+    into[n] = upper;
+    n += 1;
+    if (data & (greek_dialytika | greek_combining_dialytika) != 0) {
+        into[n] = 0x308;
+        n += 1;
+    }
+    if (add_tonos) {
+        into[n] = 0x301;
+        n += 1;
+    }
+    // Each ypogegrammeni a capital iota after the letter.
+    while (iotas > 0 and n < 3) : (iotas -= 1) {
+        into[n] = 0x399;
+        n += 1;
+    }
+    return into[0..n];
+}
+
+/// Whether the letter before byte `at` of `text` is a Greek vowel that
+/// had an accent and no dialytika.
+fn accentedVowelBefore(unicode_base: *UnicodeBase, text: []const u8, at: usize) bool {
+    var end = at;
+    var marks: u32 = 0;
+    while (end > 0) {
+        const last = utf8.readLast(text[0..end]);
+        end -= last.length;
+        const d = greekDiacritic(last.char);
+        if (d != 0) {
+            marks |= d;
+            continue;
+        }
+        const letter = greekLetter(unicode_base, last.char) orelse return false;
+        const data = letter.data | marks;
+        return data & greek_vowel != 0 and data & greek_accent != 0 and data & (greek_dialytika | greek_combining_dialytika) == 0;
+    }
+    return false;
+}
+
+fn casedBefore(unicode_base: *UnicodeBase, text: []const u8, at: usize) bool {
+    var end = at;
+    while (end > 0) {
+        const last = utf8.readLast(text[0..end]);
+        end -= last.length;
+        if (unicode_base.IsCaseIgnorable(last.char)) continue;
+        return unicode_base.IsCased(last.char);
+    }
+    return false;
+}
+
+fn casedAfter(unicode_base: *UnicodeBase, text: []const u8, from: usize) bool {
+    var i = from;
+    while (i < text.len) {
+        const r = utf8.read(text[i..]);
+        i += @max(1, r.length);
+        if (unicode_base.IsCaseIgnorable(r.char)) continue;
+        return unicode_base.IsCased(r.char);
+    }
+    return false;
 }
 
 fn one(char: u32, into: *[3]u32) []const u32 {

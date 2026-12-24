@@ -1191,14 +1191,14 @@ pub fn paintOnly(old: *const css.Style, new: *const css.Style, gaps: bool, ancho
         const a = old.box;
         const z = new.box;
         if ((a.opacity < 1) != (z.opacity < 1) or (a.transform_count > 0) != (z.transform_count > 0) or (a.filter_count > 0) != (z.filter_count > 0)) return false;
-        if (!sameBut(css.Box, a, z, &.{ "opacity", "text_decoration_line", "text_decoration_style", "text_decoration_color", "text_decoration_thickness", "transform_origin", "filter_count", "filters", "transform_count", "transforms" })) return false;
+        if (!sameBut(css.Box, a, z, &.{ "opacity", "text_decoration_line", "text_decoration_style", "text_decoration_color", "text_decoration_thickness", "transform_origin", "filter_count", "filters", "transform_count", "transforms", "text_decoration_inset" })) return false;
     }
     if (old.edges != new.edges) {
         // A collapsed table border's colour is weighed as the table is
         // laid out; a shape a float makes may follow the corners.
         const d = new.box.display;
         if (d.internal != .none or d.inside == .table or new.layout.shape_outside.kind != .none) return false;
-        if (!sameBut(css.Edges, old.edges, new.edges, &.{ "border_color", "radius", "border_three_d" })) return false;
+        if (!sameBut(css.Edges, old.edges, new.edges, &.{ "border_color", "radius", "border_three_d", "corner_shape" })) return false;
     }
     if (old.effects != new.effects) {
         const a = old.effects;
@@ -1212,7 +1212,7 @@ pub fn paintOnly(old: *const css.Style, new: *const css.Style, gaps: bool, ancho
             "outline_color",          "outline_color_auto", "outline_offset",              "outline_offset_inset",
             "border_image",           "object_position",    "backdrop_filter_count",       "backdrop_filters",
             "translate",              "rotate",             "scale",                       "text_stroke_width",
-            "text_stroke_color",      "text_fill_color",
+            "text_stroke_color",      "text_fill_color",    "border_shape",
         })) return false;
     }
     if (old.ui != new.ui and !sameBut(css.UI, old.ui, new.ui, &.{

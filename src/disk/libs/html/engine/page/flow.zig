@@ -172,6 +172,40 @@ pub const Layout = struct {
     /// Whether the styles keep gap decorations (`page.Options.gaps`);
     /// else a multi-column container's column rule alone is drawn.
     gaps: bool = true,
+    /// Whether the styles keep `margin-trim` (`page.Options.
+    /// margin_trim`); else no margin is trimmed.
+    margin_trim: bool = true,
+    /// Whether the styles keep `corner-shape` (`page.Options.
+    /// corner_shape`); else every corner is round.
+    corner_shape: bool = true,
+    /// The box being laid out whose margins at its end are trimmed by a
+    /// `margin-trim` of the block it is the last in-flow child of (since
+    /// 1.73): where its own bottom margin collapses with what it holds,
+    /// its children's margins at its end are trimmed as well, as Chrome
+    /// 159 trims them. Set before each child is laid out; here, not in
+    /// `Containing`, which would grow every layout frame.
+    margins_end_trimmed: ?*const Box = null,
+    /// Whether the styles keep `text-decoration-inset` (`page.Options.
+    /// decoration_inset`); else no decoration line is inset.
+    decoration_inset: bool = true,
+    /// Whether the styles keep `text-autospace` (`page.Options.
+    /// text_autospace`); else no space is put between ideographs and
+    /// letters.
+    text_autospace: bool = true,
+    /// Whether the styles keep `text-fit` (`page.Options.text_fit`); else
+    /// no line is grown or shrunk to fit.
+    text_fit: bool = true,
+    /// Whether the styles keep `border-shape` (`page.Options.
+    /// border_shape`); else no border is shaped.
+    border_shape: bool = true,
+    /// Whether `background-clip` reads `border-area` (`page.Options.
+    /// border_area`); else no background is clipped to its border's
+    /// area.
+    border_area: bool = true,
+    /// Whether the styles keep `flex-wrap: balance` and `flex-line-count`
+    /// (`page.Options.flex_balance`); else every flex line is filled
+    /// greedily.
+    flex_balance: bool = true,
     /// The grids laid out in the flow of the multi-column container being
     /// laid out, for their rules worked out again where its flow breaks
     /// them (`gaps.ofGridBroken`); null outside one.
@@ -229,9 +263,23 @@ pub const Layout = struct {
     /// otherwise (`variant`): its emphasis marks', its forms half, a
     /// third and a quarter as wide. In `face_list` too.
     variants: PointerMap(Variants) = .{},
+    /// The fonts `text-fit` grows or shrinks a font group's to
+    /// (`fittedFont`, since 1.73), made as they are first asked for.
+    fitted_fonts: memory_mod.List(FittedFont) = .{},
+    /// Their faces (`fittedFace`): copies of the faces opened, the fonts
+    /// kept open by those.
+    fitted_faces: memory_mod.List(*Face) = .{},
     quirks: bool = false,
+    /// The page is in quirks or limited-quirks mode: a line's height is
+    /// that of what it holds alone (the Quirks standard's 3.3, Blink's
+    /// `InLineHeightQuirksMode`; `line.heightOf`).
+    line_quirks: bool = false,
     /// The floats of the block formatting context being laid out.
     bfc: *float_mod.Context = undefined,
+    /// The page's pictures: a float's `shape-outside` picture found as
+    /// the float is placed (`shape.zig`, since 1.73). None, and such a
+    /// float wraps nothing, where the page has none.
+    pictures: ?*@import("pictures.zig").Pictures = null,
     /// The boxes positioned absolutely put aside until their containing
     /// blocks are laid out (`position.zig`).
     waiting: memory_mod.List(position.Waiting) = .{},
@@ -397,6 +445,10 @@ pub const Layout = struct {
         }
         l.face_list.deinit(l.memory);
         l.faces.deinit(l.memory);
+        for (l.fitted_fonts.items()) |f| l.memory.destroy(css.Font, f.font);
+        l.fitted_fonts.deinit(l.memory);
+        for (l.fitted_faces.items()) |f| l.memory.destroy(Face, f);
+        l.fitted_faces.deinit(l.memory);
         l.letter_caps = .{};
         l.variants.deinit(l.memory);
         l.waiting.deinit(l.memory);
@@ -417,9 +469,68 @@ pub const Layout = struct {
     /// The font of a font group, opened once.
     pub fn face(l: *Layout, font: *const css.Font) memory_mod.Error!*const Face {
         if (l.faces.get(font)) |f| return f.*;
-        const f = try l.opened(font);
+        const f = if (l.fitted_fonts.len > 0) try l.fittedFace(font) orelse try l.opened(font) else try l.opened(font);
         try l.faces.put(l.memory, font, f);
         return f;
+    }
+
+    /// The face of a font `text-fit` scales (`fittedFont`): the scaled
+    /// font's, its ascent, descent and `normal` line height its own
+    /// font's at the size it was laid out at, scaled - not those of the
+    /// font at the scaled size, each rounded there -, as Blink scales a
+    /// line's metrics by its paint scale (`InlineBoxState::
+    /// ComputeTextMetrics`, since 1.73). Null for another font.
+    fn fittedFace(l: *Layout, font: *const css.Font) memory_mod.Error!?*Face {
+        const fit = for (l.fitted_fonts.items()) |f| {
+            if (f.font == font) break f;
+        } else return null;
+        const base = try l.face(fit.from);
+        const open = try l.opened(font);
+        const made = l.memory.create(Face) orelse return error.OutOfMemory;
+        errdefer l.memory.destroy(Face, made);
+        made.* = open.*;
+        const scaled = struct {
+            fn of(v: i32, s: f32) i32 {
+                return @intFromFloat(std.math.clamp(@round(@as(f32, @floatFromInt(v)) * s), -1e9, 1e9));
+            }
+        }.of;
+        made.metrics.ascent = scaled(base.metrics.ascent, fit.scale);
+        made.metrics.descent = scaled(base.metrics.descent, fit.scale);
+        made.normal = @max(1, scaled(if (base.normal > 0) base.normal else base.metrics.normalLineHeight(), fit.scale));
+        made.fit_from = base;
+        made.fit = fit.scale;
+        try l.fitted_faces.append(l.memory, made);
+        return made;
+    }
+
+    /// A font group's font as `text-fit` grows or shrinks it: `scale`
+    /// times its size, all else as it is (CSS Text 5's 9.1, since 1.73).
+    pub const FittedFont = struct { from: *const css.Font, scale: f32, font: *css.Font };
+
+    /// The font of a font group `scale` times as large (`FittedFont`),
+    /// made once - its face opened as another font group's
+    /// (`face`) - and kept as long as the faces are.
+    pub fn fittedFont(l: *Layout, font: *const css.Font, scale: f32) memory_mod.Error!*const css.Font {
+        for (l.fitted_fonts.items()) |f| {
+            if (f.from == font and f.scale == scale) return f.font;
+        }
+        const made = l.memory.create(css.Font) orelse return error.OutOfMemory;
+        made.* = font.*;
+        made.size = font.size * scale;
+        l.fitted_fonts.append(l.memory, .{ .from = font, .scale = scale, .font = made }) catch {
+            l.memory.destroy(css.Font, made);
+            return error.OutOfMemory;
+        };
+        return made;
+    }
+
+    /// How many times its own font group's size a font is that
+    /// `fittedFont` made: 1 for any other.
+    pub fn fitOf(l: *const Layout, font: *const css.Font) f32 {
+        for (l.fitted_fonts.items()) |f| {
+            if (f.font == font) return f.scale;
+        }
+        return 1;
     }
 
     /// What a font group's face is made for besides its own text
@@ -859,9 +970,13 @@ fn resolveWidth(l: *Layout, box: *Box, cb: Containing) Error!void {
     // Its content's widths measured only where they are asked for: an
     // inline block's of a width given are not, as Blink measures none -
     // what it holds measured so is laid out as it was (`flex.laidOf`).
+    // Within its containing block's height and its own, as one that
+    // shrinks to fit is (below): Chrome 159 makes a `width: max-content`
+    // body 120 high hold a balanced column of `height: 100%` in two lines
+    // (since 1.73).
     var sizes: ?Sizes = null;
     if (needsSizes(st.box.width) or needsSizes(st.box.min_width) or needsSizes(st.box.max_width)) {
-        sizes = try intrinsic(l, box);
+        sizes = try intrinsicIn(l, box, cb.height, null);
     }
     const margins = st.edges.margin;
     const start_auto = margins[left].kind == .auto;
@@ -881,7 +996,8 @@ fn resolveWidth(l: *Layout, box: *Box, cb: Containing) Error!void {
     if (width == null and st.box.width.kind == .auto and !stretches) {
         if (ratioOf(box)) |ra| {
             const bp_h = borderPadding(box, top, bottom);
-            if (specified(l, box, st.box.height, cb.height, bp_h, null, 0)) |given| {
+            const given_h = if (st.box.height.kind == .stretch) (if (cb.unsized) null else stretchedHeight(box, cb)) else specified(l, box, st.box.height, cb.height, bp_h, null, 0);
+            if (given_h) |given| {
                 const least_h = specified(l, box, st.box.min_height, cb.height, bp_h, null, 0) orelse 0;
                 const most_h = @max(least_h, specified(l, box, st.box.max_height, cb.height, bp_h, null, 0) orelse no_limit);
                 var w = ra.widthOf(clampSize(given, least_h, most_h), bp, bp_h);
@@ -897,7 +1013,8 @@ fn resolveWidth(l: *Layout, box: *Box, cb: Containing) Error!void {
         // Measured within its containing block's height where that is
         // known: a percentage of it its own height, which the orthogonal
         // flows it holds have along their lines (`frame.crossingSizes`).
-        if (sizes == null) sizes = if (cb.height) |h| try intrinsicIn(l, box, h, null) else try intrinsic(l, box);
+        // Within its own height too where that is known (`enter`).
+        if (sizes == null) sizes = try intrinsicIn(l, box, cb.height, null);
         const s = sizes.?;
         const room = cb.width -| box.margin[left] -| box.margin[right] -| bp;
         // A ruby annotation as wide as its content, whatever the room
@@ -908,7 +1025,13 @@ fn resolveWidth(l: *Layout, box: *Box, cb: Containing) Error!void {
     // its content asks, within the room its margins - and floats - leave
     // it (fit-content), as Chrome 158 sizes it; `stretch` fills the
     // room as `normal` does.
-    if (width == null and st.box.width.kind == .auto and justify != null and !stretches) {
+    // A form control's of `width: auto` likewise - an `<input>`'s, a
+    // `<button>`'s, a `<select>`'s, a `<textarea>`'s -, a block too, not
+    // as wide as the room in its block (Blink's `AutoWidthShouldFitContent`):
+    // Chrome 159 makes a `<button style="display: flex">` of nothing but a
+    // padding as wide as that (gap-018; since 1.73).
+    const fits = box.field != .none and !box.flags.anonymous and !cb.item and !cb.exact and !(if (box.parent) |p| box_mod.holdsItems(p) else false);
+    if (width == null and st.box.width.kind == .auto and (justify != null or fits) and !stretches) {
         if (sizes == null) sizes = try intrinsic(l, box);
         var from: i32 = if (start_auto) 0 else box.margin[left];
         var to: i32 = cb.width -| (if (end_auto) 0 else box.margin[right]);
@@ -921,8 +1044,10 @@ fn resolveWidth(l: *Layout, box: *Box, cb: Containing) Error!void {
     // Its margins as given: each width tried is solved from them.
     const given = box.margin;
     var used = solve(box, cb, width, start_auto, end_auto, bp);
-    var most: ?i32 = if (st.box.max_width.kind != .none) specified(l, box, st.box.max_width, basis, bp, sizes, cb.width) else null;
-    var least = specified(l, box, st.box.min_width, basis, bp, sizes, cb.width);
+    // A least or greatest width `stretch`: what fills the room
+    // (`fillWidth`).
+    var most: ?i32 = if (st.box.max_width.kind == .stretch) fillWidth(box, cb, given, start_auto, end_auto, bp) else if (st.box.max_width.kind != .none) specified(l, box, st.box.max_width, basis, bp, sizes, cb.width) else null;
+    var least = if (st.box.min_width.kind == .stretch) fillWidth(box, cb, given, start_auto, end_auto, bp) else specified(l, box, st.box.min_width, basis, bp, sizes, cb.width);
     if (transferredWidths(l, box, cb.height)) |t| withTransferred(&least, &most, t);
     if (most) |m| {
         if (used > m) {
@@ -953,6 +1078,20 @@ fn resolveWidth(l: *Layout, box: *Box, cb: Containing) Error!void {
         } else used = across;
     }
     box.width = used +| bp;
+}
+
+/// The content width a block's `stretch` gives it (CSS Sizing 4's 6.1),
+/// its margins `given`: that of one `auto` wide, its `auto` margins
+/// none - the room floats
+/// leave it beside them (`avoid`) -, its margin box as wide as its
+/// containing block where it would shrink to fit.
+fn fillWidth(box: *Box, cb: Containing, given: [4]i32, start_auto: bool, end_auto: bool, bp: i32) i32 {
+    const kept = box.margin;
+    defer box.margin = kept;
+    box.margin = given;
+    if (cb.shrink) return @max(0, cb.width -| (if (start_auto) 0 else box.margin[left]) -| (if (end_auto) 0 else box.margin[right]) -| bp);
+    const used = solve(box, cb, null, start_auto, end_auto, bp);
+    return if (cb.room) |room| avoid(box, cb, room, used, true, bp) else used;
 }
 
 /// The side a box puts its block-level children at: that its
@@ -1333,6 +1472,15 @@ fn through(v: i32, to: i64, from: i64) i32 {
     return @intCast(std.math.clamp(q, -@as(i64, no_limit), @as(i64, no_limit)));
 }
 
+/// A replaced box's content size along an axis for `stretch`: its
+/// containing block's `size` less its margins at sides `lo` and `hi`
+/// and its borders and paddings `bp` there; null where that size is not
+/// known, which leaves it `auto`.
+fn replacedStretch(box: *const Box, size: ?i32, lo: usize, hi: usize, bp: i32) ?i32 {
+    const room = size orelse return null;
+    return @max(0, room -| box.margin[lo] -| box.margin[hi] -| bp);
+}
+
 fn clampSize(v: i32, least: i32, most: i32) i32 {
     return @max(least, @min(v, most));
 }
@@ -1348,12 +1496,45 @@ pub fn replacedSize(l: *Layout, box: *Box, cb_width: ?i32, cb_height: ?i32, bp_w
     const n = naturalOf(box);
     const default_w: i32 = if (n.defaults) defaultSize(box)[0] else 0;
     const default_h: i32 = if (n.defaults) defaultSize(box)[1] else 0;
-    const least_w = specified(l, box, st.min_width, cb_width, bp_w, null, 0) orelse 0;
-    const most_w = @max(least_w, specified(l, box, st.max_width, cb_width, bp_w, null, 0) orelse no_limit);
-    const least_h = specified(l, box, st.min_height, cb_height, bp_h, null, 0) orelse 0;
-    const most_h = @max(least_h, specified(l, box, st.max_height, cb_height, bp_h, null, 0) orelse no_limit);
-    const given_w = specified(l, box, st.width, cb_width, bp_w, null, 0);
-    const given_h = specified(l, box, st.height, cb_height, bp_h, null, 0);
+    // `stretch`: its margin box as large as its containing block's
+    // content box, where that is known (`replacedStretch`).
+    const fill_w = replacedStretch(box, cb_width, left, right, bp_w);
+    const fill_h = replacedStretch(box, cb_height, top, bottom, bp_h);
+    const given_w = if (st.width.kind == .stretch) fill_w else specified(l, box, st.width, cb_width, bp_w, null, 0);
+    const given_h = if (st.height.kind == .stretch) fill_h else specified(l, box, st.height, cb_height, bp_h, null, 0);
+    // Its content sizes, for a least or greatest size of `min-content`,
+    // `max-content` or `fit-content`, a picture's of its own size: of
+    // the other side given by its ratio, else its natural size held in
+    // by the other side's least and greatest lengths through its ratio
+    // (Chrome 159's, CSS Sizing 3's 5.1); none for a form control, its
+    // content's (`Natural.defaults` false).
+    var sizes_w: ?Sizes = null;
+    var sizes_h: ?Sizes = null;
+    if (n.defaults) {
+        const r = n.ratio;
+        var content_w: i32 = if (given_h != null and r != null) through(given_h.?, r.?[0], r.?[1]) else n.width orelse if (r != null and n.height != null) through(n.height.?, r.?[0], r.?[1]) else default_w;
+        var content_h: i32 = if (given_w != null and r != null) through(given_w.?, r.?[1], r.?[0]) else n.height orelse if (r != null and n.width != null) through(n.width.?, r.?[1], r.?[0]) else default_h;
+        if (r) |ra| {
+            if (given_h == null) {
+                const lo = specified(l, box, st.min_height, cb_height, bp_h, null, 0) orelse 0;
+                const hi = if (st.max_height.kind == .none) null else specified(l, box, st.max_height, cb_height, bp_h, null, 0);
+                if (hi) |m| content_w = @min(content_w, through(m, ra[0], ra[1]));
+                content_w = @max(content_w, through(lo, ra[0], ra[1]));
+            }
+            if (given_w == null) {
+                const lo = specified(l, box, st.min_width, cb_width, bp_w, null, 0) orelse 0;
+                const hi = if (st.max_width.kind == .none) null else specified(l, box, st.max_width, cb_width, bp_w, null, 0);
+                if (hi) |m| content_h = @min(content_h, through(m, ra[1], ra[0]));
+                content_h = @max(content_h, through(lo, ra[1], ra[0]));
+            }
+        }
+        sizes_w = .{ .min = content_w, .max = content_w };
+        sizes_h = .{ .min = content_h, .max = content_h };
+    }
+    const least_w = (if (st.min_width.kind == .stretch) fill_w else specified(l, box, st.min_width, cb_width, bp_w, sizes_w, 0)) orelse 0;
+    const most_w = @max(least_w, (if (st.max_width.kind == .stretch) fill_w else if (st.max_width.kind == .none) null else specified(l, box, st.max_width, cb_width, bp_w, sizes_w, 0)) orelse no_limit);
+    const least_h = (if (st.min_height.kind == .stretch) fill_h else specified(l, box, st.min_height, cb_height, bp_h, sizes_h, 0)) orelse 0;
+    const most_h = @max(least_h, (if (st.max_height.kind == .stretch) fill_h else if (st.max_height.kind == .none) null else specified(l, box, st.max_height, cb_height, bp_h, sizes_h, 0)) orelse no_limit);
     if (given_w) |gw| {
         const w = clampSize(gw, least_w, most_w);
         const h = given_h orelse if (n.ratio) |r| through(w, r[1], r[0]) else n.height orelse default_h;
@@ -1978,7 +2159,9 @@ pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
     if (replaced) {
         const bp = borderPadding(box, left, right);
         var size = replacedSize(l, box, cb.width, cb.height, bp, borderPadding(box, top, bottom));
-        if (st.box.width.kind == .auto and justifyStretches(box, cb)) size = stretchedReplaced(l, box, cb, size, bp, borderPadding(box, top, bottom));
+        // `width: stretch` as a `justify-self` that stretches: the room
+        // floats leave it too.
+        if ((st.box.width.kind == .auto and justifyStretches(box, cb)) or (st.box.width.kind == .stretch and !cb.unknown_width)) size = stretchedReplaced(l, box, cb, size, bp, borderPadding(box, top, bottom));
         _ = solve(box, cb, size[0], st.edges.margin[left].kind == .auto, st.edges.margin[right].kind == .auto, bp);
         if (cb.room) |room| _ = avoid(box, cb, room, size[0], false, bp);
         box.width = size[0] +| bp;
@@ -2007,6 +2190,7 @@ pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
     } else {
         try resolveWidth(l, box, cb);
         if (!anonymous and !cell and !cb.unsized) height = specified(l, box, st.box.height, cb.height, borderPadding(box, top, bottom), null, 0);
+        if (!anonymous and !cell and !cb.unsized and st.box.height.kind == .stretch) height = stretchedHeight(box, cb);
         if (height == null and cb.measuring_cell and box.flags.scrolls and isPercentage(st.box.height)) height = 0;
         if (cb.forced_height) |forced| {
             height = forced;
@@ -2042,12 +2226,14 @@ pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
     // A replaced box's size is held in already; a foreignObject's is its
     // own, its least and greatest of no effect (since 1.59).
     const unsized = anonymous or replaced or cell or cb.unsized or box.foreign != null;
-    const least: i32 = if (unsized) 0 else specified(l, box, st.box.min_height, cb.height, bp_given, null, 0) orelse 0;
-    const most: ?i32 = if (unsized or st.box.max_height.kind == .none) null else specified(l, box, st.box.max_height, cb.height, bp_given, null, 0);
+    const least: i32 = if (unsized) 0 else if (st.box.min_height.kind == .stretch and !replaced) stretchedHeight(box, cb) orelse 0 else specified(l, box, st.box.min_height, cb.height, bp_given, null, 0) orelse 0;
+    const most: ?i32 = if (unsized or st.box.max_height.kind == .none) null else if (st.box.max_height.kind == .stretch and !replaced) stretchedHeight(box, cb) else specified(l, box, st.box.max_height, cb.height, bp_given, null, 0);
     // Its height held in by its least and greatest: what what it holds
     // takes percentages of, and a flex or grid container's size its items
     // are laid out in (as Chrome 159 has them, its used block size).
     const clamped: ?i32 = if (height) |h| clampSize(h, least, @max(least, most orelse no_limit)) else null;
+    // The room a quirky root or body of an `auto` height fills.
+    const fills: ?i32 = if (height == null and !replaced and fillsViewport(l, box)) cb.height else null;
 
     const flow_root = box.flags.flow_root;
     // A flow root's floats are its own, placed from its border box.
@@ -2148,6 +2334,13 @@ pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
             .span_width = if (flow_root) null else cb.span_width,
             .span_x = cb.span_x,
         };
+        // A height that says nothing passes on what its own height's
+        // percentages are of: an anonymous block's, and in quirks mode
+        // a block's whose height is `auto` (`passesPercentBasis`).
+        if (inner.height == null and !cell and clamped == null and passesPercentBasis(l, box)) inner.height = cb.height;
+        // A quirky root and body fill the viewport: what they hold takes
+        // percentages of that, less their margins (`fillsViewport`).
+        if (fills) |room| inner.height = @max(0, @max(bp_given, room -| box.margin[top] -| box.margin[bottom]) -| bp_given -| bars.h);
         // A fieldset's rendered legend laid out first, out of its
         // children while its content is: what it reaches below the
         // border pushes that down, in less room where its height is
@@ -2248,16 +2441,9 @@ pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
             // holds nothing, laid out again, the trim passed on to the
             // last that does, as Blink lays it out again
             // (`RelayoutForTextBoxTrimEnd`). Only where that is asked.
-            const guess = if (box_trim.end) trimEndGuess(box) else null;
-            var r = try layoutChildren(l, box, children_cb, top_collapses, guess);
-            if (box_trim.end and r.last != guess) {
-                l.bfc.reset(floats_mark);
-                l.waiting.len = waiting_mark;
-                l.webkit_clamp = clamp_start;
-                box.first_baseline = null;
-                box.last_baseline = null;
-                r = try layoutChildren(l, box, children_cb, top_collapses, r.last);
-            }
+            // Not inlined: its two layouts' outcomes would grow this
+            // frame past 4 KB.
+            const r = try @call(.never_inline, childrenTrimmed, .{ l, box, children_cb, top_collapses, bottom_collapses, box_trim.end, floats_mark, waiting_mark, clamp_start });
             if (top_collapses) out.top.merge(r.top);
             empty = r.through;
             annotation_end = r.annotation_space;
@@ -2330,6 +2516,14 @@ pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
         // whatever height it is given (as Chrome 158 has it) - but where
         // its size is contained.
         if (!box_mod.heightContained(box)) used = @max(used, pushed +| bars.h);
+        // A quirky root or body as high as the room it is in, less its
+        // margins as they collapse (Blink's `body_margin_block_sum`).
+        if (fills) |room| {
+            var bottom_strut = Strut{};
+            bottom_strut.add(box.margin[bottom]);
+            if (bottom_collapses and !empty) bottom_strut.merge(inner_bottom);
+            used = @max(used, room -| out.top.sum() -| bottom_strut.sum() -| bp_given);
+        }
         box.height = used +| bp_given;
         // The room it leaves the next block's ruby annotations at its end,
         // as Blink finds it: from its content's end - counted from its
@@ -2361,10 +2555,16 @@ pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
             if (free > 0 or (free < 0 and box.field == .text)) shiftContent(box, @divTrunc(free, 2));
         }
         if (box.flags.list_item and !box.flags.skipped) try line.placeMarker(l, box);
+        if (box.flags.multicol) columns.showFirstBaseline(box);
 
         out.bottom.add(box.margin[bottom]);
         if (bottom_collapses and !empty) out.bottom.merge(inner_bottom);
-        if (empty and top_collapses and bottom_collapses and used == 0 and !replaced) {
+        // Its margins meet where it holds nothing, has no border nor
+        // padding below and no least height, its height `auto` or 0 -
+        // CSS 2's 8.3.1, as Blink has a block of `height: 0` collapse
+        // through (since 1.73).
+        const zero_height = bottom_collapses or (!flow_root and box.border[bottom] == 0 and box.padding[bottom] == 0 and least == 0 and height != null and height.? == 0);
+        if (empty and top_collapses and zero_height and used == 0 and !replaced) {
             out.through = true;
             out.bottom.merge(inner_bottom);
         } else if (empty and !top_collapses and bottom_collapses) {
@@ -3091,7 +3291,66 @@ const Children = struct {
     /// meet -: where a `text-box-trim` at the end is passed on to
     /// (since 1.71).
     last: ?*Box = null,
+    /// The last in the flow whose margins do not meet, or that clearance
+    /// put where it is: where a `margin-trim` at the end is passed on to
+    /// (since 1.73).
+    solid: ?*Box = null,
 };
+
+/// Which ends of a block's content its children's margins are trimmed at
+/// (`margin-trim`, CSS Box 4 §3, since 1.73), and the child its end is
+/// passed on to (`Layout.margins_end_trimmed`).
+const MarginTrimmed = struct { start: bool = false, end: bool = false, end_at: ?*const Box = null };
+
+/// The ends a block container trims its children's margins at, as Chrome
+/// 159 trims them: its own `margin-trim`'s block ends - an anonymous
+/// block, which shares its parent's style, has none -, and its end where
+/// that of a block it is the last in-flow child of is passed on to it and
+/// its bottom margin collapses with what it holds (`bottom_collapses`).
+/// Chrome 159 reads no inline end, and trims none in a flex or grid
+/// container, which lay their items out elsewhere.
+/// A block's children laid out (`layoutChildren`), its last formatted
+/// line's end trimmed where `trim_end` asks (`layoutFresh`'s
+/// `text-box-trim`), and the margins at its content's ends trimmed by
+/// its `margin-trim` (since 1.73), the end's passed on to its last child
+/// in the flow that holds something - guessed, and laid out again where
+/// the guess was wrong; the floats, the boxes waiting and the line clamp
+/// put back to their marks for that.
+fn childrenTrimmed(l: *Layout, box: *Box, children_cb: Containing, top_collapses: bool, bottom_collapses: bool, trim_end: bool, floats_mark: float_mod.Mark, waiting_mark: usize, clamp_start: WebkitClamp) Error!Children {
+    const guess = if (trim_end) trimEndGuess(box) else null;
+    var trimmed = marginTrimOf(l, box, bottom_collapses);
+    if (trimmed.end) trimmed.end_at = trimEndGuess(box);
+    var r = try layoutChildren(l, box, children_cb, top_collapses, guess, trimmed);
+    if ((trim_end and r.last != guess) or (trimmed.end and r.solid != trimmed.end_at)) {
+        l.bfc.reset(floats_mark);
+        l.waiting.len = waiting_mark;
+        l.webkit_clamp = clamp_start;
+        box.first_baseline = null;
+        box.last_baseline = null;
+        if (trimmed.end) trimmed.end_at = r.solid;
+        r = try layoutChildren(l, box, children_cb, top_collapses, if (trim_end) r.last else null, trimmed);
+    }
+    return r;
+}
+
+fn marginTrimOf(l: *const Layout, box: *const Box, bottom_collapses: bool) MarginTrimmed {
+    var t = MarginTrimmed{};
+    if (!l.margin_trim) return t;
+    // A fieldset's content is in an anonymous box of its own (HTML's
+    // rendering, 15.3.13), whose style has no `margin-trim`: Chrome 159
+    // trims nothing in it (a button's, whose box takes its style, it
+    // does).
+    if (box.node) |node| {
+        if (tree.tagIn(node) == .fieldset) return t;
+    }
+    if (!box.flags.anonymous) {
+        const own = box.style.layout.margin_trim;
+        t.start = own.block_start;
+        t.end = own.block_end;
+    }
+    if (l.margins_end_trimmed == box and bottom_collapses) t.end = true;
+    return t;
+}
 
 /// The child of `parent` the end of its `text-box-trim` is passed on to
 /// as its flow is laid out first (`layoutChildren`): its last in the
@@ -3195,7 +3454,7 @@ pub fn putFloat(l: *Layout, c: *Box, inner: Containing, x0: i32, y0: i32, y: i32
         const to = if (c.pushed > 0) @max(at[1], c.pushed -| c.margin[top]) else at[1] -| c.pushed;
         at = l.bfc.place(side, w, h, to, inner.bfc_x, inner.bfc_x +| inner.width);
     }
-    const shape = shape_mod.of(l, c, at[0], at[1]);
+    const shape = shape_mod.of(l, c, at[0], at[1], inner.width, frame_mod.outerOf(l, c));
     try l.bfc.add(l.memory, side, at[0], at[1], w, h, shape);
     c.x = x0 +| at[0] -| inner.bfc_x +| c.margin[left];
     c.y = y0 +| at[1] -| inner.bfc_y +| c.margin[top];
@@ -3242,8 +3501,18 @@ fn inlineStatic(l: *Layout, parent: *const Box, inner: Containing, y: i32) i32 {
 /// formatting context - again, where that was not where it was first
 /// thought to be -, one that clears them below them, one that avoids
 /// them beside them.
-fn layoutChildren(l: *Layout, parent: *Box, inner: Containing, top_collapses: bool, trim_end_at: ?*const Box) Error!Children {
+fn layoutChildren(l: *Layout, parent: *Box, inner: Containing, top_collapses: bool, trim_end_at: ?*const Box, trimmed: MarginTrimmed) Error!Children {
     var r = Children{};
+    // `margin-trim` at the start (since 1.73): the margins of the
+    // children before the first whose margins do not meet - theirs all,
+    // what collapses through them - trimmed, that one's top margin too.
+    var leading = trimmed.start;
+    // At the end: the first of the children after the last whose margins
+    // do not meet, which go up to where that one ends.
+    var trailing: ?*Box = null;
+    // Past that last one (`MarginTrimmed.end_at`): the margins of those
+    // after it trimmed as they are laid out.
+    var past_end = false;
     // `text-box-trim` passed on (since 1.71): the start to the first
     // child in the flow that holds something, the end to the one
     // `trim_end_at` names - the last, found by a first layout.
@@ -3310,6 +3579,7 @@ fn layoutChildren(l: *Layout, parent: *Box, inner: Containing, top_collapses: bo
         // margin collapsed with those before it - with those at its
         // parent's top, which move its parent, where it is first.
         resolveEdges(l, c, own.percent_basis orelse own.width);
+        if (leading or past_end) c.margin[top] = 0;
         const was_top = at_top;
         var before = if (at_top) inner.strut else pending;
         before.add(c.margin[top]);
@@ -3319,6 +3589,15 @@ fn layoutChildren(l: *Layout, parent: *Box, inner: Containing, top_collapses: bo
         var cleared = false;
         const clear = if (spans) float_mod.Clear.both else clearOf(c, inner.rtl);
         if (spans) c.trailing = 0;
+        // `margin-trim`'s end (since 1.73): the block-end margin of what
+        // the column set before a spanner ends with trimmed, as Chrome 159
+        // trims it - the start's of what follows one not.
+        if (spans and !after_span and trimmed.end and !at_top) {
+            if (r.solid) |prev| {
+                if (!prev.flags.spanner) prev.margin[bottom] = 0;
+            }
+            pending = .{};
+        }
         if (spans and !after_span) {
             // A spanner below the column set before it - what it holds,
             // the margins at its end, its floats -, its own top margin
@@ -3394,7 +3673,12 @@ fn layoutChildren(l: *Layout, parent: *Box, inner: Containing, top_collapses: bo
         const waiting_mark = l.waiting.len;
         // The lines a `-webkit-line-clamp` counted before it.
         const clamp_was = l.webkit_clamp;
+        const end_trimmed: ?*const Box = if (trimmed.end and trimmed.end_at == c) c else null;
+        l.margins_end_trimmed = end_trimmed;
         var o = try layoutBlock(l, c, cb);
+        const lead = leading;
+        if (lead) trimStart(c, &o, cleared, &leading);
+        if (past_end) trimPast(c, &o);
         // Floats placed inside one its margins collapse through, at the
         // top: adjoining still.
         if (at_top and o.through and !cleared and l.bfc.floats.len > floats_mark.count and adjoining == null) adjoining = floats_mark.count;
@@ -3412,7 +3696,13 @@ fn layoutChildren(l: *Layout, parent: *Box, inner: Containing, top_collapses: bo
                 l.webkit_clamp = clamp_was;
                 cb.bfc_y = inner.bfc_y +| at;
                 cb.strut = if (cleared) .{} else pending;
+                l.margins_end_trimmed = end_trimmed;
                 o = try layoutBlock(l, c, cb);
+                if (lead) {
+                    var again = true;
+                    trimStart(c, &o, cleared, &again);
+                }
+                if (past_end) trimPast(c, &o);
             }
         }
         // One whose margins meet leaves nothing (Blink's self-collapsing
@@ -3436,12 +3726,24 @@ fn layoutChildren(l: *Layout, parent: *Box, inner: Containing, top_collapses: bo
         // clearance put it below floats, it is where it was put.
         if (o.through and !cleared) {
             last_end = at;
+            if (trailing == null) trailing = c;
             continue;
         }
+        trailing = null;
+        r.solid = c;
         at = c.y -| y0;
         y = at +| c.height;
         last_end = y;
-        pending = o.bottom;
+        // The last in the flow whose margins do not meet, at the end a
+        // `margin-trim` trims: its bottom margin trimmed as it is
+        // placed, so that the floats after it go where it ends, as
+        // Chrome 159 places them; those after it, whose margins all
+        // meet, trimmed likewise (`past_end`).
+        if (trimmed.end and trimmed.end_at == c) {
+            c.margin[bottom] = 0;
+            pending = .{};
+            past_end = true;
+        } else pending = o.bottom;
         if (parent.first_baseline == null) {
             if (c.first_baseline) |b| {
                 // A list item's marker outside it reaching further above
@@ -3500,7 +3802,52 @@ fn layoutChildren(l: *Layout, parent: *Box, inner: Containing, top_collapses: bo
     r.height = y;
     r.bottom = pending;
     r.annotation_space = annotation_space;
+    if (trimmed.end) trimEnd(&r, trailing, y0);
     return r;
+}
+
+/// A child at the start of a block that trims the margins there
+/// (`margin-trim`, since 1.73), laid out: its margins that collapse
+/// through its top - all of them where they meet - trimmed, and those
+/// after it no more where they do not meet, or where clearance put it
+/// below floats.
+fn trimStart(c: *Box, o: *Outcome, cleared: bool, leading: *bool) void {
+    c.margin[top] = 0;
+    o.top = .{};
+    if (o.through and !cleared) {
+        c.margin[bottom] = 0;
+        o.bottom = .{};
+    } else leading.* = false;
+}
+
+/// A child after the last whose margins do not meet, in a block that
+/// trims the margins at its end (`margin-trim`, since 1.73), laid out:
+/// its margins - all of them meet - trimmed, so that they push no float
+/// after it down.
+fn trimPast(c: *Box, o: *Outcome) void {
+    c.margin[top] = 0;
+    c.margin[bottom] = 0;
+    o.top = .{};
+    o.bottom = .{};
+}
+
+/// The end of a block that trims the margins there (`margin-trim`, since
+/// 1.73), its children laid out: the margins at its end trimmed - and
+/// where all its children's meet, theirs at its top as well, which meet
+/// its end too -, and the children after the last whose margins do not
+/// meet (from `trailing`) up where that one ends, what they hold with
+/// them, as Chrome 159 places them.
+fn trimEnd(r: *Children, trailing: ?*Box, y0: i32) void {
+    r.bottom = .{};
+    if (r.through) r.top = .{};
+    var child = trailing;
+    while (child) |c| : (child = c.next) {
+        if (c.out.floats() or c.out.absolutely()) continue;
+        c.y = y0 +| r.height;
+        c.margin[top] = 0;
+        c.margin[bottom] = 0;
+    }
+    if (r.solid) |last| last.margin[bottom] = 0;
 }
 
 /// Where a child laid out goes down its parent's content box: its
@@ -3631,22 +3978,38 @@ pub fn intrinsic(l: *Layout, box: *Box) Error!Sizes {
     // its flex base size and again for its least main size, and a flex
     // in a flex asks for those of all it holds at each level - GitHub's
     // flex boxes thirty deep had their text measured nineteen times over.
+    // The last two measures' kept: a flex row's item is measured within
+    // the height its line stretches it to and without (`flex.rowIntrinsic`),
+    // which kept alone would measure a flex in a flex afresh twice at each
+    // level of them (since 1.73).
     const key = keyOf(l, box) orelse return measureSizes(l, box);
     if (box.sizes) |kept| {
         if (std.meta.eql(kept.measure, key)) return kept.sizes;
+        if (kept.older) |older| {
+            if (std.meta.eql(older.measure, key)) return older.sizes;
+        }
     }
     const s = try measureSizes(l, box);
-    const kept = box.sizes orelse (l.pool.create(KeptSizes) orelse return s);
+    if (box.sizes) |kept| {
+        if (kept.older == null) kept.older = l.pool.create(KeptSizes);
+        if (kept.older) |older| older.* = .{ .measure = kept.measure, .sizes = kept.sizes };
+        kept.measure = key;
+        kept.sizes = s;
+        return s;
+    }
+    const kept = l.pool.create(KeptSizes) orelse return s;
     kept.* = .{ .measure = key, .sizes = s };
     box.sizes = kept;
     return s;
 }
 
 /// A box's content widths as `intrinsic` found them last (`Box.sizes`),
-/// and the measure they were found within (`keyOf`).
+/// and the measure they were found within (`keyOf`); and those found the
+/// time before, within another measure (`older`, its own `older` unused).
 pub const KeptSizes = struct {
     measure: Measure,
     sizes: Sizes,
+    older: ?*KeptSizes = null,
 };
 
 /// What a box's content widths are found within (`Layout.measure`):
@@ -3934,14 +4297,20 @@ pub fn layoutFlow(l: *Layout, box: *Box, inner: Containing) Error!Flowed {
     // trim passed on to the last child holding something, as
     // `layoutFresh` does (`trimEndGuess`).
     const guess = if (inner.trim_end) trimEndGuess(box) else null;
-    var r = try layoutChildren(l, box, inner, false, guess);
-    if (inner.trim_end and r.last != guess) {
+    // Its `margin-trim` (since 1.73): a flow root's, nothing passed on
+    // from outside it; its spanners' margins trimmed as Chrome 159 trims
+    // them.
+    var trimmed = marginTrimOf(l, box, false);
+    if (trimmed.end) trimmed.end_at = trimEndGuess(box);
+    var r = try layoutChildren(l, box, inner, false, guess, trimmed);
+    if ((inner.trim_end and r.last != guess) or (trimmed.end and r.solid != trimmed.end_at)) {
         l.bfc.reset(floats_mark);
         l.waiting.len = waiting_mark;
         l.webkit_clamp = clamp_start;
         box.first_baseline = null;
         box.last_baseline = null;
-        r = try layoutChildren(l, box, inner, false, r.last);
+        if (trimmed.end) trimmed.end_at = r.solid;
+        r = try layoutChildren(l, box, inner, false, if (inner.trim_end) r.last else null, trimmed);
     }
     const end = r.bottom.sum();
     return .{ .height = r.height +| end, .empty = r.through, .trailing = @max(0, end) };
@@ -4097,16 +4466,78 @@ pub const Measure = struct {
 fn enter(l: *Layout, box: *Box) void {
     const m = l.measure;
     l.measure.stretched = null;
-    if (m.basis == null or box.flags.anonymous) return;
+    if (box.flags.anonymous) return;
     const st = box.style;
     const bp_h = fixedBorderPadding(st, top, bottom);
+    // Its own height where that is known - a length whatever it is in,
+    // a percentage of a basis known -, which what it holds takes
+    // percentages of as it is measured (Blink measures within it).
     const content: ?i32 = if (givenHeight(l, st.box.height, m.basis)) |h|
         (if (st.box.box_sizing == .border_box) @max(0, h -| bp_h) else h)
     else if (st.box.height.kind == .auto)
         (if (m.stretched) |h| @max(0, h -| bp_h) else null)
     else
         null;
-    l.measure = .{ .basis = content, .box = box, .own_basis = m.basis, .height = content };
+    // Else in quirks mode its own basis passed on (`passesPercentBasis`).
+    const basis = content orelse if (st.box.height.kind == .auto and !box.flags.replaced and passesPercentBasis(l, box)) m.basis else null;
+    if (m.basis == null and basis == null) return;
+    l.measure = .{ .basis = basis, .box = box, .own_basis = m.basis, .height = content };
+}
+
+/// A block's content height for `height: stretch` (and its least and
+/// greatest), as Chrome 159 sizes it (CSS Sizing 4's 6.1, Blink's
+/// `ResolveBlockLengthInternal`): its margin box as high as its
+/// containing block's content box - its margins at an edge counted
+/// nothing where they would adjoin its parent's, that parent no
+/// formatting context of its own with no border nor padding there
+/// (Blink's `IgnoreMarginsForStretch`) -; null where that height is not
+/// known.
+fn stretchedHeight(box: *const Box, cb: Containing) ?i32 {
+    const room = cb.height orelse return null;
+    var ignore = [2]bool{ false, false };
+    var up = box.parent;
+    // An anonymous block passes on its own parent's.
+    while (up) |p| : (up = p.parent) {
+        if (!p.flags.anonymous) break;
+    }
+    if (up) |p| {
+        if (!p.flags.flow_root and p.kind == .block) {
+            ignore = .{ p.border[top] == 0 and p.padding[top] == 0, p.border[bottom] == 0 and p.padding[bottom] == 0 };
+        }
+    }
+    const bp = borderPadding(box, top, bottom);
+    const outer = room -| (if (ignore[0]) 0 else box.margin[top]) -| (if (ignore[1]) 0 else box.margin[bottom]);
+    return @max(bp, outer) -| bp;
+}
+
+/// Whether a box is the root or the body of a page in quirks mode, which
+/// fill the viewport (the Quirks standard's 3.7, Blink's `IsQuirkyAnd
+/// FillsViewport`): neither floated, nor positioned absolutely, nor
+/// inline-level.
+fn fillsViewport(l: *const Layout, box: *const Box) bool {
+    if (!l.quirks or box.kind != .block or box.flags.anonymous or box.pseudo != .none) return false;
+    if (box.out != .none) return false;
+    const n = box.node orelse return false;
+    if (box.flags.root) return tree.isHtml(n, .html);
+    const up = box.parent orelse return false;
+    return up.flags.root and tree.isHtml(n, .body);
+}
+
+/// Whether a box whose height is not known passes on to what it holds
+/// what its own height's percentages are of (Blink's `UseParent
+/// PercentageResolutionBlockSizeForChildren`): an anonymous block; in
+/// quirks mode a block of `height: auto` - not a replaced box, a table
+/// or its parts, a box positioned absolutely, a flex or grid container,
+/// a block right inside a table cell (`IsTableCellChild`; the Quirks
+/// standard's 3.5).
+fn passesPercentBasis(l: *const Layout, box: *const Box) bool {
+    if (box.flags.replaced or box.part != .none) return false;
+    if (box.kind != .block and box.kind != .inline_block) return false;
+    if (box.flags.anonymous) return true;
+    if (!l.quirks or box.style.box.height.kind != .auto) return false;
+    if (box.out.absolutely() or box_mod.isFlexContainer(box) or box_mod.isGridContainer(box)) return false;
+    if (box.parent) |up| if (up.part == .cell) return false;
+    return true;
 }
 
 /// A box's own least and greatest content widths where its heights'
@@ -4116,6 +4547,16 @@ pub fn intrinsicIn(l: *Layout, box: *Box, basis: ?i32, stretched: ?i32) Error!Si
     const kept = l.measure;
     defer l.measure = kept;
     l.measure = .{ .basis = basis, .stretched = stretched };
+    enter(l, box);
+    return intrinsic(l, box);
+}
+
+/// A box's least and greatest content widths (`intrinsic`) as the box
+/// measured within `Layout.measure` (`enter`), as `contributionOf` finds
+/// them: what it holds measured within its own height (since 1.73).
+pub fn intrinsicEntered(l: *Layout, box: *Box) Error!Sizes {
+    const kept = l.measure;
+    defer l.measure = kept;
     enter(l, box);
     return intrinsic(l, box);
 }

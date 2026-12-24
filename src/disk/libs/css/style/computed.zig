@@ -1129,6 +1129,9 @@ const slot_table = [_]struct { []const u8, Slot }{
     .{ "text-justify", keywordInto(.text, "text_justify") },
     // CSS Inline 3's (1.41).
     .{ "text-box-edge", field(.text, "text_box_edge", textBoxEdge) },
+    // CSS Text 4's and 5's (1.43).
+    .{ "text-autospace", keywordInto(.text, "text_autospace") },
+    .{ "text-fit", field(.text, "text_fit", textFit) },
     // Lists.
     .{ "list-style-type", field(.list, "list_style_type", listStyleType) },
     .{ "list-style-position", keywordInto(.list, "list_style_position") },
@@ -1179,6 +1182,7 @@ const slot_table = [_]struct { []const u8, Slot }{
     .{ "text-decoration-style", keywordInto(.box, "text_decoration_style") },
     .{ "text-decoration-color", field(.box, "text_decoration_color", colourInto(.box, "text_decoration_color")) },
     .{ "text-decoration-thickness", field(.box, "text_decoration_thickness", decorationThickness) },
+    .{ "text-decoration-inset", field(.box, "text_decoration_inset", decorationInset) },
     .{ "transform", fields(.box, "transform_count", "transforms", transformList) },
     .{ "transform-origin", field(.box, "transform_origin", transformOrigin) },
     .{ "filter", fields(.box, "filter_count", "filters", filter) },
@@ -1212,6 +1216,11 @@ const slot_table = [_]struct { []const u8, Slot }{
     .{ "border-top-right-radius", sideHandler(.edges, "radius", 1, .radius) },
     .{ "border-bottom-right-radius", sideHandler(.edges, "radius", 2, .radius) },
     .{ "border-bottom-left-radius", sideHandler(.edges, "radius", 3, .radius) },
+    // CSS Borders 4's (1.43).
+    .{ "corner-top-left-shape", side(.edges, "corner_shape", 0, cornerShapeInto(0)) },
+    .{ "corner-top-right-shape", side(.edges, "corner_shape", 1, cornerShapeInto(1)) },
+    .{ "corner-bottom-right-shape", side(.edges, "corner_shape", 2, cornerShapeInto(2)) },
+    .{ "corner-bottom-left-shape", side(.edges, "corner_shape", 3, cornerShapeInto(3)) },
     // The position.
     .{ "top", sideHandler(.position, "inset", 0, .size) },
     .{ "right", sideHandler(.position, "inset", 1, .size) },
@@ -1262,7 +1271,8 @@ const slot_table = [_]struct { []const u8, Slot }{
     .{ "empty-cells", keywordInto(.layout, "empty_cells") },
     .{ "border-spacing", field(.layout, "border_spacing", borderSpacing) },
     .{ "flex-direction", keywordInto(.layout, "flex_direction") },
-    .{ "flex-wrap", keywordInto(.layout, "flex_wrap") },
+    .{ "flex-wrap", fieldAnd(.layout, "flex_wrap", .layout, "flex_wrap_balance", flexWrap) },
+    .{ "flex-line-count", field(.layout, "flex_line_count", flexLineCount) },
     .{ "flex-grow", field(.layout, "flex_grow", flexFactor("flex_grow")) },
     .{ "flex-shrink", field(.layout, "flex_shrink", flexFactor("flex_shrink")) },
     .{ "flex-basis", field(.layout, "flex_basis", flexBasis) },
@@ -1284,6 +1294,8 @@ const slot_table = [_]struct { []const u8, Slot }{
     .{ "text-box-trim", keywordInto(.layout, "text_box_trim") },
     .{ "baseline-source", keywordInto(.layout, "baseline_source") },
     .{ "initial-letter", field(.layout, "initial_letter", initialLetter) },
+    // CSS Box 4's (1.43).
+    .{ "margin-trim", field(.layout, "margin_trim", marginTrim) },
     .{ "text-overflow", fields(.layout, "text_overflow_pair", "text_overflow", textOverflow) },
     .{ "max-lines", fields(.layout, "max_lines", "max_lines_auto", maxLines) },
     .{ "block-ellipsis", field(.layout, "block_ellipsis", blockEllipsis) },
@@ -1338,6 +1350,7 @@ const slot_table = [_]struct { []const u8, Slot }{
     .{ "transform-style", keywordInto(.effects, "transform_style") },
     .{ "backface-visibility", keywordInto(.effects, "backface_visibility") },
     .{ "clip", field(.effects, "clip", effects.clipRect) },
+    .{ "border-shape", field(.effects, "border_shape", effects.borderShape) },
     // The grid group (1.10).
     .{ "grid-template-columns", field(.grid, "template_columns", grid.templateColumns) },
     .{ "grid-template-rows", field(.grid, "template_rows", grid.templateRows) },
@@ -2090,6 +2103,52 @@ pub fn snapBorder(px: f64) f64 {
     if (px <= 0) return 0;
     if (px < 1) return 1;
     return @floor(px);
+}
+
+/// A corner's shape (1.43): its keyword or `superellipse()` as the
+/// latter's parameter - `round` 1, `squircle` 2, `bevel` 0, `scoop` -1,
+/// `square` and `infinity` +infinity, `notch` and `-infinity` -infinity.
+fn cornerShapeInto(comptime index: usize) Handler {
+    return struct {
+        fn f(b: *Builder, s: Source) Error!void {
+            for (s.matches) |m| {
+                if (m.role != .leaf) continue;
+                const k: f32 = if (m.node.kind == .keyword) blk: {
+                    const word = m.node.text;
+                    const table = [_]struct { []const u8, f32 }{
+                        .{ "round", 1 },                    .{ "squircle", 2 },                   .{ "bevel", 0 },
+                        .{ "scoop", -1 },                   .{ "square", std.math.inf(f32) },     .{ "notch", -std.math.inf(f32) },
+                        .{ "infinity", std.math.inf(f32) }, .{ "-infinity", -std.math.inf(f32) },
+                    };
+                    for (table) |entry| {
+                        if (std.ascii.eqlIgnoreCase(word, entry[0])) break :blk entry[1];
+                    }
+                    return;
+                } else blk: {
+                    const n = try numberOf(b, s, m);
+                    break :blk if (std.math.isNan(n)) 1 else @floatCast(n);
+                };
+                b.edges.corner_shape[index] = k;
+                return;
+            }
+        }
+    }.f;
+}
+
+/// `margin-trim` (1.43): `block` both block ends, else those named.
+fn marginTrim(b: *Builder, s: Source) Error!void {
+    var v: css.MarginTrim = .{};
+    for (s.matches) |m| {
+        if (m.role != .leaf or m.node.kind != .keyword) continue;
+        const word = m.node.text;
+        if (std.ascii.eqlIgnoreCase(word, "block")) {
+            v.block_start = true;
+            v.block_end = true;
+        } else if (std.ascii.eqlIgnoreCase(word, "block-start")) {
+            v.block_start = true;
+        } else if (std.ascii.eqlIgnoreCase(word, "block-end")) v.block_end = true;
+    }
+    b.layout.margin_trim = v;
 }
 
 fn radius(b: *Builder, s: Source) Error!css.Radius {
@@ -3507,6 +3566,23 @@ fn decorationThickness(b: *Builder, s: Source) Error!void {
     b.box.text_decoration_thickness = .{ .kind = .length, .value = try lengthPercentageOf(b, s) };
 }
 
+/// `text-decoration-inset` (1.43): `auto`, or the start's inset and the
+/// end's, one value both.
+fn decorationInset(b: *Builder, s: Source) Error!void {
+    if (firstKeyword(s) != null) {
+        b.box.text_decoration_inset = .{ .auto = true };
+        return;
+    }
+    var v: [2]css.LengthPercentage = .{ .{}, .{} };
+    var n: usize = 0;
+    for (s.matches) |m| {
+        if (m.role != .leaf or m.node.kind != .basic or n == 2) continue;
+        v[n] = try lengthPercentage(b, s, m);
+        n += 1;
+    }
+    b.box.text_decoration_inset = .{ .start = v[0], .end = if (n == 2) v[1] else v[0] };
+}
+
 fn transformOrigin(b: *Builder, s: Source) Error!void {
     var origin = css.TransformOrigin{};
     const center = css.LengthPercentage{ .percent = 50, .kind = .percentage };
@@ -3796,6 +3872,30 @@ fn zIndex(b: *Builder, s: Source) Error!void {
     b.layout.z_index = try integerOf(b, s, m);
 }
 
+/// `flex-wrap` (1.43): `balance` wraps, unless `wrap-reverse` is given.
+fn flexWrap(b: *Builder, s: Source) Error!void {
+    var wrap: css.FlexWrap = .nowrap;
+    var balance = false;
+    for (s.matches) |m| {
+        if (m.role != .leaf or m.node.kind != .keyword) continue;
+        const word = m.node.text;
+        if (std.ascii.eqlIgnoreCase(word, "balance")) {
+            balance = true;
+        } else if (enumOf(css.FlexWrap, word)) |v| wrap = v;
+    }
+    if (balance and wrap == .nowrap) wrap = .wrap;
+    b.layout.flex_wrap = wrap;
+    b.layout.flex_wrap_balance = balance;
+}
+
+/// `flex-line-count` (1.43): at least 1, `calc(NaN)` 1 as Chrome 159
+/// computes it.
+fn flexLineCount(b: *Builder, s: Source) Error!void {
+    const m = firstLeaf(s) orelse return;
+    const n = try numberOf(b, s, m);
+    b.layout.flex_line_count = if (std.math.isNan(n)) 1 else @intFromFloat(std.math.clamp(@round(n), 1, @as(f64, std.math.maxInt(i32))));
+}
+
 fn flexOrder(b: *Builder, s: Source) Error!void {
     const m = firstLeaf(s) orelse return;
     b.layout.order = try integerOf(b, s, m);
@@ -3996,6 +4096,34 @@ fn textBoxEdge(b: *Builder, s: Source) Error!void {
     b.text.text_box_edge = edge;
 }
 
+/// `text-fit` (1.43): `none`, or `grow` or `shrink`, how - `consistent`
+/// where none is written -, and the most it scales to, in percent of the
+/// font size (0 for no most).
+fn textFit(b: *Builder, s: Source) Error!void {
+    var fit = css.TextFit{};
+    for (s.matches) |m| {
+        if (m.role != .leaf) continue;
+        if (m.node.kind == .keyword) {
+            const word = m.node.text;
+            if (std.ascii.eqlIgnoreCase(word, "none")) {
+                b.text.text_fit = .{};
+                return;
+            } else if (std.ascii.eqlIgnoreCase(word, "grow")) {
+                fit.kind = .grow;
+            } else if (std.ascii.eqlIgnoreCase(word, "shrink")) {
+                fit.kind = .shrink;
+            } else if (enumOf(@FieldType(css.TextFit, "method"), word)) |method| {
+                fit.method = method;
+            }
+        } else {
+            const n = if (m.is_calc) try percentOf(b, s, m) else token(s, m).number;
+            fit.limit = @floatCast(@max(0, n));
+        }
+    }
+    if (fit.kind == .none) return;
+    b.text.text_fit = fit;
+}
+
 fn textOverflow(b: *Builder, s: Source) Error!void {
     var sides: [2]css.TextOverflow = .{ .{}, .{} };
     var n: usize = 0;
@@ -4134,6 +4262,15 @@ pub const ShapeReader = struct {
     pub fn separator(r: *ShapeReader) bool {
         r.skipWrappers();
         if (r.at >= r.items.len or r.items[r.at].role != .separator) return false;
+        r.at += 1;
+        return true;
+    }
+
+    /// A `/` next: passed (since 1.43; a `,` there ends a command).
+    pub fn slash(r: *ShapeReader) bool {
+        r.skipWrappers();
+        if (r.at >= r.items.len or r.items[r.at].role != .separator) return false;
+        if (!std.mem.eql(u8, r.items[r.at].node.text, "/")) return false;
         r.at += 1;
         return true;
     }
@@ -4316,7 +4453,9 @@ pub fn shapeCommands(r: *ShapeReader, list: []css.ShapeCommand) Error!usize {
                     if (r.take("with")) {
                         var k: usize = 0;
                         while (k < 2) : (k += 1) {
-                            if (k > 0 and !r.separator()) break;
+                            // A second control point after a `/`; a `,`
+                            // ends the command (since 1.43).
+                            if (k > 0 and !r.slash()) break;
                             // A pair with `from`, else a position to the box's
                             // corner (`to`), a pair from the start (`by`).
                             const mark = r.at;
@@ -4486,11 +4625,19 @@ pub fn shapeFunction(b: *Builder, s: Source, m: Match, items: []const Match) Err
         } else _ = r.take("nonzero");
         if (r.take("round")) shape.lengths[0] = (try r.lp()) orelse .{};
         _ = r.separator();
-        // In memory, not on the stack: a program's stack is 32 KB.
-        const points = b.context.memory.alloc(css.LengthPercentage, 256) orelse return error.OutOfMemory;
+        // In memory, not on the stack: a program's stack is 32 KB. As
+        // many points as are written (since 1.43; 128 before), the room
+        // doubled as they come.
+        var points = b.context.memory.alloc(css.LengthPercentage, 256) orelse return error.OutOfMemory;
         defer b.context.memory.free(css.LengthPercentage, points);
         var n: usize = 0;
-        while (n + 2 <= points.len) {
+        while (true) {
+            if (n + 2 > points.len) {
+                const more = b.context.memory.alloc(css.LengthPercentage, points.len * 2) orelse return error.OutOfMemory;
+                @memcpy(more[0..n], points[0..n]);
+                b.context.memory.free(css.LengthPercentage, points);
+                points = more;
+            }
             const x = (try r.lp()) orelse break;
             const y = (try r.lp()) orelse break;
             points[n] = x;

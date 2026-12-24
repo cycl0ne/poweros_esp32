@@ -261,6 +261,8 @@ pub const Scale = struct {
         try s.size(&b.max_height);
         try s.lp(&b.vertical_align.value);
         try s.lp(&b.text_decoration_thickness.value);
+        try s.lp(&b.text_decoration_inset.start);
+        try s.lp(&b.text_decoration_inset.end);
         try s.lp(&b.transform_origin.x);
         try s.lp(&b.transform_origin.y);
         b.transform_origin.z = s.px(b.transform_origin.z);
@@ -316,6 +318,7 @@ pub const Scale = struct {
         try s.pair(&e.object_position);
         e.backdrop_filters = try s.list(css.Filter, e.backdrop_filters, e.backdrop_filter_count, filter);
         try s.shape(&e.clip_path.shape);
+        for (&e.border_shape.shapes) |*one| try s.shape(&one.shape);
         e.mask_images = try s.list(css.Image, e.mask_images, e.mask_image_count, image);
         e.mask_positions = try s.list(css.LengthPair, e.mask_positions, e.mask_position_count, pair);
         e.mask_sizes = try s.list(css.BackgroundSize, e.mask_sizes, e.mask_size_count, backgroundSize);

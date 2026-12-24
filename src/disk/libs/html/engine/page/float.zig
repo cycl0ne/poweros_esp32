@@ -46,7 +46,7 @@ pub const Float = struct {
     bottom: i32,
     side: Side,
     /// What lines wrap around in place of its margin box.
-    shape: ?*const shape_mod.Shape = null,
+    shape: ?*const shape_mod.Exclusion = null,
     /// An initial letter's room (`addLetter`, since 1.72): what lines
     /// wrap around as around a float, cleared only by what clears
     /// initial letters (`letterClearance`).
@@ -136,6 +136,16 @@ pub const Context = struct {
             }
         }
         return r;
+    }
+
+    /// Whether a float with a shape is beside a line whose top is at
+    /// `y`: one not wholly above it (Blink's `IsBlockDeltaBelowShapes`,
+    /// since 1.73), at or below its top.
+    pub fn shapedAt(c: *const Context, y: i32) bool {
+        for (c.floats.items()) |f| {
+            if (f.shape != null and f.top <= y and f.bottom > y) return true;
+        }
+        return false;
     }
 
     /// Whether a float reaches into the band from `top` to `bottom` at
@@ -250,7 +260,7 @@ pub const Context = struct {
 
     /// A float placed: its margin box from (`x`, `y`), `width` by
     /// `height`.
-    pub fn add(c: *Context, memory: Memory, side: Side, x: i32, y: i32, width: i32, height: i32, shape: ?*const shape_mod.Shape) Error!void {
+    pub fn add(c: *Context, memory: Memory, side: Side, x: i32, y: i32, width: i32, height: i32, shape: ?*const shape_mod.Exclusion) Error!void {
         try c.floats.append(memory, .{ .left = x, .top = y, .right = x +| width, .bottom = y +| height, .side = side, .shape = shape });
         c.lowest_top = @max(c.lowest_top, y);
     }

@@ -776,8 +776,28 @@ fn layOutIn(l: *Layout, w: Waiting, frame_given: Frame, mid: [2]?i32) Error!Plac
             replaced_size = stretchedDown(l, box, H -| t_in.? -| b_in.?, W, H, replaced_size.?, !stretched_picture, bp_x, bp_y);
             stretched_picture = true;
         }
+        // `stretch` given: the room its insets leave, its static
+        // position for one `auto` (`stretchRoom`).
+        if (area == null and st.box.width.kind == .stretch) {
+            const ml: i32 = if (ml_auto) 0 else box.margin[left];
+            const mr: i32 = if (mr_auto) 0 else box.margin[right];
+            replaced_size = flow.stretchedSize(l, box, stretchRoom(W, l_in, r_in, static_x, static_rtl) -| ml -| mr -| bp_x, W, H, replaced_size.?, bp_x, bp_y);
+            stretched_picture = true;
+        }
+        if (area == null and st.box.height.kind == .stretch) {
+            replaced_size = stretchedDown(l, box, stretchRoom(H, t_in, b_in, static_y, false), W, H, replaced_size.?, !stretched_picture, bp_x, bp_y);
+            stretched_picture = true;
+        }
     }
     var given_w: ?i32 = if (replaced_size) |s| s[0] else flow.specifiedSize(l, box, st.box.width, W, bp_x);
+    // `width: stretch`: as wide as the room its insets leave, its static
+    // position for an `auto` one (`stretchRoom`), its `auto` margins
+    // none.
+    if (replaced_size == null and area == null and st.box.width.kind == .stretch) {
+        const ml: i32 = if (ml_auto) 0 else box.margin[left];
+        const mr: i32 = if (mr_auto) 0 else box.margin[right];
+        given_w = @max(0, stretchRoom(W, l_in, r_in, static_x, static_rtl) -| ml -| mr -| bp_x);
+    }
     if (replaced_size == null and given_w == null) {
         // A width of what it holds, and a table's: as wide as that, its
         // margins then as if it were given (CSS Position 3's 4.4).
@@ -828,7 +848,14 @@ fn layOutIn(l: *Layout, w: Waiting, frame_given: Frame, mid: [2]?i32) Error!Plac
         const mr: i32 = if (mr_auto) 0 else box.margin[right];
         given_w = @min(@max(sizes.min, W -| l_in.? -| r_in.? -| ml -| mr -| bp_x), sizes.max);
     }
-    var across = try solveAcross(l, box, fit_frame, given_w, l_in, r_in, ml_auto, mr_auto, fit_x, fit_rtl, bp_x);
+    // Shrunk to fit, its content measured within its height where that
+    // is known (`flow.intrinsicIn`): the one it is given, or the one its
+    // insets stretch it to, as Blink measures it.
+    const measure_in: [2]?i32 = .{ H, if (st.box.height.kind == .auto and t_in != null and b_in != null and !fits_down)
+        @max(0, H -| t_in.? -| b_in.? -| (if (mt_auto) 0 else box.margin[top]) -| (if (mb_auto) 0 else box.margin[bottom]))
+    else
+        null };
+    var across = try solveAcross(l, box, fit_frame, given_w, l_in, r_in, ml_auto, mr_auto, fit_x, fit_rtl, bp_x, measure_in);
     if (replaced_size == null) {
         var most: ?i32 = if (st.box.max_width.kind != .none) flow.specifiedSize(l, box, st.box.max_width, W, bp_x) else null;
         var least = flow.specifiedSize(l, box, st.box.min_width, W, bp_x);
@@ -836,13 +863,13 @@ fn layOutIn(l: *Layout, w: Waiting, frame_given: Frame, mid: [2]?i32) Error!Plac
         if (most) |m| {
             if (across.width > m) {
                 given_w = m;
-                across = try solveAcross(l, box, fit_frame, given_w, l_in, r_in, ml_auto, mr_auto, fit_x, fit_rtl, bp_x);
+                across = try solveAcross(l, box, fit_frame, given_w, l_in, r_in, ml_auto, mr_auto, fit_x, fit_rtl, bp_x, measure_in);
             }
         }
         if (least) |m| {
             if (across.width < m) {
                 given_w = m;
-                across = try solveAcross(l, box, fit_frame, given_w, l_in, r_in, ml_auto, mr_auto, fit_x, fit_rtl, bp_x);
+                across = try solveAcross(l, box, fit_frame, given_w, l_in, r_in, ml_auto, mr_auto, fit_x, fit_rtl, bp_x, measure_in);
             }
         }
     }
@@ -879,6 +906,13 @@ fn layOutIn(l: *Layout, w: Waiting, frame_given: Frame, mid: [2]?i32) Error!Plac
     // what it holds.
     const table = box.part == .wrapper;
     const stretched = st.box.height.kind == .stretch or (!fits_down and (stretches_down or (ratio == null and !table)));
+    if (given_h == null and replaced_size == null and area == null and st.box.height.kind == .stretch and (t_in == null or b_in == null)) {
+        // `height: stretch` with an `auto` inset: down to its static
+        // position for it (`stretchRoom`).
+        const mt: i32 = if (mt_auto) 0 else box.margin[top];
+        const mb: i32 = if (mb_auto) 0 else box.margin[bottom];
+        forced = @max(0, stretchRoom(H, t_in, b_in, static_y, false) -| mt -| mb -| bp_y);
+    }
     if (given_h == null and t_in != null and b_in != null and replaced_size == null and !flow.needsSizes(st.box.height) and stretched) {
         const mt: i32 = if (mt_auto) 0 else box.margin[top];
         const mb: i32 = if (mb_auto) 0 else box.margin[bottom];
@@ -1166,6 +1200,18 @@ fn stretchedDown(l: *Layout, box: *Box, room: i32, W: i32, H: i32, size: [2]i32,
     return .{ w, h };
 }
 
+/// The room along an axis `size` long that a box sized `stretch` fills
+/// between its insets `start` and `end`: an `auto` one at its static
+/// position `static` where that is on its side - the start, or the end
+/// where `from_end` -, at the containing block's edge on the other (CSS
+/// Position 3's 4.1 inset-modified containing block, as Chrome 159 has
+/// it).
+fn stretchRoom(size: i32, start: ?i32, end: ?i32, static: i32, from_end: bool) i32 {
+    const lo = start orelse if (from_end) 0 else static;
+    const hi = end orelse if (from_end) size -| static else 0;
+    return @max(0, size -| lo -| hi);
+}
+
 /// The static position of a box placed across frames (`frame.zig`) in
 /// its containing block's `frame`: the area it has in the block it was
 /// met in - a point where none, at its start sides there -, put into
@@ -1210,7 +1256,7 @@ fn flipShare(s: Share) Share {
 /// and its margins.
 const Across = struct { x: i32, width: i32, margin_left: i32, margin_right: i32 };
 
-fn solveAcross(l: *Layout, box: *Box, frame: Frame, width_in: ?i32, l_in: ?i32, r_in: ?i32, ml_auto: bool, mr_auto: bool, static_x: i32, static_rtl: bool, bp: i32) Error!Across {
+fn solveAcross(l: *Layout, box: *Box, frame: Frame, width_in: ?i32, l_in: ?i32, r_in: ?i32, ml_auto: bool, mr_auto: bool, static_x: i32, static_rtl: bool, bp: i32, measure_in: [2]?i32) Error!Across {
     const W = frame.width;
     var ml: i32 = if (ml_auto) 0 else box.margin[left];
     var mr: i32 = if (mr_auto) 0 else box.margin[right];
@@ -1250,7 +1296,7 @@ fn solveAcross(l: *Layout, box: *Box, frame: Frame, width_in: ?i32, l_in: ?i32, 
         width = @max(0, W -| left_v.? -| right_v.? -| ml -| mr -| bp);
     } else if (width == null) {
         // Shrink to fit, in the room the inset given leaves.
-        const sizes = try flow.intrinsic(l, box);
+        const sizes = try flow.intrinsicIn(l, box, measure_in[0], measure_in[1]);
         const room = W -| (left_v orelse 0) -| (right_v orelse 0) -| ml -| mr -| bp;
         width = @min(@max(sizes.min, room), sizes.max);
     }

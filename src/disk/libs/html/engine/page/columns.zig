@@ -748,14 +748,71 @@ fn layOnce(l: *Layout, box: *Box, inner: flow.Containing, known: ?i32, most: ?i3
         @memcpy(kept.rel, rel.items());
     }
     box.multicol = kept;
-    // Its last line's baseline where it is shown - where the breaks moved
-    // it in the flow (since 1.71: not where it was before them).
+    // Its baselines where its lines are shown - where the breaks moved
+    // them in the flow (since 1.71: not where they were before them): its
+    // first the highest of its columns' first, its last the lowest of
+    // their last (`shownBaselines`, since 1.73).
     if (box.last_baseline != null) {
         const b = flow.lastBaselineIn(box) orelse box.last_baseline.?;
         box.last_baseline = b +| box_mod.shiftOf(kept, 0, b)[1];
     }
+    // Its first once its marker is set by it (`showFirstBaseline`).
+    var shown_baselines: [2]?i32 = .{ null, null };
+    shownBaselines(kept, box, 0, &shown_baselines);
+    if (box.last_baseline != null) box.last_baseline = shown_baselines[1] orelse box.last_baseline;
     const held = if (wrapped != null) wrapped_held else if (last_given) last_shown +| set.used -| y0 else shown -| y0;
     return .{ .height = shown -| y0, .empty = false, .held = held };
+}
+
+/// A multi-column container's first baseline where it is shown
+/// (`shownBaselines`), once a list item's marker outside it is set by
+/// its first line in the flow (`line.placeMarker`), which is shown
+/// moved as its lines are.
+pub fn showFirstBaseline(box: *Box) void {
+    const m = box.multicol orelse return;
+    if (box.first_baseline == null) return;
+    var shown_baselines: [2]?i32 = .{ null, null };
+    shownBaselines(m, box, 0, &shown_baselines);
+    box.first_baseline = shown_baselines[0] orelse box.first_baseline;
+}
+
+/// The highest and the lowest of the baselines in the flow of a
+/// multi-column container where they are shown (`box.shiftOf`), of `c`,
+/// a block in it whose border box is `y0` down the container's: Chrome
+/// 159's first baseline of a row of columns the highest of theirs, its
+/// last the lowest - not the first column's and the last's -, rows and
+/// spanners below one another (flex-align-baseline-multicol-001). Each
+/// line's in a block of lines; a formatting context's own first and last
+/// (`flow.lastBaselineIn`'s, a scroll container's its bottom margin
+/// edge).
+fn shownBaselines(m: *const box_mod.Multicol, c: *const Box, y0: i32, found: *[2]?i32) void {
+    if (c.lines) |ls| {
+        const inner = y0 +| c.border[top] +| c.padding[top];
+        for (ls.lines) |ln| {
+            if (ln.height > 0 and ln.count > 0) noteShown(m, inner +| ln.top, inner +| ln.top +| ln.baseline, found);
+        }
+        return;
+    }
+    var child = c.first;
+    while (child) |ch| : (child = ch.next) {
+        if (ch.kind != .block or ch.out != .none) continue;
+        const at = y0 +| ch.y;
+        if (ch.field == .none and !ch.flags.replaced and ch.frame.vertical() == c.frame.vertical() and (box_mod.scrollsAlong(ch.style.box.overflow_x) or box_mod.scrollsAlong(ch.style.box.overflow_y))) {
+            if (ch.first_baseline) |b| noteShown(m, at +| b -| 1, at +| b, found);
+            noteShown(m, at +| ch.height -| 1, at +| ch.height +| ch.margin[bottom], found);
+        } else if (ch.flags.flow_root or ch.part != .none or box_mod.holdsItems(ch)) {
+            if (ch.first_baseline) |b| noteShown(m, at +| b -| 1, at +| b, found);
+            if (ch.last_baseline) |b| noteShown(m, at +| b -| 1, at +| b, found);
+        } else shownBaselines(m, ch, at, found);
+    }
+}
+
+/// A baseline `y` down the flow noted where it is shown: in the piece
+/// that holds `in` - a line's top, as one on a column's end is in it.
+fn noteShown(m: *const box_mod.Multicol, in: i32, y: i32, found: *[2]?i32) void {
+    const b = y +| box_mod.shiftOf(m, 0, in)[1];
+    found[0] = if (found[0]) |f| @min(f, b) else b;
+    found[1] = if (found[1]) |f| @max(f, b) else b;
 }
 
 /// What waits to be positioned absolutely - put aside as the flow of the

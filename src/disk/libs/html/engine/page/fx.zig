@@ -109,10 +109,25 @@ pub const Round = struct {
     width: f32,
     height: f32,
     radii: Corners = square,
+    /// Each corner's `corner-shape` (since 1.73), `superellipse()`'s
+    /// parameter: 1 round, 0 bevel, -1 scoop, +infinity square, -infinity
+    /// notch. A box with a corner not round (`isShaped`) keeps the radii of
+    /// the border box it was made from, and how far in from that border
+    /// box its edges are (`inset`, top, right, bottom, left; less than 0
+    /// out): its corners are worked out from those as Chrome 159 works
+    /// them out (`addContour`) - not `inner`'s and `spread`'s radii.
+    shape: [4]f32 = .{ 1, 1, 1, 1 },
+    inset: [4]f32 = .{ 0, 0, 0, 0 },
 
     pub fn isSquare(r: Round) bool {
-        for (r.radii) |c| if (c[0] > 0 and c[1] > 0) return false;
+        for (r.radii, r.shape) |c, k| if (c[0] > 0 and c[1] > 0 and !(std.math.isInf(k) and k > 0)) return false;
         return true;
+    }
+
+    /// Whether a corner of it with radii is not round (`shape`).
+    pub fn isShaped(r: Round) bool {
+        for (r.radii, r.shape) |c, k| if (c[0] > 0 and c[1] > 0 and k != 1) return true;
+        return false;
     }
 
     /// The radii made smaller, all by one factor, where two on a side
@@ -120,11 +135,14 @@ pub const Round = struct {
     pub fn fitted(r: Round) Round {
         var out = r;
         var f: f32 = 1;
+        // A shaped one's radii are its border box's (`inset`).
+        const across = r.width + r.inset[1] + r.inset[3];
+        const down = r.height + r.inset[0] + r.inset[2];
         const sums = [4]struct { f32, f32 }{
-            .{ r.radii[0][0] + r.radii[1][0], r.width },
-            .{ r.radii[1][1] + r.radii[2][1], r.height },
-            .{ r.radii[2][0] + r.radii[3][0], r.width },
-            .{ r.radii[3][1] + r.radii[0][1], r.height },
+            .{ r.radii[0][0] + r.radii[1][0], across },
+            .{ r.radii[1][1] + r.radii[2][1], down },
+            .{ r.radii[2][0] + r.radii[3][0], across },
+            .{ r.radii[3][1] + r.radii[0][1], down },
         };
         for (sums) |s| {
             if (s[0] > 0 and s[1] / s[0] < f) f = @max(0, s[1] / s[0]);
@@ -135,12 +153,30 @@ pub const Round = struct {
                 c[1] *= f;
             }
         }
+        // And smaller still where a corner not convex reaches into the
+        // one opposite it (`oppositeCornersFactor`, as Chrome 159).
+        const g = oppositeCornersFactor(across, down, out.radii, r.shape);
+        if (g < 1) {
+            for (&out.radii) |*c| {
+                c[0] *= g;
+                c[1] *= g;
+            }
+        }
         return out;
     }
 
     /// Inside borders `widths` wide - top, right, bottom, left -, each
     /// radius less the border's width beside it.
     pub fn inner(r: Round, widths: [4]f32) Round {
+        if (r.isShaped()) {
+            var out = r;
+            out.x = r.x + widths[3];
+            out.y = r.y + widths[0];
+            out.width = @max(0, r.width - widths[1] - widths[3]);
+            out.height = @max(0, r.height - widths[0] - widths[2]);
+            for (&out.inset, widths) |*v, w| v.* += w;
+            return out;
+        }
         return .{
             .x = r.x + widths[3],
             .y = r.y + widths[0],
@@ -159,6 +195,15 @@ pub const Round = struct {
     /// its radii with it as a shadow's spread grows them (CSS
     /// Backgrounds 3 §7.1.1): a radius less than the spread by less.
     pub fn spread(r: Round, d: f32) Round {
+        if (r.isShaped()) {
+            var shaped = r;
+            shaped.x = r.x - d;
+            shaped.y = r.y - d;
+            shaped.width = @max(0, r.width + 2 * d);
+            shaped.height = @max(0, r.height + 2 * d);
+            for (&shaped.inset) |*v| v.* -= d;
+            return shaped;
+        }
         var out = Round{ .x = r.x - d, .y = r.y - d, .width = @max(0, r.width + 2 * d), .height = @max(0, r.height + 2 * d), .radii = r.radii };
         for (&out.radii) |*c| {
             for (c) |*v| {
@@ -248,6 +293,33 @@ pub const Line = struct {
     stroke: Stroke,
     colour: Pen,
 };
+
+/// A text decoration's line drawn dotted, dashed or wavy (since
+/// html.library 1.73): Blink's decoration rectangle - from its corner
+/// (`x`, `y`) `length` along the line and `thickness` thick, in pixels
+/// from the item's corner -, drawn as Blink's `DecorationLinePainter`
+/// draws it. Down a column (`turn`) the line's frame is turned a
+/// quarter onto the page about the item's corner: clockwise, or with
+/// `turn` 2 counterclockwise; across, `turn` 0.
+pub const DecoLine = struct {
+    x: f32,
+    y: f32,
+    length: f32,
+    thickness: f32,
+    style: DecoStyle,
+    /// A wavy line's pattern moved back along it by this many pixels.
+    shift: f32 = 0,
+    turn: u8 = 0,
+    colour: Pen,
+    /// Where a line cut for the ink of its text is drawn
+    /// (`text-decoration-skip-ink`, since 1.73): the pieces of
+    /// `Store.pieces` from `pieces[0]`, `pieces[1]` of them - along the
+    /// page's y for a turned line, else its x -, in 64ths from the
+    /// item's corner, each on whole pixels; all of it for none.
+    pieces: [2]u32 = .{ 0, 0 },
+};
+
+pub const DecoStyle = enum(u8) { dotted, dashed, wavy };
 
 /// A box's shadow (`box-shadow`): `box` its border box, or its padding
 /// box for one `inset`.
@@ -674,6 +746,9 @@ pub fn Zoomed(comptime VB: type) type {
         pub fn AddPathData(z: Z, path: *vector.Path, text: [*]const u8, length: u32) i32 {
             return z.vb.AddPathData(path, text, length);
         }
+        pub fn PathLength(z: Z, path: *vector.Path, matrix: ?*const vector.Matrix) f32 {
+            return z.vb.PathLength(path, matrix);
+        }
     };
 }
 
@@ -695,16 +770,28 @@ pub const Space = struct {
 /// ellipse (`circle()`, `ellipse()`), or a polygon whose corners are
 /// the store's `points`.
 pub const ClipShape = struct {
-    kind: enum { round, ellipse, polygon },
+    kind: enum { round, ellipse, polygon, path },
     round: Round = .{ .x = 0, .y = 0, .width = 0, .height = 0 },
     cx: f32 = 0,
     cy: f32 = 0,
     rx: f32 = 0,
     ry: f32 = 0,
     points: [2]u32 = .{ 0, 0 },
+    /// `path()`'s data as written, or `shape()`'s as path data (since
+    /// 1.73) - where it starts in `Store.texts` and how long it is -,
+    /// drawn from (`cx`, `cy`), its reference box's corner, `scale`
+    /// times as large: path()'s by the box's zoom.
+    text: [2]u32 = .{ 0, 0 },
+    scale: f32 = 1,
     evenodd: bool = false,
     /// The box round it: x, y, width, height.
     bounds: [4]f32,
+
+    /// What it is pushed with on a canvas `to_canvas` draws the group's
+    /// pixels in: `path()`'s data moved to its reference box's corner.
+    fn matrix(c: ClipShape, to_canvas: vector.Matrix) vector.Matrix {
+        return if (c.kind == .path) to_canvas.then(vector.Matrix.translate(c.cx, c.cy)).then(vector.Matrix.scale(c.scale, c.scale)) else to_canvas;
+    }
 
     fn add(c: ClipShape, vb: anytype, path: *vector.Path, store: *const Store) void {
         switch (c.kind) {
@@ -716,6 +803,12 @@ pub const ClipShape = struct {
                 vb.MoveTo(path, points[0][0], points[0][1]);
                 for (points[1..]) |q| vb.LineTo(path, q[0], q[1]);
                 vb.ClosePath(path);
+            },
+            .path => {
+                const all = store.texts.items();
+                if (@as(usize, c.text[0]) + c.text[1] > all.len) return;
+                const text = all[c.text[0]..][0..c.text[1]];
+                _ = vb.AddPathData(path, text.ptr, @intCast(text.len));
             },
         }
     }
@@ -889,12 +982,329 @@ pub const Icon = struct {
 pub const Effect = union(enum) {
     round: RoundFill,
     line: Line,
+    deco: DecoLine,
     tiles: Tiles,
     shadow: Shadow,
     group: Group,
     widget: Widget,
     icon: Icon,
+    shaped: Shaped,
 };
+
+// --- border shapes (since 1.73) ---------------------------------------------------------
+
+/// None of `Store.regions`.
+pub const no_region = std.math.maxInt(u32);
+
+/// A basic shape of a `border-shape` grown by `extent` (in where less than
+/// 0), as Blink's `BorderShapePainter::OuterPathWithOffset` grows it: an
+/// ellipse or a rounded rectangle exactly, Skia's `SkRRect::outset`;
+/// anything else as the shape and its stroke `2 * extent` wide joined
+/// (taken away where less than 0) - miters up to `miter` widths long,
+/// round joins for `round_join` (a polygon's `round`).
+pub const Region = struct {
+    shape: ClipShape,
+    extent: f32 = 0,
+    miter: f32 = 4,
+    round_join: bool = false,
+
+    /// The box round it: x, y, right, bottom.
+    pub fn reach(r: Region) [4]f32 {
+        const b = r.shape.bounds;
+        const e = @max(0, r.extent) * (if (r.round_join or r.miter <= 4) r.miter else 4);
+        return .{ b[0] - e, b[1] - e, b[0] + b[2] + e, b[1] + b[3] + e };
+    }
+};
+
+/// What a box with a `border-shape` draws of it (CSS Borders 4, since
+/// 1.73): a region (`plus`, in `Store.regions`) filled - or its shape
+/// stroked `stroke` wide -, `minus` taken from it, or everything but it
+/// for `invert`; moved by (`dx`, `dy`) and blurred by `blur` (a shadow's
+/// radius); then kept within `within` alone, or outside `outside`. In
+/// `pen`, laid down at once, so that what overlaps in it is not drawn
+/// twice. The regions from the item's corner, in pixels.
+pub const Shaped = struct {
+    plus: u32,
+    minus: u32 = no_region,
+    within: u32 = no_region,
+    outside: u32 = no_region,
+    invert: bool = false,
+    stroke: f32 = 0,
+    /// A stroke's dashes and gaps (`dotted`, `dashed`), and where it starts.
+    dash: [2]f32 = .{ 0, 0 },
+    dash_offset: f32 = 0,
+    round_caps: bool = false,
+    pen: Pen,
+    blur: f32 = 0,
+    dx: f32 = 0,
+    dy: f32 = 0,
+    /// Where the regions' (0, 0) is from the item's corner.
+    at: [2]f32 = .{ 0, 0 },
+};
+
+/// Whether a path's data has nothing but straight lines (Blink gives a
+/// border shape of lines alone miters as long as they come).
+pub fn linesOnly(text: []const u8) bool {
+    for (text) |c| switch (c) {
+        'C', 'c', 'S', 's', 'Q', 'q', 'T', 't', 'A', 'a' => return false,
+        else => {},
+    };
+    return true;
+}
+
+/// `r`'s shape as a path, moved by (`x`, `y`): its matrix.
+fn regionPath(vb: anytype, path: *vector.Path, store: *const Store, shape: ClipShape, x: f32, y: f32) vector.Matrix {
+    vb.ClearPath(path);
+    shape.add(vb, path, store);
+    return shape.matrix(vector.Matrix.translate(x, y));
+}
+
+/// Whether (`x`, `y`) is in `c` as it is filled: what a box's border
+/// shape is found within (since 1.73). Within path data, whatever it
+/// draws.
+pub fn clipHolds(c: ClipShape, store: *const Store, x: f32, y: f32) bool {
+    return switch (c.kind) {
+        .round => roundHolds(c.round, x, y),
+        .ellipse => blk: {
+            if (!(c.rx > 0 and c.ry > 0)) break :blk false;
+            const dx = (x - c.cx) / c.rx;
+            const dy = (y - c.cy) / c.ry;
+            break :blk dx * dx + dy * dy <= 1;
+        },
+        .polygon => inPolygon(store.points.items()[c.points[0]..][0..c.points[1]], x, y, c.evenodd),
+        .path => true,
+    };
+}
+
+/// Whether (`x`, `y`) is within `r`: its corners rounded, or the shapes
+/// `corner-shape` gives them (since 1.73).
+pub fn roundHolds(r: Round, x: f32, y: f32) bool {
+    if (!r.isShaped()) return holds(r, x, y);
+    if (x < r.x or x > r.x + r.width or y < r.y or y > r.y + r.height) return false;
+    return shapedHolds(r, x, y);
+}
+
+/// `roundHolds` along a shaped box's contour, its points kept out of
+/// the frames of what calls it.
+noinline fn shapedHolds(r: Round, x: f32, y: f32) bool {
+    var points: [4 * 62 + 1][2]f32 = undefined;
+    return inPolygon(points[0..contourPoints(r, &points)], x, y, false);
+}
+
+/// Whether (`x`, `y`) is in the polygon with corners `points`, by the
+/// nonzero rule or the even-odd one.
+pub fn inPolygon(points: []const [2]f32, x: f32, y: f32, evenodd: bool) bool {
+    if (points.len < 3) return false;
+    var winding: i32 = 0;
+    var crossed: u32 = 0;
+    var from = points[points.len - 1];
+    for (points) |to| {
+        defer from = to;
+        const side = (to[0] - from[0]) * (y - from[1]) - (x - from[0]) * (to[1] - from[1]);
+        if (from[1] <= y) {
+            if (to[1] > y and side > 0) {
+                winding += 1;
+                crossed += 1;
+            }
+        } else if (to[1] <= y and side < 0) {
+            winding -= 1;
+            crossed += 1;
+        }
+    }
+    return if (evenodd) crossed % 2 == 1 else winding != 0;
+}
+
+/// `shape` grown or shrunk by `e` exactly, where it is an ellipse or a
+/// rounded rectangle (Skia's `isOval` and `isRRect`); null for another.
+fn grownExactly(shape: ClipShape, e: f32) ?ClipShape {
+    var out = shape;
+    switch (shape.kind) {
+        .ellipse => {
+            // A point stroked is nothing, as Skia strokes one.
+            if (shape.rx <= 0 and shape.ry <= 0) return out;
+            out.rx = shape.rx + e;
+            out.ry = shape.ry + e;
+            if (out.rx <= 0 or out.ry <= 0) {
+                out.rx = 0;
+                out.ry = 0;
+            }
+        },
+        .round => {
+            var r = shape.round;
+            if (r.isShaped()) return null;
+            if (r.width <= 0 and r.height <= 0) return out;
+            r.x -= e;
+            r.y -= e;
+            r.width += 2 * e;
+            r.height += 2 * e;
+            if (r.width <= 0 or r.height <= 0) {
+                r.width = 0;
+                r.height = 0;
+            }
+            for (&r.radii) |*c| {
+                if (c[0] > 0) c[0] = @max(0, c[0] + e);
+                if (c[1] > 0) c[1] = @max(0, c[1] + e);
+            }
+            out.round = r.fitted();
+        },
+        else => return null,
+    }
+    return out;
+}
+
+/// A region as a clip shape (`Group.clip_path`), for a box's border
+/// shape cutting off what it holds at its inner edge (since 1.73): an
+/// ellipse or rectangle grown or shrunk exactly, a convex polygon's
+/// sides moved in or out and met again - as Skia's difference with its
+/// stroke has them, mitred -; any other region as its shape alone, its
+/// new points kept in `store`.
+pub fn regionClip(memory: anytype, store: *Store, r: Region) !ClipShape {
+    if (r.extent == 0) return r.shape;
+    if (grownExactly(r.shape, r.extent)) |g| return g;
+    if (r.shape.kind != .polygon or r.round_join) return r.shape;
+    const points = store.points.items()[r.shape.points[0]..][0..r.shape.points[1]];
+    const n = points.len;
+    if (n < 3 or n > 256) return r.shape;
+    // Which way round it goes, and that it turns that way alone.
+    var area: f32 = 0;
+    for (points, 0..) |q, i| {
+        const next = points[(i + 1) % n];
+        area += q[0] * next[1] - next[0] * q[1];
+    }
+    if (area == 0) return r.shape;
+    const sign: f32 = if (area > 0) 1 else -1;
+    for (0..n) |i| {
+        const a0 = points[i];
+        const a1 = points[(i + 1) % n];
+        const a2 = points[(i + 2) % n];
+        const turn = (a1[0] - a0[0]) * (a2[1] - a1[1]) - (a1[1] - a0[1]) * (a2[0] - a1[0]);
+        if (turn * sign < 0) return r.shape;
+    }
+    // Each side moved along its normal, outward for a positive extent.
+    const start: u32 = @intCast(store.points.len);
+    const inf = std.math.inf(f32);
+    var lo = [2]f32{ inf, inf };
+    var hi = [2]f32{ -inf, -inf };
+    for (0..n) |i| {
+        const prev = points[(i + n - 1) % n];
+        const q = points[i];
+        const next = points[(i + 1) % n];
+        const n0 = sideNormal(prev, q, sign);
+        const n1 = sideNormal(q, next, sign);
+        // The two moved sides met: the point their normals' sum reaches,
+        // as long as the miter.
+        const sum = [2]f32{ n0[0] + n1[0], n0[1] + n1[1] };
+        const dot = sum[0] * n0[0] + sum[1] * n0[1];
+        if (dot <= 1e-6) return r.shape;
+        const k = r.extent / dot;
+        const at = [2]f32{ q[0] + sum[0] * k, q[1] + sum[1] * k };
+        try store.points.append(memory, at);
+        lo = .{ @min(lo[0], at[0]), @min(lo[1], at[1]) };
+        hi = .{ @max(hi[0], at[0]), @max(hi[1], at[1]) };
+    }
+    var out = r.shape;
+    out.points = .{ start, @intCast(n) };
+    out.bounds = .{ lo[0], lo[1], @max(0, hi[0] - lo[0]), @max(0, hi[1] - lo[1]) };
+    return out;
+}
+
+/// The unit normal of the side from `a` to `b` pointing out of a polygon
+/// that goes round the way `sign` says.
+fn sideNormal(a: [2]f32, b: [2]f32, sign: f32) [2]f32 {
+    const dx = b[0] - a[0];
+    const dy = b[1] - a[1];
+    const l = @sqrt(dx * dx + dy * dy);
+    if (l == 0) return .{ 0, 0 };
+    return .{ sign * dy / l, -sign * dx / l };
+}
+
+/// The stroke a region's shape is grown by, `width` wide in pixels,
+/// in the units of its path (`scale`).
+fn regionStroke(r: Region, width: f32) vector.Stroke {
+    const k = if (r.shape.kind == .path and r.shape.scale > 0) r.shape.scale else 1;
+    return .{ .width = width / k, .join = if (r.round_join) vector.JOIN_ROUND else vector.JOIN_MITER, .cap = vector.CAP_BUTT, .miter_limit = r.miter };
+}
+
+/// A region filled in `colour`, opaque where it is, moved by (`x`, `y`).
+fn fillRegion(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, store: *const Store, r: Region, colour: vector.Colour, x: f32, y: f32) void {
+    const rule = if (r.shape.evenodd) vector.RULE_EVENODD else vector.RULE_NONZERO;
+    if (r.extent != 0) {
+        if (grownExactly(r.shape, r.extent)) |g| {
+            const m = regionPath(vb, path, store, g, x, y);
+            _ = vb.FillPath(canvas, path, &m, &.{ .colour = colour }, rule);
+            return;
+        }
+    }
+    const m = regionPath(vb, path, store, r.shape, x, y);
+    if (r.extent > 0) {
+        // The shape and its stroke as one: on a layer, so that where they
+        // overlap is not laid down twice.
+        const layered = layerPushed(vb, canvas, vb.PushLayer(canvas, 1));
+        _ = vb.FillPath(canvas, path, &m, &.{ .colour = colour }, rule);
+        _ = vb.StrokePath(canvas, path, &m, &.{ .colour = colour }, &regionStroke(r, 2 * r.extent));
+        if (layered) vb.PopLayer(canvas);
+    } else if (r.extent < 0) {
+        const layered = layerPushed(vb, canvas, vb.PushLayer(canvas, 1));
+        _ = vb.FillPath(canvas, path, &m, &.{ .colour = colour }, rule);
+        if (layered) {
+            if (layerPushed(vb, canvas, vb.PushBlendLayer(canvas, 1, vector.BLEND_DESTINATION_OUT))) {
+                _ = vb.StrokePath(canvas, path, &m, &.{ .colour = colour }, &regionStroke(r, -2 * r.extent));
+                vb.PopLayer(canvas);
+            }
+            vb.PopLayer(canvas);
+        }
+    } else _ = vb.FillPath(canvas, path, &m, &.{ .colour = colour }, rule);
+}
+
+/// A layer laid down in `mode` holding a region, opaque.
+fn regionLayer(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, store: *const Store, r: Region, mode: u32, x: f32, y: f32) void {
+    if (!layerPushed(vb, canvas, vb.PushBlendLayer(canvas, 1, mode))) return;
+    fillRegion(vb, canvas, path, store, r, colourOf(0xFF000000), x, y);
+    vb.PopLayer(canvas);
+}
+
+pub fn drawShaped(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, store: *const Store, s: Shaped, ox: f32, oy: f32, width: u32, height: u32) void {
+    const regions = store.regions.items();
+    if (s.plus >= regions.len or s.pen >> 24 == 0) return;
+    const alpha: f32 = @as(f32, @floatFromInt(s.pen >> 24)) / 255;
+    const opaque_colour = colourOf(s.pen | 0xFF000000);
+    // The whole laid down at the pen's alpha, drawn opaque on it.
+    const layered = layerPushed(vb, canvas, vb.PushLayer(canvas, alpha));
+    const colour = if (layered) opaque_colour else colourOf(s.pen);
+    const blurred = s.blur > 0 and layerPushed(vb, canvas, vb.PushLayer(canvas, 1));
+    const x = s.at[0] + s.dx - ox;
+    const y = s.at[1] + s.dy - oy;
+    const first = regions[s.plus];
+    if (s.invert) {
+        const far = blurReach(s.blur) + @abs(s.dx) + @abs(s.dy) + 2;
+        const w: f32 = @floatFromInt(width);
+        const h: f32 = @floatFromInt(height);
+        vb.ClearPath(path);
+        vb.AddRect(path, &.{ .x = -far, .y = -far, .width = w + 2 * far, .height = h + 2 * far }, 0, 0);
+        _ = vb.FillPath(canvas, path, null, &.{ .colour = colour }, vector.RULE_NONZERO);
+        regionLayer(vb, canvas, path, store, first, vector.BLEND_DESTINATION_OUT, x, y);
+    } else if (s.stroke > 0) {
+        const m = regionPath(vb, path, store, first.shape, x, y);
+        var stroke = regionStroke(first, s.stroke);
+        const k = s.stroke / stroke.width;
+        var dashes: [2]f32 = .{ s.dash[0] / k, s.dash[1] / k };
+        if (s.dash[0] > 0 or s.dash[1] > 0) {
+            stroke.dashes = &dashes;
+            stroke.dash_count = 2;
+            stroke.dash_offset = s.dash_offset / k;
+            if (s.round_caps) stroke.cap = vector.CAP_ROUND;
+        }
+        _ = vb.StrokePath(canvas, path, &m, &.{ .colour = colour }, &stroke);
+    } else fillRegion(vb, canvas, path, store, first, colour, x, y);
+    if (s.minus < regions.len) regionLayer(vb, canvas, path, store, regions[s.minus], vector.BLEND_DESTINATION_OUT, x, y);
+    if (blurred) {
+        _ = vb.BlurLayer(canvas, s.blur / 2, s.blur / 2);
+        vb.PopLayer(canvas);
+    }
+    if (s.within < regions.len) regionLayer(vb, canvas, path, store, regions[s.within], vector.BLEND_DESTINATION_IN, s.at[0] - ox, s.at[1] - oy);
+    if (s.outside < regions.len) regionLayer(vb, canvas, path, store, regions[s.outside], vector.BLEND_DESTINATION_OUT, s.at[0] - ox, s.at[1] - oy);
+    if (layered) vb.PopLayer(canvas);
+}
 
 /// What the items of a display list draw beyond what an item holds.
 pub const Store = struct {
@@ -911,6 +1321,14 @@ pub const Store = struct {
     primitives: List(Primitive) = .{},
     numbers: List(f32) = .{},
     inputs: List(i32) = .{},
+    /// The path data groups are cut to (`ClipShape.text`, since 1.73).
+    texts: List(u8) = .{},
+    /// The regions of border shapes (`Shaped`, since 1.73).
+    regions: List(Region) = .{},
+    /// The pieces of the lines of text decorations cut for the ink of
+    /// their text (`DecoLine.pieces`, `paint.Item.pieces`, since 1.73):
+    /// from and to, in 64ths.
+    pieces: List([2]i32) = .{},
     /// Whether a group is blended with what is under it, or filters it:
     /// what is drawn under one must then be on pixels of the drawer's
     /// own.
@@ -930,6 +1348,9 @@ pub const Store = struct {
         s.primitives.clear();
         s.numbers.clear();
         s.inputs.clear();
+        s.texts.clear();
+        s.regions.clear();
+        s.pieces.clear();
         s.backdrops = false;
         s.blending = 0;
     }
@@ -943,6 +1364,9 @@ pub const Store = struct {
         s.spaces.deinit(memory);
         s.primitives.deinit(memory);
         s.numbers.deinit(memory);
+        s.texts.deinit(memory);
+        s.regions.deinit(memory);
+        s.pieces.deinit(memory);
         s.inputs.deinit(memory);
     }
 
@@ -964,6 +1388,13 @@ pub const Store = struct {
     pub fn add(s: *Store, memory: Memory, e: Effect) Error!u32 {
         try s.effects.append(memory, e);
         return @intCast(s.effects.len - 1);
+    }
+
+    /// The pieces kept at `range` (`pieces`): none where it is not one.
+    pub fn piecesOf(s: *const Store, range: [2]u32) []const [2]i32 {
+        const all = s.pieces.items();
+        if (range[1] == 0 or @as(u64, range[0]) + range[1] > all.len) return all[0..0];
+        return all[range[0]..][0..range[1]];
     }
 
     pub fn stopsOf(s: *const Store, g: Gradient) []const vector.Stop {
@@ -1352,11 +1783,13 @@ pub fn draw(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, store: *con
     switch (e) {
         .round => |f| drawRound(vb, canvas, path, f, ox, oy),
         .line => |l| drawLine(vb, canvas, path, l, ox, oy),
+        .deco => |d| drawDecoPieces(vb, canvas, path, store, d, ox, oy),
         .tiles => |t| drawTiles(vb, canvas, path, store, images, t, ox, oy, width, height),
         .shadow => |s| drawShadow(vb, canvas, path, s, ox, oy, width, height),
         .group => {},
         .widget => |w| drawWidget(vb, canvas, path, w, ox, oy),
         .icon => |i| drawIcon(vb, canvas, path, i, ox, oy),
+        .shaped => |sh| drawShaped(vb, canvas, path, store, sh, ox, oy, width, height),
     }
 }
 
@@ -1934,7 +2367,11 @@ pub fn addRound(vb: anytype, path: *vector.Path, r: Round, ox: f32, oy: f32) voi
         vb.AddRect(path, &.{ .x = x0, .y = y0, .width = r.width, .height = r.height }, 0, 0);
         return;
     }
-    const c = r.radii;
+    if (r.isShaped()) return addContour(vb, path, r, ox, oy);
+    // Radii that add up to more than a side - a box inside borders -
+    // made smaller, as Blink's `AdjustRadii` and Skia's rounded
+    // rectangles fit them (since 1.73).
+    const c = r.fitted().radii;
     vb.MoveTo(path, x0 + c[0][0], y0);
     vb.LineTo(path, x1 - c[1][0], y0);
     // A corner with a radius of nothing either way is square (since
@@ -1947,6 +2384,496 @@ pub fn addRound(vb: anytype, path: *vector.Path, r: Round, ox: f32, oy: f32) voi
     vb.LineTo(path, x0, y0 + c[0][1]);
     if (c[0][0] > 0 and c[0][1] > 0) vb.CubicTo(path, x0, y0 + c[0][1] * (1 - kappa), x0 + c[0][0] * (1 - kappa), y0, x0 + c[0][0], y0) else vb.LineTo(path, x0, y0);
     vb.ClosePath(path);
+}
+
+/// A point of a corner's contour (`addContour`).
+const P = [2]f32;
+
+fn plus(a: P, b: P) P {
+    return .{ a[0] + b[0], a[1] + b[1] };
+}
+
+fn times(a: P, k: f32) P {
+    return .{ a[0] * k, a[1] * k };
+}
+
+fn minus(a: P, b: P) P {
+    return .{ a[0] - b[0], a[1] - b[1] };
+}
+
+fn normalized(a: P) P {
+    const n = @sqrt(a[0] * a[0] + a[1] * a[1]);
+    return if (n > 0) times(a, 1 / n) else a;
+}
+
+fn dotOf(a: P, b: P) f32 {
+    return a[0] * b[0] + a[1] * b[1];
+}
+
+fn crossOf(a: P, b: P) f32 {
+    return a[0] * b[1] - a[1] * b[0];
+}
+
+/// Where the lines through `a0`, `a1` and through `b0`, `b1` meet; null
+/// where they run alike.
+fn meetLines(a0: P, a1: P, b0: P, b1: P) ?P {
+    const da = minus(a1, a0);
+    const db = minus(b1, b0);
+    const d = crossOf(da, db);
+    if (@abs(d) < 1e-6) return null;
+    return plus(a0, times(da, crossOf(minus(b0, a0), db) / d));
+}
+
+/// Where the segment `a0`-`a1` meets the line through `b0`, `b1`, or the
+/// segment `b0`-`b1` the line through `a0`, `a1`; null where neither.
+fn meetSegment(a0: P, a1: P, b0: P, b1: P) ?P {
+    const da = minus(a1, a0);
+    const db = minus(b1, b0);
+    const d = crossOf(da, db);
+    if (@abs(d) < 1e-6) return null;
+    const off = minus(b0, a0);
+    const sa = crossOf(off, db) / d;
+    if (sa >= 0 and sa <= 1) return plus(a0, times(da, sa));
+    const sb = crossOf(off, da) / d;
+    if (sb >= 0 and sb <= 1) return plus(b0, times(db, sb));
+    return null;
+}
+
+/// A border radius moved out by `outset` (in where less than 0), as Blink
+/// moves one for an outline or a shadow's spread (`coverage`, CSS
+/// Backgrounds 3 §7.1.1 as Chrome 159 has it).
+fn outsetRadius(coverage: f32, radius: f32, outset: f32) f32 {
+    if (radius > outset or coverage > 1) return radius + outset;
+    const ratio = radius / outset;
+    const k = 1 - ratio;
+    return radius + outset * (1 - k * k * k * (1 - coverage * coverage * coverage));
+}
+
+/// How much a box's corners' radii are all made smaller where a corner
+/// shaped by `corner-shape` reaches into the one opposite it, as Chrome
+/// 159 does (Blink's `RadiiConstraintFactorForOppositeCorners`, applied
+/// after CSS Backgrounds 3's §5.5 fit): the box `width` by `height`, its
+/// radii `radii` fitted already, each corner's `superellipse()`
+/// parameter in `params` (`css.Edges.corner_shape`'s order). 1 where all
+/// its corners are convex, or where the hulls of opposite corners - top
+/// left and bottom right, bottom left and top right - do not overlap;
+/// else the largest scale, found as Blink finds it, at which both hulls
+/// scaled about their box corners only touch. A shape's box
+/// (`shape.zig`) and a painted box take it alike.
+pub fn oppositeCornersFactor(width: f32, height: f32, radii: Corners, params: [4]f32) f32 {
+    // Convex where every corner with a size has a parameter of 0 or more.
+    var convex = true;
+    for (radii, params) |r, s| {
+        if (r[0] != 0 and r[1] != 0 and s < 0) convex = false;
+    }
+    if (convex) return 1;
+    var k: [4]f32 = undefined;
+    for (&k, radii, params) |*c, r, s| {
+        // Blink's `EffectiveCurvature`: a corner without a size is round.
+        c.* = if (r[0] == 0 or r[1] == 0) 2 else std.math.pow(f32, 2, std.math.clamp(s, -16, 16));
+    }
+    const w = width;
+    const h = height;
+    // Each corner as Blink's `ContouredRect::Corner`: where its curve
+    // leaves the edge before it, the box's corner, where it meets the
+    // edge after, and the corner of its radii's box inside.
+    const tl = HullCorner{ .start = .{ 0, radii[0][1] }, .outer = .{ 0, 0 }, .end = .{ radii[0][0], 0 }, .center = .{ radii[0][0], radii[0][1] }, .k = k[0] };
+    const tr = HullCorner{ .start = .{ w - radii[1][0], 0 }, .outer = .{ w, 0 }, .end = .{ w, radii[1][1] }, .center = .{ w - radii[1][0], radii[1][1] }, .k = k[1] };
+    const br = HullCorner{ .start = .{ w, h - radii[2][1] }, .outer = .{ w, h }, .end = .{ w - radii[2][0], h }, .center = .{ w - radii[2][0], h - radii[2][1] }, .k = k[2] };
+    const bl = HullCorner{ .start = .{ radii[3][0], h }, .outer = .{ 0, h }, .end = .{ 0, h - radii[3][1] }, .center = .{ radii[3][0], h - radii[3][1] }, .k = k[3] };
+    return @min(1, @min(hullFactor(tl, br), hullFactor(bl, tr)));
+}
+
+const HullCorner = struct { start: P, outer: P, end: P, center: P, k: f32 };
+
+/// Blink's factor for two opposite corners (`oppositeCornersFactor`).
+fn hullFactor(a: HullCorner, b: HullCorner) f32 {
+    // Their boxes (`Corner::BoundingBox`) first: apart, or one empty.
+    const ba = [4]f32{ @min(a.start[0], a.end[0]), @min(a.start[1], a.end[1]), @max(a.start[0], a.end[0]), @max(a.start[1], a.end[1]) };
+    const bb = [4]f32{ @min(b.start[0], b.end[0]), @min(b.start[1], b.end[1]), @max(b.start[0], b.end[0]), @max(b.start[1], b.end[1]) };
+    if (ba[2] == ba[0] or ba[3] == ba[1] or bb[2] == bb[0] or bb[3] == bb[1]) return 1;
+    if (!(bb[0] < ba[2] and bb[2] > ba[0] and bb[1] < ba[3] and bb[3] > ba[1])) return 1;
+    const ha = hullQuad(a);
+    const hb = hullQuad(b);
+    if (!quadsMeet(ha, hb)) return 1;
+    // Floating point noise where they should only touch.
+    const near: f32 = 1 - 5 * std.math.floatEps(f32);
+    if (!quadsMeet(scaledQuad(ha, a.outer, near), scaledQuad(hb, b.outer, near))) return 1;
+    // `SolveOptimalHullScale`: halved until within 0.05 (Chrome 159's;
+    // later Blink halves on to 1e-5), the lower end taken.
+    var lo: f32 = 0;
+    var hi: f32 = 1;
+    while (hi - lo > 0.05) {
+        const mid = (lo + hi) / 2;
+        if (quadsMeet(scaledQuad(ha, a.outer, mid), scaledQuad(hb, b.outer, mid))) hi = mid else lo = mid;
+    }
+    return lo;
+}
+
+/// Chrome 159's `ComputeHullQuad`: a corner's curve held between its
+/// ends and the line through its middle (`Corner::HalfCorner`) square to
+/// the way there from the box's corner, where that meets the lines from
+/// its ends to its inner corner.
+fn hullQuad(c: HullCorner) [4]P {
+    const t: f32 = @floatCast(std.math.pow(f64, 0.5, 1 / @as(f64, std.math.clamp(c.k, 0.001, 1000))));
+    const half = plus(c.center, plus(times(minus(c.outer, c.start), t), times(minus(c.start, c.center), t)));
+    // `LineF(outer, half).Normal()`.
+    const along = plus(half, .{ c.outer[1] - half[1], half[0] - c.outer[0] });
+    return .{ c.start, lineCross(half, along, c.start, c.center) orelse c.center, lineCross(half, along, c.end, c.center) orelse c.center, c.end };
+}
+
+/// `gfx::LineF::IntersectionWith`: where the lines through `a0`, `a1`
+/// and `b0`, `b1` meet; null only where they run exactly alike.
+fn lineCross(a0: P, a1: P, b0: P, b1: P) ?P {
+    const da = minus(a1, a0);
+    const db = minus(b1, b0);
+    const d: f32 = @floatCast(crossWide(da, db));
+    if (d == 0) return null;
+    const t: f32 = @as(f32, @floatCast(crossWide(minus(b0, a0), db))) / d;
+    return plus(a0, times(da, t));
+}
+
+/// gfx's `CrossProduct`, in double.
+fn crossWide(a: P, b: P) f64 {
+    return @as(f64, a[0]) * b[1] - @as(f64, a[1]) * b[0];
+}
+
+/// `ScaleQuadFromOrigin`: `q` scaled by `s` about `o`, in double as
+/// Blink's `AffineTransform` maps it.
+fn scaledQuad(q: [4]P, o: P, s: f32) [4]P {
+    var out: [4]P = undefined;
+    for (&out, q) |*r, p| {
+        r.* = .{ @floatCast(@as(f64, o[0]) + (@as(f64, p[0]) - o[0]) * s), @floatCast(@as(f64, o[1]) + (@as(f64, p[1]) - o[1]) * s) };
+    }
+    return out;
+}
+
+/// `gfx::QuadF::IntersectsQuad`, of two convex quads: neither lies wholly
+/// outside one of the other's edges.
+fn quadsMeet(a: [4]P, b: [4]P) bool {
+    return !outsideAnEdge(a, b) and !outsideAnEdge(b, a);
+}
+
+/// `QuadF::FullyOutsideOneEdge`: `q` wholly on the outer side of an edge
+/// of `self` - or touching it -, its edges taken clockwise.
+fn outsideAnEdge(self: [4]P, q: [4]P) bool {
+    const p24: f64 = self[1][1] - self[3][1];
+    const p31: f64 = self[2][1] - self[0][1];
+    const ccw = @as(f64, self[0][0]) * p24 + @as(f64, self[1][0]) * p31 < @as(f64, self[2][0]) * p24 + @as(f64, self[3][0]) * p31;
+    const edges: [4]P = if (ccw)
+        .{ minus(self[3], self[0]), minus(self[0], self[1]), minus(self[1], self[2]), minus(self[2], self[3]) }
+    else
+        .{ minus(self[1], self[0]), minus(self[2], self[1]), minus(self[3], self[2]), minus(self[0], self[3]) };
+    for (self, edges) |base, v| {
+        var left = true;
+        for (q) |p| {
+            if (crossWide(v, minus(p, base)) >= 0) {
+                left = false;
+                break;
+            }
+        }
+        if (left) return true;
+    }
+    return false;
+}
+
+/// The points of a corner's contour - from where it leaves the edge before
+/// it to where it meets the one after -, as Chrome 159 draws a corner of a
+/// `corner-shape` (Blink's `ContouredRect`, web-platform-tests'
+/// render-corner-shape.js): its border box's corner `outer` moved in by
+/// the insets, its radii `start_radius` along `v2` and `end_radius` along
+/// `v3`, its superellipse parameter `k`. Null for a square corner.
+fn cornerContour(start_radius: f32, end_radius: f32, start_inset: f32, end_inset: f32, target: P, v3: P, v2: P, k: f32, out: *[62]P) ?[]P {
+    if (start_radius <= 0 or end_radius <= 0 or (std.math.isInf(k) and k > 0)) return null;
+    const original = plus(target, plus(times(v3, -end_inset), times(v2, -start_inset)));
+    const original_start = plus(original, times(v3, end_radius));
+    const original_end = plus(original, times(v2, start_radius));
+    // Where half of a unit superellipse is, across, and its control point.
+    const half = blk: {
+        if (std.math.isInf(k)) break :blk @as(f32, if (k > 0) 1 else 0);
+        const n = std.math.pow(f32, 2, @abs(k));
+        const convex = std.math.pow(f32, 0.5, 1 / n);
+        break :blk if (k < 0) 1 - convex else convex;
+    };
+    const sqrt2: f32 = std.math.sqrt2;
+    const control = std.math.clamp(half / (sqrt2 - 1) - 1 / sqrt2, 0, 1);
+    const inset_diff = std.math.clamp(end_inset - start_inset, -start_radius, end_radius);
+    if (k <= 0 and (inset_diff == -start_radius or inset_diff == end_radius)) return null;
+    var start_control = control;
+    var end_control = control;
+    if (inset_diff != 0) {
+        const delta = @sqrt(@max(0, start_radius * start_radius + end_radius * end_radius - inset_diff * inset_diff));
+        const nx = end_radius * inset_diff + start_radius * delta;
+        const ny = -start_radius * inset_diff + end_radius * delta;
+        const bevel = start_radius * ny / (start_radius * ny + end_radius * nx);
+        start_control = if (k < 0) bevel * (2 * control) else 1 - (1 - bevel) * (2 * (1 - control));
+        end_control = 2 * control - start_control;
+    }
+    const us = normalized(.{ (1 - start_control) * start_radius, start_control * end_radius });
+    const ue = normalized(.{ end_control * start_radius, (1 - end_control) * end_radius });
+    const start_normal = plus(times(v3, us[0]), times(v2, us[1]));
+    const end_normal = plus(times(v3, ue[0]), times(v2, ue[1]));
+    var adj_start = plus(original_start, times(start_normal, start_inset));
+    var adj_end = plus(original_end, times(end_normal, end_inset));
+    const start_tangent = P{ start_normal[1], -start_normal[0] };
+    const end_tangent = P{ -end_normal[1], end_normal[0] };
+    var miter_start = adj_start;
+    var miter_end = adj_end;
+    if (start_inset < 0) {
+        miter_start = meetLines(adj_start, plus(adj_start, start_tangent), plus(target, v3), target) orelse adj_start;
+        if (k >= 0) adj_start = miter_start;
+    }
+    if (end_inset < 0) {
+        miter_end = meetLines(adj_end, plus(adj_end, end_tangent), plus(target, v2), target) orelse adj_end;
+        if (k >= 0) adj_end = miter_end;
+    }
+    const height = dotOf(minus(adj_end, adj_start), v2);
+    const adj_outer = plus(adj_end, times(v2, -height));
+    const adj_centre = plus(adj_start, times(v2, height));
+    var n: usize = 0;
+    out[n] = miter_start;
+    n += 1;
+    const crossing: ?P = if (k < 0 and start_inset < 0 and end_inset < 0 and (-end_inset >= start_radius or -start_inset >= end_radius))
+        meetSegment(miter_start, adj_start, miter_end, adj_end)
+    else
+        null;
+    if (crossing) |q| {
+        out[n] = q;
+        n += 1;
+    } else if (std.math.isInf(k)) {
+        out[n] = adj_centre;
+        n += 1;
+    } else {
+        // The curve: a superellipse about its centre (convex) or its
+        // outer corner (concave from -1 down); between -1 and 0, a
+        // concave quarter of an ellipse about where the tangents at its
+        // ends meet.
+        const mid = k > -1 and k < 0;
+        const e: f32 = if (mid) 2 else std.math.pow(f32, 2, @abs(k));
+        const centre = if (mid)
+            meetLines(adj_start, plus(adj_start, start_tangent), adj_end, plus(adj_end, end_tangent)) orelse adj_start
+        else if (k < 0) adj_outer else adj_centre;
+        // Points spread along both axes: where the curve's x, and where
+        // its y, go through evenly spaced steps (x^e + y^e = 1; worked
+        // out in f64, so that a large `e` is square).
+        const reach = @max(@abs(adj_end[0] - adj_start[0]), @abs(adj_end[1] - adj_start[1]));
+        const steps: usize = @intFromFloat(std.math.clamp(@ceil(reach), 4, 26));
+        var pts: [55]P = undefined;
+        var count: usize = 0;
+        const ee: f64 = e;
+        for (0..steps + 1) |i| {
+            const f: f64 = @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(steps));
+            const other: f32 = @floatCast(std.math.pow(f64, @max(0, 1 - std.math.pow(f64, f, ee)), 1 / ee));
+            pts[count] = .{ @floatCast(f), other };
+            pts[count + 1] = .{ other, @floatCast(f) };
+            count += 2;
+        }
+        // And its middle, where a large `e` has its corner.
+        const middle: f32 = @floatCast(std.math.pow(f64, 0.5, 1 / ee));
+        pts[count] = .{ middle, middle };
+        count += 1;
+        // By insertion: a block sort's cache would take 4 KB of stack.
+        std.sort.insertion(P, pts[0..count], {}, struct {
+            fn less(_: void, a: P, b: P) bool {
+                return a[0] < b[0] or (a[0] == b[0] and a[1] > b[1]);
+            }
+        }.less);
+        var last = P{ -1, -1 };
+        for (pts[0..count]) |q| {
+            if (@abs(q[0] - last[0]) < 1e-5 and @abs(q[1] - last[1]) < 1e-5) continue;
+            last = q;
+            // Between -1 and 0 the ellipse is the other way round.
+            const x = if (mid) 1 - q[1] else q[0];
+            const y = if (mid) 1 - q[0] else q[1];
+            if (n + 1 >= out.len) break;
+            out[n] = plus(centre, plus(times(minus(adj_end, centre), x), times(minus(adj_start, centre), y)));
+            n += 1;
+        }
+    }
+    out[n] = miter_end;
+    n += 1;
+    return out[0..n];
+}
+
+/// A box with a corner not round (`Round.isShaped`) added to `path`,
+/// clockwise: its edges `inset` in from its border box, each corner's
+/// contour as Chrome 159 works it out (`cornerContour`) - its radii moved
+/// with an inset less than 0 as an outline's or a shadow's are -, what
+/// reaches out of its edges cut off at them.
+fn addContour(vb: anytype, path: *vector.Path, r: Round, ox: f32, oy: f32) void {
+    var buffer: [62]P = undefined;
+    var first = true;
+    for (0..4) |i| {
+        for (cornerPoints(r, i, &buffer)) |q| {
+            if (first) vb.MoveTo(path, q[0] - ox, q[1] - oy) else vb.LineTo(path, q[0] - ox, q[1] - oy);
+            first = false;
+        }
+    }
+    vb.ClosePath(path);
+}
+
+/// Corner `i` of a shaped box (`addContour`) - top right, bottom right,
+/// bottom left, top left, as render-corner-shape.js walks them -: its
+/// contour's points, held to the box; the corner alone where it has
+/// none.
+fn cornerPoints(r: Round, i: usize, buffer: *[62]P) []const P {
+    const ins = r.inset;
+    const bw = r.width + ins[1] + ins[3];
+    const bh = r.height + ins[0] + ins[2];
+    const x0 = r.x;
+    const y0 = r.y;
+    const x1 = r.x + r.width;
+    const y1 = r.y + r.height;
+    const c = r.radii;
+    // Each corner's insets as its radii move, across then down: by its
+    // coverage of the border box.
+    const sides = [4][2]usize{ .{ 3, 0 }, .{ 1, 0 }, .{ 1, 2 }, .{ 3, 2 } };
+    var adj: [4][2]f32 = undefined;
+    for (&adj, c, sides) |*a, rad, sd| {
+        const cov = 2 * @min(if (bw > 0) rad[0] / bw else 0, if (bh > 0) rad[1] / bh else 0);
+        a.* = .{ rad[0] - outsetRadius(cov, rad[0], -ins[sd[0]]), rad[1] - outsetRadius(cov, rad[1], -ins[sd[1]]) };
+    }
+    // Each its start radius, end radius, start and end insets, corner,
+    // and two directions.
+    const corners = [4]struct { sr: f32, er: f32, si: f32, ei: f32, at: P, v3: P, v2: P, k: f32 }{
+        .{ .sr = c[1][1], .er = c[1][0], .si = adj[1][1], .ei = adj[1][0], .at = .{ x1, y0 }, .v3 = .{ -1, 0 }, .v2 = .{ 0, 1 }, .k = r.shape[1] },
+        .{ .sr = c[2][0], .er = c[2][1], .si = adj[2][0], .ei = adj[2][1], .at = .{ x1, y1 }, .v3 = .{ 0, -1 }, .v2 = .{ -1, 0 }, .k = r.shape[2] },
+        .{ .sr = c[3][1], .er = c[3][0], .si = adj[3][1], .ei = adj[3][0], .at = .{ x0, y1 }, .v3 = .{ 1, 0 }, .v2 = .{ 0, -1 }, .k = r.shape[3] },
+        .{ .sr = c[0][0], .er = c[0][1], .si = adj[0][0], .ei = adj[0][1], .at = .{ x0, y0 }, .v3 = .{ 0, 1 }, .v2 = .{ 1, 0 }, .k = r.shape[0] },
+    };
+    const k = corners[i];
+    const pts = cornerContour(k.sr, k.er, k.si, k.ei, k.at, k.v3, k.v2, k.k, buffer) orelse {
+        buffer[0] = k.at;
+        return buffer[0..1];
+    };
+    for (pts) |*q| q.* = .{ std.math.clamp(q[0], x0, x1), std.math.clamp(q[1], y0, y1) };
+    return pts;
+}
+
+/// A shaped box's outline (`addContour`) as points into `out`, from the
+/// top left corner's end on, clockwise - where `offset-path` starts on
+/// a box -: how many there are.
+pub fn contourPoints(r: Round, out: [][2]f32) usize {
+    var buffer: [62]P = undefined;
+    var n: usize = 0;
+    const last = cornerPoints(r, 3, &buffer);
+    if (out.len == 0) return 0;
+    out[0] = last[last.len - 1];
+    n = 1;
+    for (0..4) |i| {
+        for (cornerPoints(r, i, &buffer)) |q| {
+            if (n == out.len) return n;
+            out[n] = q;
+            n += 1;
+        }
+    }
+    return n;
+}
+
+/// The corner of the box a shaped box's corner `i` (`cornerPoints`) is
+/// at.
+fn cornerAt(r: Round, i: usize) P {
+    return switch (i) {
+        0 => .{ r.x + r.width, r.y },
+        1 => .{ r.x + r.width, r.y + r.height },
+        2 => .{ r.x, r.y + r.height },
+        else => .{ r.x, r.y },
+    };
+}
+
+/// Whether two corners of a shaped box reach into each other - an
+/// outline inset past its radii -, so that no one contour draws it: the
+/// boxes round what each cuts off overlap.
+fn cornersMeet(r: Round) bool {
+    if (!r.isShaped()) return false;
+    var boxes: [4][4]f32 = undefined;
+    var buffer: [62]P = undefined;
+    for (&boxes, 0..) |*b, i| {
+        const at = cornerAt(r, i);
+        b.* = .{ at[0], at[1], at[0], at[1] };
+        for (cornerPoints(r, i, &buffer)) |q| b.* = .{ @min(b[0], q[0]), @min(b[1], q[1]), @max(b[2], q[0]), @max(b[3], q[1]) };
+    }
+    const slack = 0.01;
+    for (0..4) |i| {
+        for (i + 1..4) |j| {
+            const a = boxes[i];
+            const b = boxes[j];
+            if (@min(a[2], b[2]) - @max(a[0], b[0]) > slack and @min(a[3], b[3]) - @max(a[1], b[1]) > slack) return true;
+        }
+    }
+    return false;
+}
+
+/// What shaped corner `i` cuts off its box (`cornerPoints`) added to
+/// `path`, the way round `positive` says (its area's sign).
+fn addCornerCut(vb: anytype, path: *vector.Path, r: Round, i: usize, positive: bool, ox: f32, oy: f32) void {
+    var buffer: [63]P = undefined;
+    const pts = cornerPoints(r, i, buffer[0..62]);
+    if (pts.len < 2) return;
+    buffer[pts.len] = cornerAt(r, i);
+    const ring = buffer[0 .. pts.len + 1];
+    var area: f32 = 0;
+    for (ring, 0..) |q, n| {
+        const next = ring[(n + 1) % ring.len];
+        area += q[0] * next[1] - next[0] * q[1];
+    }
+    const forwards = (area > 0) == positive;
+    for (0..ring.len) |n| {
+        const q = if (forwards) ring[n] else ring[ring.len - 1 - n];
+        if (n == 0) vb.MoveTo(path, q[0] - ox, q[1] - oy) else vb.LineTo(path, q[0] - ox, q[1] - oy);
+    }
+    vb.ClosePath(path);
+}
+
+/// A rectangle added to `path` the way round `positive` says.
+fn addSpan(vb: anytype, path: *vector.Path, b: [4]f32, positive: bool, ox: f32, oy: f32) void {
+    // (x0, y0), (x1, y0), (x1, y1): a positive area, y going down.
+    const xs = if (positive) [4]f32{ b[0], b[2], b[2], b[0] } else [4]f32{ b[0], b[0], b[2], b[2] };
+    const ys = if (positive) [4]f32{ b[1], b[1], b[3], b[3] } else [4]f32{ b[1], b[3], b[3], b[1] };
+    vb.MoveTo(path, xs[0] - ox, ys[0] - oy);
+    for (1..4) |n| vb.LineTo(path, xs[n] - ox, ys[n] - oy);
+    vb.ClosePath(path);
+}
+
+/// A one-colour fill of shaped boxes whose corners meet (`cornersMeet`),
+/// as render-corner-shape.js clips them: the outer box less what each
+/// corner cuts off, a clip each; then, within it, what is outside the
+/// inner one - outside its box, or cut off by a corner -, one fill.
+fn drawMet(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, f: RoundFill, paint: *const vector.Paint, ox: f32, oy: f32) void {
+    const o = f.outer;
+    var pushed: usize = 0;
+    defer for (0..pushed) |_| vb.PopClip(canvas);
+    const ob = [4]f32{ o.x, o.y, o.x + o.width, o.y + o.height };
+    if (o.isShaped()) {
+        for (0..4) |i| {
+            vb.ClearPath(path);
+            addSpan(vb, path, ob, true, ox, oy);
+            addCornerCut(vb, path, o, i, true, ox, oy);
+            if (!clipPushed(vb, canvas, vb.PushClip(canvas, path, null, vector.RULE_EVENODD))) return;
+            pushed += 1;
+        }
+    } else {
+        vb.ClearPath(path);
+        addRound(vb, path, o, ox, oy);
+        if (!clipPushed(vb, canvas, vb.PushClip(canvas, path, null, vector.RULE_NONZERO))) return;
+        pushed += 1;
+    }
+    vb.ClearPath(path);
+    // A pixel past the outer box all round, which the clip cuts back.
+    const around = [4]f32{ ob[0] - 1, ob[1] - 1, ob[2] + 1, ob[3] + 1 };
+    addSpan(vb, path, around, true, ox, oy);
+    if (f.inner) |in| {
+        if (in.isShaped()) {
+            addSpan(vb, path, .{ in.x, in.y, in.x + in.width, in.y + in.height }, false, ox, oy);
+            for (0..4) |i| addCornerCut(vb, path, in, i, true, ox, oy);
+            _ = vb.FillPath(canvas, path, null, paint, vector.RULE_NONZERO);
+            return;
+        }
+        addRound(vb, path, in, ox, oy);
+        _ = vb.FillPath(canvas, path, null, paint, vector.RULE_EVENODD);
+        return;
+    }
+    _ = vb.FillPath(canvas, path, null, paint, vector.RULE_NONZERO);
 }
 
 /// A rounded fill drawn on a canvas whose pen (0, 0) is the page's
@@ -1962,6 +2889,7 @@ pub fn drawRound(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, f: Rou
         if (k != .solid) break false;
     } else true;
     if (!ring or (same and solid)) {
+        if (cornersMeet(f.outer) or (f.inner != null and cornersMeet(f.inner.?))) return drawMet(vb, canvas, path, f, &.{ .colour = colourOf(f.colours[0]) }, ox, oy);
         vb.ClearPath(path);
         addRound(vb, path, f.outer, ox, oy);
         if (f.inner) |in| addRound(vb, path, in, ox, oy);
@@ -2040,7 +2968,9 @@ fn sideStrokes(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, f: Round
     const pen = colourOf(pen_value);
     var gaps = false;
     defer if (gaps) vb.PopClip(canvas);
-    switch (f.strokes[side]) {
+    const k = f.strokes[side];
+    if ((k == .dashed or k == .dotted) and !o.isSquare() and contourStrokes(vb, canvas, path, f, side, pen, ox, oy)) return;
+    switch (k) {
         .solid, .double, .groove, .ridge, .inset, .outset => {},
         // Less the gaps between its dashes: what is on the corners
         // is left whole.
@@ -2076,6 +3006,118 @@ fn sideStrokes(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, f: Round
     addRound(vb, path, o, ox, oy);
     addRound(vb, path, in, ox, oy);
     _ = vb.FillPath(canvas, path, null, &.{ .colour = pen }, vector.RULE_EVENODD);
+}
+
+/// Side `side` of the rounded border `f` dashed or dotted as Chrome 159
+/// draws it (Blink's `DrawCurvedDashedDottedBoxSide`, since 1.73): the
+/// line half way through the border all round - its corners' curves, or
+/// the contours `corner-shape` gives them - stroked from where its top
+/// side starts after the top left corner, clockwise, its dashes or dots
+/// spread evenly over its whole length as over a closed path
+/// (`closedDashes`), with the side's own width; a dash as wide as 2.2
+/// times the widest of the side and the two beside it, cut to the ring;
+/// a round dot as wide as the side. Within the clip that cuts it to its
+/// part. False, nothing drawn, where the line has no length.
+fn contourStrokes(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, f: RoundFill, side: usize, pen: vector.Colour, ox: f32, oy: f32) bool {
+    const o = f.outer;
+    const in = f.inner.?;
+    // The borders' widths, top, right, bottom, left.
+    const widths = [4]f32{ in.y - o.y, (o.x + o.width) - (in.x + in.width), (o.y + o.height) - (in.y + in.height), in.x - o.x };
+    const centre = o.inner(.{ widths[0] / 2, widths[1] / 2, widths[2] / 2, widths[3] / 2 });
+    vb.ClearPath(path);
+    addCentre(vb, path, centre, ox, oy);
+    const length = vb.PathLength(path, null);
+    if (!(length > 0)) return false;
+    // A side's width a whole pixel, as Blink's `BorderEdge` has it.
+    const w = @round(widths[side]);
+    if (!(w > 0)) return true;
+    const widest = @max(w, @max(@round(widths[(side + 3) % 4]), @round(widths[(side + 1) % 4])));
+    const d = closedDashes(f.strokes[side], length, w);
+    var dashes: [2]f32 = .{ d.on, d.off };
+    var stroke = vector.Stroke{ .width = if (d.round) w else widest * 2.2, .join = vector.JOIN_ROUND };
+    if (!d.whole) {
+        stroke.dashes = &dashes;
+        stroke.dash_count = 2;
+        if (d.round) stroke.cap = vector.CAP_ROUND;
+    }
+    // Cut to the ring, stroked along the line half way through it.
+    vb.ClearPath(path);
+    addRound(vb, path, o, ox, oy);
+    addRound(vb, path, in, ox, oy);
+    if (!clipPushed(vb, canvas, vb.PushClip(canvas, path, null, vector.RULE_EVENODD))) return true;
+    defer vb.PopClip(canvas);
+    vb.ClearPath(path);
+    addCentre(vb, path, centre, ox, oy);
+    _ = vb.StrokePath(canvas, path, null, &.{ .colour = pen }, &stroke);
+    return true;
+}
+
+/// The line a rounded border's dashes or dots go along (`contourStrokes`),
+/// as Chrome 159 walks it: round corners as Skia's rounded rectangle,
+/// from the top side's start clockwise (`addRound`); corners `corner-shape`
+/// shapes as Blink's `ContouredRect` path, from the top left corner's end
+/// on the left side, anticlockwise.
+fn addCentre(vb: anytype, path: *vector.Path, r: Round, ox: f32, oy: f32) void {
+    if (!r.isShaped() or r.width <= 0 or r.height <= 0) return addRound(vb, path, r, ox, oy);
+    var buffer: [62]P = undefined;
+    var first = true;
+    for ([4]usize{ 3, 2, 1, 0 }, 0..) |corner, n| {
+        const pts = cornerPoints(r, corner, &buffer);
+        var i = pts.len;
+        // The top left corner's points from its end on the left side;
+        // the others' from their ends back.
+        if (n == 0) {
+            vb.MoveTo(path, pts[0][0] - ox, pts[0][1] - oy);
+            first = false;
+            continue;
+        }
+        while (i > 0) {
+            i -= 1;
+            vb.LineTo(path, pts[i][0] - ox, pts[i][1] - oy);
+        }
+    }
+    if (first) return;
+    const last = cornerPoints(r, 3, &buffer);
+    var i = last.len;
+    while (i > 1) {
+        i -= 1;
+        vb.LineTo(path, last[i][0] - ox, last[i][1] - oy);
+    }
+    vb.ClosePath(path);
+}
+
+/// How Blink dashes a closed path `length` long for a border side `w`
+/// wide in `k` (`StyledStrokeData::DashEffectFromStrokeStyle` with a
+/// closed path's `SelectBestDashGap`): as many dashes - or dots - as
+/// gaps, the gap nearest the ideal that makes them go round evenly;
+/// two dashes and two gaps made to fit where it is short; whole where
+/// two dashes do not fit (since 1.73).
+pub fn closedDashes(k: Stroke, length: f32, w: f32) Dashes {
+    if (k == .dashed or w <= 3) {
+        var dash = w;
+        var gap = w;
+        if (k == .dashed) {
+            dash *= if (w >= 3) 2 else 3;
+            gap *= if (w >= 3) 1 else 2;
+        }
+        if (length <= dash * 2) return .{ .whole = true };
+        const two = 2 * dash + 2 * gap;
+        if (length <= two) return .{ .on = dash * (length / two), .off = gap * (length / two) };
+        return .{ .on = dash, .off = if (k == .dashed) closedGap(length, dash, gap) else gap };
+    }
+    // Round dots a width apart, near as may be.
+    if (length < w * 2) return .{ .off = w * 2, .round = true };
+    return .{ .off = closedGap(length, w, w) + w, .round = true };
+}
+
+/// Blink's `SelectBestDashGap` for a closed path: the gap of `n` dashes
+/// `dash` long and `n` gaps round `length`, nearest to `gap`.
+fn closedGap(length: f32, dash: f32, gap: f32) f32 {
+    const fewer = @floor(length / (dash + gap));
+    const more = fewer + 1;
+    const fewer_gap = if (fewer > 0) (length - fewer * dash) / fewer else std.math.inf(f32);
+    const more_gap = (length - more * dash) / more;
+    return if (more_gap <= 0 or @abs(fewer_gap - gap) < @abs(more_gap - gap)) fewer_gap else more_gap;
 }
 
 // --- borders as Blink draws them (since html.library 1.55) -----------------------------
@@ -3002,6 +4044,128 @@ pub fn drawLine(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, l: Line
     dashedSide(vb, canvas, path, x1, y1, x2, y2, l.down, l.colour, l.stroke, ox, oy);
 }
 
+/// A text decoration's dotted, dashed or wavy line (`DecoLine`) on a
+/// canvas whose pen (0, 0) is the page's pixel (`ox`, `oy`), as Blink
+/// draws one (`DecorationLinePainter::Paint`): dotted and dashed as a
+/// line stroked along the pixel row of the rectangle's middle - half a
+/// pixel down where its thickness rounds to an odd number of pixels -
+/// from its left to its right, both cut to whole pixels, as wide as the
+/// thickness and dashed as `StyledStrokeData` dashes it (`dashesOf` at
+/// the rounded thickness): square dashes for dots up to 3 pixels, else
+/// round dots, the line's ends moved in by half a dot; wavy as a ribbon
+/// of cubic curves one per wavelength - `1 + 2 round(2t + 0.5)` pixels,
+/// its control points `0.5 + round(3t + 0.5)` off the middle line, for
+/// a thickness t of a pixel at least -, the middle line half a pixel
+/// below the rectangle's top, as thick as the line, the pattern begun on
+/// the whole pixel the rectangle's left less `shift` rounds to, cut to
+/// the rectangle's length.
+pub fn drawDeco(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, d: DecoLine, ox: f32, oy: f32) void {
+    if (!(d.length > 0) or !(d.thickness > 0) or d.colour >> 24 == 0) return;
+    const paint_ = vector.Paint{ .colour = colourOf(d.colour) };
+    // The line's frame on the page: across, or turned about the item's
+    // corner.
+    const m: vector.Matrix = switch (d.turn) {
+        1 => .{ .a = 0, .b = 1, .c = -1, .d = 0, .e = -ox, .f = -oy },
+        2 => .{ .a = 0, .b = -1, .c = 1, .d = 0, .e = -ox, .f = -oy },
+        else => .{ .e = -ox, .f = -oy },
+    };
+    vb.ClearPath(path);
+    switch (d.style) {
+        .dotted, .dashed => {
+            const t = @round(d.thickness);
+            const ti: i32 = @intFromFloat(t);
+            const mid = @floor(d.y + @max(d.thickness / 2, 0.5));
+            // Down to whole pixels - a turned frame's coordinates may be
+            // less than 0.
+            const sx = @floor(d.x);
+            const ex = @floor(d.x + d.length);
+            const length = ex - sx;
+            if (!(length > 0)) return;
+            const y = mid + (if (@mod(ti, 2) == 1) @as(f32, 0.5) else 0);
+            var a1 = sx;
+            var a2 = ex;
+            const dashed = d.style == .dashed or t <= 3;
+            if (!dashed) {
+                a1 += t / 2;
+                a2 -= t / 2;
+            }
+            const k: Stroke = if (d.style == .dashed) .dashed else .dotted;
+            const dash = dashesOf(k, @intFromFloat(length), @max(ti, 1));
+            const h = d.thickness / 2;
+            if (dash.whole) {
+                if (a2 > a1) vb.AddRect(path, &.{ .x = a1, .y = y - h, .width = a2 - a1, .height = d.thickness }, 0, 0);
+            } else {
+                const run = a2 - a1;
+                var at: f32 = 0;
+                var on = true;
+                var count: usize = 0;
+                while (at < run and count < 100_000) : (count += 1) {
+                    if (on) {
+                        if (dash.round) {
+                            addDot(vb, path, a1 + at, y, d.thickness, 0, 0);
+                        } else {
+                            const to = @min(run, at + dash.on);
+                            if (to > at) vb.AddRect(path, &.{ .x = a1 + at, .y = y - h, .width = to - at, .height = d.thickness }, 0, 0);
+                        }
+                    }
+                    at += if (on) dash.on else dash.off;
+                    on = !on;
+                }
+            }
+            _ = vb.FillPath(canvas, path, &m, &paint_, vector.RULE_NONZERO);
+        },
+        .wavy => {
+            const t = @max(1, d.thickness);
+            const wavelength = 1 + 2 * @round(2 * t + 0.5);
+            const cp = 0.5 + @round(3 * t + 0.5);
+            // The pattern's start: on a whole pixel, as Blink lays its
+            // tile down.
+            const origin = @round(d.x - @mod(d.shift, wavelength));
+            const y = @round(d.y) + 0.5;
+            const x0 = @floor(d.x + 0.5);
+            const x1 = @floor(d.x + d.length + 0.5);
+            if (!(x1 > x0)) return;
+            // Cut to the rectangle's length.
+            vb.AddRect(path, &.{ .x = x0, .y = y - cp - t - 1, .width = x1 - x0, .height = 2 * (cp + t + 1) }, 0, 0);
+            if (!clipPushed(vb, canvas, vb.PushClip(canvas, path, &m, vector.RULE_NONZERO))) return;
+            defer vb.PopClip(canvas);
+            vb.ClearPath(path);
+            var x = origin - wavelength * @ceil((origin - x0) / wavelength + 1);
+            vb.MoveTo(path, x, y);
+            var count: usize = 0;
+            while (x < x1 + wavelength and count < 100_000) : (count += 1) {
+                vb.CubicTo(path, x + wavelength * 0.5, y + cp, x + wavelength * 0.5, y - cp, x + wavelength, y);
+                x += wavelength;
+            }
+            _ = vb.StrokePath(canvas, path, &m, &paint_, &.{ .width = d.thickness, .join = vector.JOIN_MITER, .cap = vector.CAP_BUTT });
+        },
+    }
+}
+
+/// A decoration's line (`drawDeco`) within its pieces (`DecoLine.pieces`),
+/// where it is cut for the ink of its text: drawn whole within each, as
+/// Blink clips the line it draws once.
+fn drawDecoPieces(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, store: *const Store, d: DecoLine, ox: f32, oy: f32) void {
+    if (d.pieces[1] == 0) return drawDeco(vb, canvas, path, d, ox, oy);
+    const pieces = store.piecesOf(d.pieces);
+    if (pieces.len == 0) return;
+    // Across the whole line: farther than any canvas reaches.
+    const far = 1 << 14;
+    vb.ClearPath(path);
+    for (pieces) |piece| {
+        const from = @as(f32, @floatFromInt(piece[0])) / 64;
+        const length = @as(f32, @floatFromInt(piece[1] - piece[0])) / 64;
+        if (!(length > 0)) continue;
+        if (d.turn != 0)
+            vb.AddRect(path, &.{ .x = -far, .y = from, .width = 2 * far, .height = length }, 0, 0)
+        else
+            vb.AddRect(path, &.{ .x = from, .y = -far, .width = length, .height = 2 * far }, 0, 0);
+    }
+    if (!clipPushed(vb, canvas, vb.PushClip(canvas, path, &.{ .e = -ox, .f = -oy }, vector.RULE_NONZERO))) return;
+    defer vb.PopClip(canvas);
+    drawDeco(vb, canvas, path, d, ox, oy);
+}
+
 fn wholeOf(v: f32) i32 {
     return @intFromFloat(std.math.clamp(@round(v), -1e6, 1e6));
 }
@@ -3315,6 +4479,21 @@ pub fn blurReach(blur: f32) f32 {
     return @ceil(blur * 1.5);
 }
 
+/// How far round a piece of an effect - what a tile, or the part of a
+/// window drawn again, holds of it - it is drawn on its layer, in whole
+/// pixels: as far as its blur reaches, so that what the blur brings in
+/// from beyond the piece is there; 0 for one not blurred (since 1.73 -
+/// a shadow drawn in two tiles was lighter at the second's edge).
+pub fn blurBeyond(e: Effect) i32 {
+    const blur: f32 = switch (e) {
+        .shadow => |s| s.blur,
+        .shaped => |sh| sh.blur,
+        else => 0,
+    };
+    if (!(blur > 0)) return 0;
+    return @intFromFloat(@min(blurReach(blur) + 1, 4096));
+}
+
 /// A shadow drawn on a canvas `width` by `height` pens whose pen (0, 0)
 /// is the page's pixel (`ox`, `oy`).
 pub fn drawShadow(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, s: Shadow, ox: f32, oy: f32, width: u32, height: u32) void {
@@ -3534,7 +4713,8 @@ pub fn drawGroup(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, store:
     if (g.clip_path) |c| {
         vb.ClearPath(path);
         c.add(vb, path, store);
-        cut = clipPushed(vb, canvas, vb.PushClip(canvas, path, &to_canvas, if (c.evenodd) vector.RULE_EVENODD else vector.RULE_NONZERO));
+        const m = c.matrix(to_canvas);
+        cut = clipPushed(vb, canvas, vb.PushClip(canvas, path, &m, if (c.evenodd) vector.RULE_EVENODD else vector.RULE_NONZERO));
     }
     defer if (cut) vb.PopClip(canvas);
     const masked = g.masks[1] > 0 and drawMask(vb, canvas, path, store, images, g, to_canvas, .{ sx, sy, @floatFromInt(width), @floatFromInt(height) });

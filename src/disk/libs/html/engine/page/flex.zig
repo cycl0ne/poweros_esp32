@@ -76,6 +76,7 @@ const std = @import("std");
 const css = @import("sdk").css;
 const memory_mod = @import("../memory.zig");
 const List = memory_mod.List;
+const Memory = memory_mod.Memory;
 const box_mod = @import("box.zig");
 const flow = @import("flow.zig");
 const frame_mod = @import("frame.zig");
@@ -204,12 +205,20 @@ const Item = struct {
     most_cross: i32 = infinite,
     /// Its size across is `auto`: it may stretch.
     cross_auto: bool = true,
+    /// Its size across is `stretch`: as thick as its line whatever its
+    /// `align-self` and its `auto` margins, which are none then (CSS
+    /// Sizing 4's 6.1).
+    cross_stretch: bool = false,
     place: Place = .stretch,
     safe: bool = false,
     /// Laid out as thick as its line already.
     stretched: bool = false,
-    /// Its baseline from its margin edge at its line's cross-start, and
-    /// from there to its margin edge at the cross-end.
+    /// It aligns by baselines in its line's major group - towards the
+    /// container's cross-start before `wrap-reverse` turns it - else in
+    /// its minor group, towards the cross-end (`baselineOf`).
+    major: bool = true,
+    /// Its baseline from its margin edge at the side its group aligns
+    /// towards, and from there to its margin edge at the other.
     ascent: i32 = 0,
     descent: i32 = 0,
     // --- where its margin box goes: from the start of its line along
@@ -254,12 +263,12 @@ const Line = struct {
     first: usize,
     count: usize,
     cross: i32 = 0,
-    /// The largest ascent and descent of its items that align by their
-    /// first baselines, and of those by their last.
+    /// The largest ascent and descent of its items that align by
+    /// baselines in its major group, and of those in its minor group.
     ascent: i32 = 0,
     descent: i32 = 0,
-    last_ascent: i32 = 0,
-    last_descent: i32 = 0,
+    minor_ascent: i32 = 0,
+    minor_descent: i32 = 0,
     /// From the container's cross-start.
     cross_at: i32 = 0,
 };
@@ -283,6 +292,13 @@ const Flex = struct {
     /// lines.
     gap_main: i32 = 0,
     gap_cross: i32 = 0,
+    /// `flex-wrap: balance`'s least number of lines (`flex-line-count`,
+    /// since 1.73); null where its lines are filled greedily.
+    balance: ?u32 = null,
+    /// Measured for its content widths, of no width known: a row
+    /// (`rowIntrinsic`), or a wrapping column whose items are each as
+    /// wide as their max-content contributions (`columnWrapIntrinsic`).
+    measuring: bool = false,
     items: List(Item) = .{},
     lines: List(Line) = .{},
 
@@ -293,19 +309,27 @@ const Flex = struct {
 
     /// Its content box's size along the main axis, where it is known.
     fn mainSize(f: *const Flex) ?i32 {
+        // A row measured for its content widths is of none known.
+        if (f.measuring and f.axes.horizontal) return null;
         return if (f.axes.horizontal) f.width else f.height;
     }
 
     fn crossSize(f: *const Flex) ?i32 {
+        // A column measured for its content widths is of none known.
+        if (f.measuring and !f.axes.horizontal) return null;
         return if (f.axes.horizontal) f.height else f.width;
     }
 
     /// What its items' percentages along each axis are of.
     fn mainBasis(f: *const Flex) ?i32 {
+        if (f.measuring and f.axes.horizontal) return null;
         return if (f.axes.horizontal) f.width else f.percent_height;
     }
 
     fn crossBasis(f: *const Flex) ?i32 {
+        // Its items' widths' percentages none there (Chrome 159 sizes an
+        // item of `width: 10%` and a ratio by its content's width then).
+        if (f.measuring and !f.axes.horizontal) return null;
         return if (f.axes.horizontal) f.percent_height else f.width;
     }
 };
@@ -335,6 +359,7 @@ pub fn layout(l: *Layout, box: *Box, inner: Containing, height: ?i32, least: i32
     const row_gap = gapOf(l, st.layout.row_gap, inner.height orelse 0);
     f.gap_main = if (f.axes.horizontal) column_gap else row_gap;
     f.gap_cross = if (f.axes.horizontal) row_gap else column_gap;
+    f.balance = balanceOf(l, box, f.axes);
 
     // The items, in the order `order` gives.
     var index: u32 = 0;
@@ -348,8 +373,12 @@ pub fn layout(l: *Layout, box: *Box, inner: Containing, height: ?i32, least: i32
     std.sort.insertion(Item, f.items.items(), {}, Item.before);
 
     for (f.items.items()) |*it| try sizeItem(&f, it);
-    const main_room: i32 = f.mainSize() orelse columnHeight(&f);
+    // A balanced column of no height known broken as long as it may be,
+    // then as long as its longest line (Blink's `MainAxisContentExtent`).
+    const balanced_column = f.balance != null and f.mainSize() == null;
+    var main_room: i32 = f.mainSize() orelse if (balanced_column) f.most orelse balance_unbounded else columnHeight(&f);
     try collectLines(&f, main_room);
+    if (balanced_column) main_room = longestLine(&f);
     for (f.lines.items()) |ln| resolveLengths(&f, ln, main_room);
     try crossSizes(&f);
     const inner_cross = settleLines(&f);
@@ -361,6 +390,36 @@ pub fn layout(l: *Layout, box: *Box, inner: Containing, height: ?i32, least: i32
     baselines(&f);
     try waitAbsolute(&f, main_room, inner_cross);
     return if (f.axes.horizontal) inner_cross else main_room;
+}
+
+/// The least number of lines `box`'s items are balanced into, where its
+/// `flex-wrap` is `balance` (since 1.73): its `flex-line-count`; null
+/// where it does not wrap - a `-webkit-box` never does.
+fn balanceOf(l: *const Layout, box: *const Box, axes: Axes) ?u32 {
+    const lay = box.style.layout;
+    if (!axes.wraps or !l.flex_balance or !lay.flex_wrap_balance) return null;
+    return @max(1, lay.flex_line_count);
+}
+
+/// The room a balanced flex box's lines are broken in where none is
+/// known: Blink's `LayoutUnit::Max()`.
+const balance_unbounded: i32 = std.math.maxInt(i32);
+
+/// How long the longest of a container's lines is, its items' outer
+/// hypothetical sizes with the gaps between them, within its least and
+/// greatest content sizes.
+fn longestLine(f: *const Flex) i32 {
+    var longest: i32 = 0;
+    for (f.lines.items()) |ln| {
+        var sum: i32 = 0;
+        for (f.items.items()[ln.first..][0..ln.count], 0..) |it, i| {
+            if (i > 0) sum +|= f.gap_main;
+            sum +|= it.outerMain(it.hypothetical);
+        }
+        longest = @max(longest, sum);
+    }
+    if (f.most) |m| longest = @min(longest, m);
+    return @max(longest, f.least);
 }
 
 fn gapOf(l: *Layout, gap: css.Gap, basis: i32) i32 {
@@ -401,8 +460,8 @@ fn sizeItem(f: *Flex, it: *Item) Error!void {
         it.auto_main = .{ margins[ms].kind == .auto, margins[me].kind == .auto };
         it.auto_cross = .{ margins[cs].kind == .auto, margins[ce].kind == .auto };
         if (!f.box.style.layout.webkit_box) {
-            it.grow = cst.layout.flex_grow;
-            it.shrink = cst.layout.flex_shrink;
+            it.grow = finiteFactor(cst.layout.flex_grow);
+            it.shrink = finiteFactor(cst.layout.flex_shrink);
         } else {
             // `-webkit-box-flex` both ways, a negative one none (1.55).
             const flex = @max(0, cst.layout.webkit_box_flex);
@@ -412,9 +471,17 @@ fn sizeItem(f: *Flex, it: *Item) Error!void {
         const cross_prop = if (axes.horizontal) b.height else b.width;
         const least_prop = if (axes.horizontal) b.min_height else b.min_width;
         const most_prop = if (axes.horizontal) b.max_height else b.max_width;
-        it.least_cross = flow.specifiedSize(l, c, least_prop, f.crossBasis(), it.bp_cross) orelse 0;
-        it.most_cross = @max(it.least_cross, flow.specifiedSize(l, c, most_prop, f.crossBasis(), it.bp_cross) orelse infinite);
+        // Of its content widths across a column where they are asked
+        // for: Chrome 159 holds an item of `max-width: min-content` to
+        // its widest float (flex-item-max-width-min-content-002; since
+        // 1.73).
+        const keyed = !axes.horizontal and !frame_mod.crossing(l, c) and (flow.needsSizes(least_prop) or flow.needsSizes(most_prop));
+        const content: ?Sizes = if (keyed) try widths(f, it) else null;
+        const room = f.width -| it.margin_cross[0] -| it.margin_cross[1];
+        it.least_cross = (if (content != null and flow.needsSizes(least_prop)) flow.specified(l, c, least_prop, f.crossBasis(), it.bp_cross, content, room) else flow.specifiedSize(l, c, least_prop, f.crossBasis(), it.bp_cross)) orelse 0;
+        it.most_cross = @max(it.least_cross, (if (content != null and flow.needsSizes(most_prop)) flow.specified(l, c, most_prop, f.crossBasis(), it.bp_cross, content, room) else flow.specifiedSize(l, c, most_prop, f.crossBasis(), it.bp_cross)) orelse infinite);
         it.cross_auto = cross_prop.kind == .auto;
+        it.cross_stretch = cross_prop.kind == .stretch;
     }
     const a = alignOf(f, c);
     it.place = a.place;
@@ -430,6 +497,11 @@ fn sizeItem(f: *Flex, it: *Item) Error!void {
     if (basis.kind == .auto) basis = main_prop;
     var base: ?i32 = null;
     if (basis.kind == .length_percentage) base = flow.specifiedSize(l, c, basis, if (cst.layout.flex_basis.kind == .auto) mainBasisOf(f, it) else f.mainBasis(), it.bp_main);
+    // `stretch`: its margin box as long as the container's content box,
+    // where that is known.
+    if (basis.kind == .stretch) {
+        if (f.mainSize()) |room| base = @max(0, room -| it.margin_main[0] -| it.margin_main[1] -| it.bp_main);
+    }
     it.main_definite = base != null;
     var measured: ?i32 = null;
     if (base == null and basis.kind == .auto and !c.flags.replaced) {
@@ -468,7 +540,7 @@ fn sizeItem(f: *Flex, it: *Item) Error!void {
     // A table is no narrower than its columns let it be - not one whose
     // columns run down a row, an orthogonal flow's (as Chrome 159 sizes
     // a `vertical-lr` table of a row by its `flex-basis`; since 1.70).
-    if (c.part == .wrapper and axes.horizontal and !frame_mod.crossing(l, c)) it.least = @max(it.least, (try widths(f, it)).min);
+    if (c.part == .wrapper and axes.horizontal and !frame_mod.crossing(l, c)) it.least = @max(it.least, (try contentWidths(f, it)).min);
     it.hypothetical = @max(0, it.clampMain(it.base));
 }
 
@@ -489,11 +561,22 @@ fn mainBasisOf(f: *Flex, it: *Item) ?i32 {
 fn mainSizes(f: *Flex, it: *Item, measured: ?i32) Error!Sizes {
     if (f.axes.horizontal) return widths(f, it);
     if (frame_mod.crossing(f.l, it.box)) return alongOf(f, it);
+    // A picture's in a column as high as its ratio makes it of its width
+    // known (`replacedMain`), not of its own height: Chrome 159 holds an
+    // `<img>` 300 by 150 of `height: 100px` and `min-height: min-content`
+    // stretched 100 wide to 50 high (flex-minimum-height-flex-items-023;
+    // since 1.73).
+    if (it.box.flags.replaced) {
+        const h = replacedMain(f, it);
+        return .{ .min = h, .max = h };
+    }
     const h = measured orelse try measureHeight(f, it);
     return .{ .min = h, .max = h };
 }
 
-/// An item's least and greatest content widths: a table's less its
+/// An item's least and greatest content widths - for the container's
+/// own (`Flex.measuring`) as what it adds to them is measured, within
+/// its own height (`flow.intrinsicEntered`) -: a table's less its
 /// table box's borders and paddings, which its wrapper's hold; a
 /// greatest width without end - a table's whose columns' percentages
 /// leave no room - the room the container has.
@@ -507,13 +590,16 @@ fn widths(f: *Flex, it: *Item) Error!Sizes {
     var s = if (frame_mod.crossing(f.l, it.box)) crossed: {
         const h = (try laidOf(f, it)).height;
         break :crossed Sizes{ .min = h, .max = h };
-    } else try flow.intrinsic(f.l, it.box);
+    } else if (f.measuring) try flow.intrinsicEntered(f.l, it.box) else try ownWidths(f, it);
     const bp = if (f.axes.horizontal) it.bp_main else it.bp_cross;
     if (it.box.part == .wrapper) {
         s.min = @max(0, s.min -| bp);
         s.max = @max(0, s.max -| bp);
     }
-    if (s.max >= table.most_width) {
+    // As Blink's, kept so for the container's own (`Flex.measuring`): a
+    // table of `width: 100%` makes a row's greatest width all the room
+    // there is (since 1.73).
+    if (s.max >= table.most_width and !f.measuring) {
         const margins = if (f.axes.horizontal) it.margin_main[0] +| it.margin_main[1] else it.margin_cross[0] +| it.margin_cross[1];
         s.max = @max(s.min, f.width -| margins -| bp);
     }
@@ -533,7 +619,7 @@ fn widths(f: *Flex, it: *Item) Error!Sizes {
 fn laidOf(f: *Flex, it: *Item) Error!frame_mod.Laid {
     if (it.laid) |v| return v;
     const kept = f.l.crossed_sized.get(it.box) != null;
-    var v = try frame_mod.crossingItem(f.l, it.box, f.height, if (kept) 0 else f.width);
+    var v = try frame_mod.crossingItem(f.l, it.box, if (f.axes.horizontal) shared(f, f.height) else f.height, if (kept) 0 else f.width);
     if (kept) {
         const bp = if (f.axes.horizontal) it.bp_main else it.bp_cross;
         v.height = @max(0, v.height +| v.edges -| bp);
@@ -666,7 +752,7 @@ fn automaticLeast(f: *Flex, it: *Item, main_prop: css.Size, measured: ?i32) Erro
         // down it (its min-content size).
         const crossed = frame_mod.crossing(f.l, c);
         content = if (f.axes.horizontal)
-            (if (crossed) (try laidOf(f, it)).content else (try widths(f, it)).min)
+            (if (crossed) (try laidOf(f, it)).content else (try contentWidths(f, it)).min)
         else if (crossed)
             (try alongOf(f, it)).min
         else
@@ -691,6 +777,39 @@ fn automaticLeast(f: *Flex, it: *Item, main_prop: css.Size, measured: ?i32) Erro
     return @max(0, content);
 }
 
+/// An item's least and greatest content widths as it is laid out:
+/// measured within its own height where that is known - a percentage of
+/// the container's height where that is definite, or the height its line
+/// stretches it to in a row of one line of a height known
+/// (`definiteStretch`) -, what it holds taking percentages of that, as
+/// Blink measures it in its constraint space: Chrome 159 makes an item of
+/// `height: 200px` and `width: max-content` holding a canvas of `height:
+/// 100%` and a ratio of 1 200 pixels wide (percentage-heights-022), and
+/// one stretched 50 high holding a box of a ratio of 2 and `height: 100%`
+/// 100 wide (flex-basis-014; since 1.73).
+fn ownWidths(f: *Flex, it: *Item) Error!Sizes {
+    const l = f.l;
+    const kept = l.measure;
+    defer l.measure = kept;
+    const stretched: ?i32 = if (!f.axes.horizontal) null else if (definiteStretch(f, it)) |h| h +| it.bp_cross else null;
+    l.measure = .{ .basis = f.percent_height, .stretched = stretched };
+    return flow.intrinsicEntered(l, it.box);
+}
+
+/// An item's least and greatest widths as its content makes them: a
+/// table's of its columns and captions, its own widths not counted
+/// (`table.contentIntrinsic`); else `widths`.
+fn contentWidths(f: *Flex, it: *Item) Error!Sizes {
+    const c = it.box;
+    if (c.part != .wrapper or frame_mod.crossing(f.l, c)) return widths(f, it);
+    var s = try table.contentIntrinsic(f.l, c);
+    // Its border box's less its borders and paddings (`widths`).
+    const bp = if (f.axes.horizontal) it.bp_main else it.bp_cross;
+    s.min = @max(0, s.min -| bp);
+    s.max = @max(0, s.max -| bp);
+    return s;
+}
+
 /// How wide a column's item is laid out: as its style says; else as
 /// wide as its line where it stretches in a single line; else as its
 /// content asks within the column (fit-content).
@@ -699,7 +818,11 @@ fn columnWidth(f: *Flex, it: *Item) Error!i32 {
     const c = it.box;
     if (definiteStretch(f, it)) |w| return w;
     if (c.flags.replaced) return replaced(f, it)[0];
-    const room = @max(0, f.width -| it.margin_cross[0] -| it.margin_cross[1] -| it.bp_cross);
+    if (f.measuring) return @max(0, (try flow.contributionOf(l, c)).max -| (if (c.flags.anonymous) 0 else lengthMargins(c.style)) -| it.bp_cross);
+    // A balanced column's lines share its width out between them, its
+    // least number of them (Blink's `BuildSpaceForLayout`; since 1.73).
+    const available = shared(f, f.width).?;
+    const room = @max(0, available -| it.margin_cross[0] -| it.margin_cross[1] -| it.bp_cross);
     var width: ?i32 = null;
     if (!c.flags.anonymous) {
         const w = c.style.box.width;
@@ -713,9 +836,28 @@ fn columnWidth(f: *Flex, it: *Item) Error!i32 {
     return it.clampCross(width.?);
 }
 
+/// A flex factor held to the greatest a float holds: `calc(infinity)`,
+/// or one past that, taking all the free space but what the others' take
+/// of it next to that, as Chrome 159 shares it (flex-grow-009; since
+/// 1.73) - not none for all.
+fn finiteFactor(factor: f32) f32 {
+    return if (std.math.isNan(factor)) 0 else std.math.clamp(factor, 0, std.math.floatMax(f32));
+}
+
+/// The room across a balanced container's lines share out between
+/// them, their least number of them, where `size` is known (Blink's
+/// `BuildSpaceForLayout`, since 1.73): what an item is laid out in -
+/// a column's item's width, a row's orthogonal item's lines.
+fn shared(f: *const Flex, size: ?i32) ?i32 {
+    const room = size orelse return null;
+    const n = f.balance orelse return room;
+    const lines: i32 = @intCast(@min(n, std.math.maxInt(i32)));
+    return @divTrunc(room -| f.gap_cross *| (lines - 1), lines);
+}
+
 /// Whether an item is to be as thick as its line.
 fn stretches(it: Item) bool {
-    return it.place == .stretch and it.cross_auto and !it.auto_cross[0] and !it.auto_cross[1];
+    return it.cross_stretch or (it.place == .stretch and it.cross_auto and !it.auto_cross[0] and !it.auto_cross[1]);
 }
 
 /// The size across of an item that stretches in a single line as thick
@@ -784,11 +926,14 @@ fn layOutItem(f: *Flex, it: *Item, border_width: i32, content_height: ?i32, defi
     const c = it.box;
     const kept = c.margin;
     const waiting_mark = f.l.waiting.len;
+    // An orthogonal item of a balanced row laid out in its share of the
+    // room (`shared`).
+    const crossing_row = f.axes.horizontal and f.balance != null and frame_mod.crossing(f.l, c);
     _ = try flow.layoutBlock(f.l, c, .{
         .width = border_width,
         .exact = true,
         .percent_basis = f.width,
-        .height = f.percent_height,
+        .height = if (crossing_row) shared(f, f.percent_height) else f.percent_height,
         .rtl = c.style.text.direction == .rtl,
         .forced_height = if (content_height) |h| h +| it.captions else null,
         .forced_indefinite = !definite,
@@ -821,6 +966,20 @@ fn collectLines(f: *Flex, room: i32) Error!void {
         try f.lines.append(f.l.memory, .{ .first = 0, .count = items.len });
         return;
     }
+    if (f.balance) |least| {
+        const memory = f.l.memory;
+        const outer = memory.alloc(i32, items.len) orelse return error.OutOfMemory;
+        defer memory.free(i32, outer);
+        const counts = memory.alloc(usize, items.len) orelse return error.OutOfMemory;
+        defer memory.free(usize, counts);
+        for (items, outer) |it, *o| o.* = it.outerMain(it.hypothetical);
+        var first: usize = 0;
+        for (counts[0..try balanceBreak(memory, outer, f.gap_main, room, least, counts)]) |count| {
+            try f.lines.append(memory, .{ .first = first, .count = count });
+            first += count;
+        }
+        return;
+    }
     var first: usize = 0;
     var used: i32 = 0;
     for (items, 0..) |it, i| {
@@ -835,6 +994,155 @@ fn collectLines(f: *Flex, room: i32) Error!void {
     }
     try f.lines.append(f.l.memory, .{ .first = first, .count = items.len -| first });
 }
+
+/// Items `outer` long, `gap` apart, broken into lines `room` long as
+/// evenly filled as they can be (CSS Flexbox 2's `flex-wrap: balance`,
+/// since 1.73), `least` of them at least where there are as many items:
+/// the number of items on each line into `counts`, how many lines the
+/// answer. As Blink's `BalanceBreakFlexItemsIntoLines` breaks them: the
+/// lines the fewest that fit, or `least` where that is more - the room
+/// made the shortest that gives no more lines than those, then items
+/// that end a line exactly pushed to the next, the last first, until
+/// there are -; and of the breaks that give that many, those whose
+/// lines' room left over squared adds up least, the later break of two
+/// alike. An item longer than the room is a line alone, of no room left;
+/// one of a negative margin box counts as none long.
+fn balanceBreak(memory: Memory, outer: []const i32, gap: i32, room: i32, least: u32, counts: []usize) Error!usize {
+    const n = outer.len;
+    const sums = memory.alloc(u64, n) orelse return error.OutOfMemory;
+    defer memory.free(u64, sums);
+    const space: u64 = @intCast(@max(0, gap));
+    var total: u64 = 0;
+    for (outer, sums) |o, *s| {
+        total +|= @as(u64, @intCast(@max(0, o))) +| space;
+        s.* = total;
+    }
+    var b = Balance{ .sums = sums, .gap = space, .size = @intCast(@max(0, room)) };
+    const want = @min(least, n);
+    if (b.greedyCount(b.size) < want) try b.leastLines(memory, want);
+
+    // For each end, the best score of the lines up to it and the break
+    // before its line.
+    const best = memory.alloc(u64, n) orelse return error.OutOfMemory;
+    defer memory.free(u64, best);
+    const breaks = memory.alloc(usize, n) orelse return error.OutOfMemory;
+    defer memory.free(usize, breaks);
+    const none = std.math.maxInt(usize);
+    var earliest: usize = 0;
+    for (0..n) |end| {
+        while (earliest < end and b.length(earliest, end) > b.size) earliest += 1;
+        var start = earliest;
+        if (earliest == end and b.length(earliest, end) > b.size) earliest += 1;
+        var best_score: u64 = std.math.maxInt(u64);
+        var best_break: usize = none;
+        while (start <= end) : (start += 1) {
+            const length = b.length(start, end);
+            const spare = if (length > b.size) 0 else b.size - length;
+            const line = spare *| spare;
+            if (line > best_score) break;
+            const score = line +| if (start == 0) 0 else best[start - 1];
+            if (score <= best_score) {
+                best_score = score;
+                best_break = if (start == 0) none else start - 1;
+            }
+        }
+        best[end] = best_score;
+        breaks[end] = best_break;
+    }
+
+    // The lines' counts, the last's first, then turned round.
+    var lines: usize = 0;
+    var previous = n - 1;
+    var at = breaks[previous];
+    while (at != none) : (at = breaks[at]) {
+        counts[lines] = previous - at;
+        lines += 1;
+        previous = at;
+    }
+    counts[lines] = previous + 1;
+    lines += 1;
+    std.mem.reverse(usize, counts[0..lines]);
+    return lines;
+}
+
+/// The items' prefix sums - each item's length and a gap added to those
+/// before it, in Blink's `LayoutUnit` 64ths, which are the layout's own
+/// (`seam.unit`) - and the room their lines are broken in.
+const Balance = struct {
+    sums: []u64,
+    gap: u64,
+    size: u64,
+
+    /// How long items `i` to `j` are on a line.
+    fn length(b: *const Balance, i: usize, j: usize) u64 {
+        return b.sums[j] -| (if (i == 0) 0 else b.sums[i - 1]) -| b.gap;
+    }
+
+    /// How many lines the items fill greedily in room `size` long
+    /// (Blink's `GreedyLineCount`).
+    fn greedyCount(b: *const Balance, size: u64) usize {
+        const n = b.sums.len;
+        var at: usize = 0;
+        var previous: u64 = 0;
+        var lines: usize = 1;
+        while (true) {
+            // The first item that ends past the room.
+            const limit = previous +| size +| b.gap;
+            var low = at;
+            var high = n;
+            while (low < high) {
+                const mid = low + (high - low) / 2;
+                if (b.sums[mid] <= limit) low = mid + 1 else high = mid;
+            }
+            const next = low;
+            if (next == n) break;
+            const single = (@as(usize, if (lines == 1) 1 else 0) + (next - at)) <= 1;
+            at = if (single) next else next - 1;
+            previous = b.sums[at];
+            if (at + 1 != n) lines += 1;
+        }
+        return lines;
+    }
+
+    /// The room made as short as it can be with no more lines than
+    /// `want`, then items that end a line exactly made longer, the last
+    /// first, until there are `want` (Blink's `ApplyMinLineCount`).
+    fn leastLines(b: *Balance, memory: Memory, want: usize) Error!void {
+        const n = b.sums.len;
+        var low: u64 = 0;
+        var high = @min(b.size, b.sums[n - 1] -| b.gap);
+        while (low < high) {
+            const mid = low + (high - low) / 2;
+            if (b.greedyCount(mid) > want) low = mid + 1 else high = mid;
+        }
+        b.size = high;
+        if (b.greedyCount(b.size) >= want) return;
+        const fits = memory.alloc(usize, n) orelse return error.OutOfMemory;
+        defer memory.free(usize, fits);
+        var fit_count: usize = 0;
+        var previous: u64 = 0;
+        var has_content = false;
+        for (0..n) |i| {
+            const line = b.sums[i] -| previous -| b.gap;
+            if (line == b.size) {
+                fits[fit_count] = i;
+                fit_count += 1;
+            }
+            if (line > b.size) {
+                previous = if (has_content) b.sums[i - 1] else b.sums[i];
+                has_content = false;
+                continue;
+            }
+            has_content = true;
+        }
+        var k = fit_count;
+        while (k > 0) {
+            k -= 1;
+            for (b.sums[fits[k]..]) |*s| s.* +|= 1;
+            if (b.greedyCount(b.size) >= want) break;
+        }
+    }
+};
 
 /// The room on a line shared out among its items, or taken back from
 /// them (§9.7): their target main sizes.
@@ -941,44 +1249,121 @@ fn crossSizes(f: *Flex) Error!void {
                 }
                 try layOutItem(f, it, it.cross +| it.bp_cross, it.target, f.percent_height != null or it.main_definite, false);
             }
-            if (!it.aligned()) continue;
-            // Its baseline from its margin edge at the cross-start: from
-            // its top, or its bottom where the lines go up. A column's
-            // item has none across it, and is given one at its border
-            // box's line-left edge - its left, whichever way its lines
-            // run (as Blink has it). One with none of its own in a
-            // vertical container whose baseline is the central one is
-            // given one through its middle (since 1.29).
-            const outer = it.outerCross();
-            const made_up = box_mod.madeUpBaseline(f.box, c);
-            const from_start = if (axes.horizontal)
-                c.margin[top] +| (if (it.place == .baseline) c.first_baseline orelse made_up else c.last_baseline orelse made_up)
-            else
-                c.margin[left];
-            it.ascent = if (axes.cross_reverse) outer -| from_start else from_start;
-            it.descent = outer -| it.ascent;
+            if (it.aligned()) baselineOf(f, it);
         }
-        // The line as thick as its items, and as its baselines need.
-        var thickest: i32 = 0;
-        var first_group = false;
-        var last_group = false;
-        for (items) |it| {
-            if (it.aligned() and it.place == .baseline) {
-                first_group = true;
-                ln.ascent = @max(ln.ascent, it.ascent);
-                ln.descent = @max(ln.descent, it.descent);
-            } else if (it.aligned()) {
-                last_group = true;
-                ln.last_ascent = @max(ln.last_ascent, it.ascent);
-                ln.last_descent = @max(ln.last_descent, it.descent);
-            } else {
-                thickest = @max(thickest, it.outerCross());
-            }
-        }
-        if (first_group) thickest = @max(thickest, ln.ascent +| ln.descent);
-        if (last_group) thickest = @max(thickest, ln.last_ascent +| ln.last_descent);
-        ln.cross = thickest;
+        thicken(ln, items);
     }
+}
+
+/// A line as thick as its items, and as their baselines need - those of
+/// each group lined up -; its groups' ascents and descents.
+fn thicken(ln: *Line, items: []const Item) void {
+    var thickest: i32 = 0;
+    var major = false;
+    var minor = false;
+    for (items) |it| {
+        // From the first of each group: a baseline outside an item
+        // leaves a descent below none (Blink's from `Min()`).
+        if (it.aligned() and it.major) {
+            ln.ascent = if (major) @max(ln.ascent, it.ascent) else it.ascent;
+            ln.descent = if (major) @max(ln.descent, it.descent) else it.descent;
+            major = true;
+        } else if (it.aligned()) {
+            ln.minor_ascent = if (minor) @max(ln.minor_ascent, it.ascent) else it.ascent;
+            ln.minor_descent = if (minor) @max(ln.minor_descent, it.descent) else it.descent;
+            minor = true;
+        } else {
+            thickest = @max(thickest, it.outerCross());
+        }
+    }
+    if (major) thickest = @max(thickest, ln.ascent +| ln.descent);
+    if (minor) thickest = @max(thickest, ln.minor_ascent +| ln.minor_descent);
+    ln.cross = thickest;
+}
+
+/// Where an item that aligns by baselines has the baseline it aligns
+/// by, and in which of its line's groups (CSS Align 3's 9.1 and 9.3), as
+/// Blink has them (`DetermineBaselineWritingMode`,
+/// `DetermineBaselineGroup`, `BaselineAscent`; since 1.73): read in a
+/// writing mode - in a row its own where it is parallel to the
+/// container's, else the container's; in a column its own where it is
+/// orthogonal, else `vertical-lr`, or `vertical-rl` in a container from
+/// right to left, for a `horizontal-tb` item and `horizontal-tb` for a
+/// vertical one -, the item's own baseline where that writing mode is
+/// its own (an orthogonal flow's down a column, `Box.own_baselines`;
+/// a scroll container's held in its border box), else one made up of
+/// its border box: its middle where the container's baseline is the
+/// central one, its block-start edge in `vertical-lr`, else its
+/// block-end edge. Its group the major one where that writing mode is
+/// the container's (in a row), or runs the way the container's
+/// direction does (in a column), its last baseline and `wrap-reverse`
+/// each turning it; its ascent from its margin edge at the side its group
+/// aligns towards.
+fn baselineOf(f: *const Flex, it: *Item) void {
+    const c = it.box;
+    const axes = f.axes;
+    const cst = f.box.style.text;
+    const own_mode = c.style.text.writing_mode;
+    const ltr = !axes.rtl;
+    const parallel = (own_mode == .horizontal_tb) == (cst.writing_mode == .horizontal_tb);
+    const mode: css.WritingMode = if (axes.horizontal)
+        (if (parallel) own_mode else cst.writing_mode)
+    else if (!parallel)
+        own_mode
+    else if (own_mode == .horizontal_tb)
+        (if (ltr) .vertical_lr else .vertical_rl)
+    else
+        .horizontal_tb;
+    const last = it.place == .last_baseline;
+    // The group of the start side: turned by the last baseline, and by
+    // `wrap-reverse`.
+    const start = last == axes.wrap_reverse;
+    it.major = if (axes.horizontal)
+        (if (mode == cst.writing_mode) start else !start)
+    else switch (mode) {
+        .horizontal_tb, .vertical_lr, .sideways_lr => if (ltr) start else !start,
+        .vertical_rl, .sideways_rl => if (ltr) !start else start,
+    };
+    // Its size across, and its baseline from the block-start side of
+    // that writing mode.
+    const size = it.cross +| it.bp_cross;
+    var from: ?i32 = null;
+    if (mode == own_mode) {
+        if (frame_mod.crossing(f.l, c)) {
+            from = if (last) c.own_baselines[1] else c.own_baselines[0];
+        } else if (if (last) c.last_baseline else c.first_baseline) |b| {
+            // From its container's block-start, which is its own or the
+            // side across from it.
+            const own_start = blockStartOf(own_mode);
+            from = if (own_start == frame_mod.sidesOf(f.box.frame)[0]) b else size -| b;
+        }
+        if (from) |*b| {
+            if (c.flags.scrolls) b.* = std.math.clamp(b.*, 0, size);
+        }
+    }
+    var d = from orelse made_up: {
+        const central = f.box.frame.vertical() and cst.text_orientation != .sideways and
+            (cst.writing_mode == .vertical_rl or cst.writing_mode == .vertical_lr);
+        if (central) break :made_up @divTrunc(size, 2);
+        break :made_up if (mode == .vertical_lr) 0 else size;
+    };
+    if (axes.wrap_reverse != last) d = size -| d;
+    // From its margin edge at the container's cross-start, before
+    // `wrap-reverse` turns it, for the major group; at the cross-end for
+    // the minor.
+    const at_start = if (axes.wrap_reverse) it.margin_cross[1] else it.margin_cross[0];
+    const at_end = if (axes.wrap_reverse) it.margin_cross[0] else it.margin_cross[1];
+    it.ascent = (if (it.major) at_start else at_end) +| d;
+    it.descent = it.outerCross() -| it.ascent;
+}
+
+/// The physical side a writing mode's blocks start at.
+fn blockStartOf(mode: css.WritingMode) usize {
+    return switch (mode) {
+        .horizontal_tb => top,
+        .vertical_rl, .sideways_rl => right,
+        .vertical_lr, .sideways_lr => left,
+    };
 }
 
 /// The lines' thicknesses settled (§9.4 steps 8 and 15): a single line
@@ -1106,13 +1491,19 @@ fn placeAlong(f: *Flex, ln: Line, room: i32) void {
             offset = 0;
             if (free > 0 and n > 1) between = @divTrunc(free, n -| 1);
         },
+        // Their fallback `safe center` (Blink's `InitialContentPosition
+        // Offset`): items that overflow at the container's start.
         .space_around => if (free > 0) {
             between = @divTrunc(free, n);
             offset = @divTrunc(free, 2 *| n);
+        } else {
+            offset = if (f.axes.reversed) free else 0;
         },
         .space_evenly => if (free > 0) {
             between = @divTrunc(free, n +| 1);
             offset = between;
+        } else {
+            offset = if (f.axes.reversed) free else 0;
         },
         else => {},
     }
@@ -1150,8 +1541,13 @@ fn placeAcross(f: *Flex, ln: Line) void {
             .start, .stretch => 0,
             .end => free,
             .center => @divTrunc(free, 2),
-            .baseline => ln.ascent -| it.ascent,
-            .last_baseline => ln.cross -| ln.last_descent -| it.ascent,
+            // From the container's cross-start before `wrap-reverse`
+            // turns it: the major group's at their largest ascent, the
+            // minor's at theirs from the line's other side.
+            .baseline, .last_baseline => baseline: {
+                const from_start = if (it.major) ln.ascent -| it.ascent else free -| (ln.minor_ascent -| it.ascent);
+                break :baseline if (f.axes.wrap_reverse) free -| from_start else from_start;
+            },
         };
     }
 }
@@ -1183,17 +1579,20 @@ fn place(f: *Flex, content_main: i32, inner_cross: i32) void {
             .space_between => {
                 if (free > 0 and n > 1) between = @divTrunc(free, n -| 1);
             },
+            // Their fallback `safe center` (Blink's `InitialContent
+            // PositionOffset`): lines that overflow at the container's
+            // start.
             .space_around => {
                 if (free > 0) {
                     between = @divTrunc(free, n);
                     offset = @divTrunc(free, 2 *| n);
-                } else offset = @divTrunc(free, 2);
+                } else offset = if (turned) free else 0;
             },
             .space_evenly => {
                 if (free > 0) {
                     between = @divTrunc(free, n +| 1);
                     offset = between;
-                } else offset = @divTrunc(free, 2);
+                } else offset = if (turned) free else 0;
             },
             else => {},
         }
@@ -1295,7 +1694,7 @@ fn baselines(f: *Flex) void {
     const axes = f.axes;
     const shown_first = lines[if (axes.wrap_reverse) lines.len -| 1 else 0];
     const first_line = items[shown_first.first..][0..shown_first.count];
-    box.first_baseline = if (alignedBy(f, first_line, .baseline) orelse alignedBy(f, first_line, .last_baseline)) |at|
+    box.first_baseline = if (alignedBy(f, first_line, true) orelse alignedBy(f, first_line, false)) |at|
         at
     else fallback: {
         const it = first_line[if (axes.reversed) first_line.len -| 1 else 0];
@@ -1303,7 +1702,7 @@ fn baselines(f: *Flex) void {
     };
     const shown_last = lines[if (axes.wrap_reverse) 0 else lines.len -| 1];
     const last_line = items[shown_last.first..][0..shown_last.count];
-    box.last_baseline = if (alignedBy(f, last_line, .last_baseline) orelse alignedBy(f, last_line, .baseline)) |at|
+    box.last_baseline = if (alignedBy(f, last_line, false) orelse alignedBy(f, last_line, true)) |at|
         at
     else fallback: {
         const it = last_line[if (axes.reversed) 0 else last_line.len -| 1];
@@ -1311,15 +1710,18 @@ fn baselines(f: *Flex) void {
     };
 }
 
-/// Where in the container the baseline is of the first item on a row's
-/// line `line` that aligns by baselines as `by` says - the baseline it
-/// aligns by -; null where none does, or the container is a column.
-fn alignedBy(f: *const Flex, line: []const Item, by: Place) ?i32 {
+/// Where in the container a row's line `line` has the baseline of its
+/// items that align by baselines in its major group (`major`), else in
+/// its minor group - from the top of the first such item's margin box by
+/// its ascent, or from the bottom -; null where none does, or the
+/// container is a column (Blink's `BaselineAccumulator`).
+fn alignedBy(f: *const Flex, line: []const Item, major: bool) ?i32 {
     if (!f.axes.horizontal) return null;
     for (line) |it| {
-        if (!it.aligned() or it.place != by) continue;
-        const b = if (by == .baseline) it.box.first_baseline else it.box.last_baseline;
-        return it.box.y +| (b orelse box_mod.madeUpBaseline(f.box, it.box));
+        if (!it.aligned() or it.major != major) continue;
+        const c = it.box;
+        // The group's side: the container's block-start, its top here.
+        return if (major) c.y -| c.margin[top] +| it.ascent else c.y +| c.height +| c.margin[bottom] -| it.ascent;
     }
     return null;
 }
@@ -1472,6 +1874,8 @@ fn flip(s: Share) Share {
 pub fn intrinsic(l: *Layout, box: *Box) Error!Sizes {
     const st = box.style;
     const axes = Axes.of(st, st.text.direction == .rtl);
+    if (!axes.horizontal and axes.wraps) return columnWrapIntrinsic(l, box, axes);
+    if (axes.horizontal and !st.layout.webkit_box) return rowIntrinsic(l, box, axes);
     var s = Sizes{};
     const gap = if (axes.horizontal) gapOf(l, st.layout.column_gap, 0) else 0;
     var count: i32 = 0;
@@ -1493,4 +1897,199 @@ pub fn intrinsic(l: *Layout, box: *Box) Error!Sizes {
         count +|= 1;
     }
     return s;
+}
+
+/// A row's content widths, as Blink's `ComputeMinMaxSizeOfRowContainer`
+/// finds them (since 1.73): its items' min- and max-content
+/// contributions side by side with the gaps between them - but an item
+/// of a definite flex basis that cannot grow past, or shrink below, its
+/// basis to such a contribution its hypothetical main size instead -;
+/// balanced into lines of no room known where its `flex-wrap` is
+/// `balance`, the longest the greatest. A wrapping row's least is its
+/// widest item's min-content contribution.
+fn rowIntrinsic(l: *Layout, box: *Box, axes: Axes) Error!Sizes {
+    l.enterMeasured();
+    defer l.leaveMeasured();
+    const st = box.style;
+    const m = l.measure;
+    const basis = if (m.box == box) m.own_basis else m.basis;
+    const height: ?i32 = if (m.box == box) m.height else contentHeightOf(l, st, st.box.height, basis, flow.fixedBorderPadding(st, top, bottom));
+    var f = Flex{
+        .l = l,
+        .box = box,
+        .axes = axes,
+        .width = 0,
+        .height = height,
+        .percent_height = height,
+        .least = 0,
+        .most = null,
+        .measuring = true,
+    };
+    defer f.deinit();
+    f.gap_main = gapOf(l, st.layout.column_gap, 0);
+    f.gap_cross = gapOf(l, st.layout.row_gap, height orelse 0);
+    f.balance = balanceOf(l, box, axes);
+    // Its items measured within its own height (`measuredItems`).
+    const kept_measure = l.measure;
+    defer l.measure = kept_measure;
+    l.measure = .{ .basis = height };
+    try measuredItems(&f);
+    const items = f.items.items();
+    if (f.balance != null) {
+        try collectLines(&f, balance_unbounded);
+    } else if (items.len > 0) try f.lines.append(l.memory, .{ .first = 0, .count = items.len });
+    var s = Sizes{};
+    var widest: i32 = 0;
+    for (f.lines.items()) |ln| {
+        var line = Sizes{ .min = f.gap_main *| @as(i32, @intCast(ln.count -| 1)), .max = 0 };
+        line.max = line.min;
+        for (items[ln.first..][0..ln.count]) |it| {
+            const c = it.box;
+            const margins = it.margin_main[0] +| it.margin_main[1];
+            // One stretched in a single line as high as the container is
+            // known to be measured so (Blink's `BuildSpaceForIntrinsic
+            // InlineSize`): a ratio makes its width of that height.
+            const stretched: ?i32 = if (!axes.wraps and stretches(it)) if (height) |h| @max(0, h -| it.margin_cross[0] -| it.margin_cross[1]) else null else null;
+            const contribution = try contributionStretched(l, c, height, stretched);
+            // `contributionOf`'s margins are its lengths alone.
+            const own = if (c.flags.anonymous) 0 else lengthMargins(c.style);
+            const least = contribution.min -| own;
+            const most = contribution.max -| own;
+            const base = it.base +| it.bp_main;
+            const hypothetical = it.hypothetical +| it.bp_main;
+            if (axes.wraps) {
+                widest = @max(widest, least +| margins);
+            } else {
+                line.min +|= margins +| if (it.main_definite and fixedAgainst(it, least, base)) hypothetical else least;
+            }
+            line.max +|= margins +| if (it.main_definite and fixedAgainst(it, most, base)) hypothetical else most;
+        }
+        s.min = @max(s.min, line.min);
+        s.max = @max(s.max, line.max);
+    }
+    if (axes.wraps) s.min = widest;
+    s.max = @max(s.max, s.min);
+    s.min = @max(s.min, 0);
+    s.max = @max(s.max, 0);
+    return s;
+}
+
+/// What an item adds to its container's widths (`flow.contributionOf`),
+/// its border box `stretched` high where that is given, its heights'
+/// percentages of `basis`.
+fn contributionStretched(l: *Layout, c: *Box, basis: ?i32, stretched: ?i32) Error!Sizes {
+    if (stretched == null) return flow.contributionOf(l, c);
+    const kept = l.measure;
+    defer l.measure = kept;
+    l.measure = .{ .basis = basis, .stretched = stretched };
+    return flow.contributionOf(l, c);
+}
+
+/// An item's margins left and right given as lengths, which its
+/// contributions (`flow.contributionOf`) hold.
+fn lengthMargins(st: *const css.Style) i32 {
+    var v: i32 = 0;
+    for ([_]usize{ left, right }) |side| {
+        const mg = st.edges.margin[side];
+        if (mg.kind == .length_percentage and mg.value.kind == .length) v +|= seam.fromPx(mg.value.px);
+    }
+    return v;
+}
+
+/// Whether an item cannot flex from its flex base size `base` (its
+/// border box) to a contribution `size`: it may not grow to one larger,
+/// nor shrink to one smaller (Blink's `cant_move`).
+fn fixedAgainst(it: Item, size: i32, base: i32) bool {
+    return (size > base and it.grow == 0) or (size < base and it.shrink == 0);
+}
+
+/// A container's items measured for its content widths, in their order
+/// and sized as far as is known before they flex (`sizeItem`) - within
+/// the container's height, which the caller makes `Layout.measure`'s
+/// basis (Blink's percentage size for its children): not within that of
+/// the box measured above it, which kept as their sizes' measure
+/// (`flow.intrinsic`) would have each item measured afresh for every box
+/// above it, and flex boxes in flex boxes over and over (since 1.73).
+fn measuredItems(f: *Flex) Error!void {
+    const l = f.l;
+    var index: u32 = 0;
+    var child = f.box.first;
+    while (child) |c| : (child = c.next) {
+        index +|= 1;
+        if (c.out.absolutely() or c.kind != .block) continue;
+        try f.items.append(l.memory, .{ .box = c, .order = if (c.flags.anonymous) 0 else c.style.layout.order, .index = index });
+    }
+    std.sort.insertion(Item, f.items.items(), {}, Item.before);
+    for (f.items.items()) |*it| try sizeItem(f, it);
+}
+
+/// A wrapping column's content widths, as Blink's `ComputeMinMaxSize
+/// OfMultilineColumnContainer` finds them: its items laid out as wide as
+/// their max-content contributions and put in lines as high as it is -
+/// as high as it may be where that is not known -, its greatest width
+/// that of its lines side by side with the gaps between them; its least
+/// its widest item's min-content contribution.
+fn columnWrapIntrinsic(l: *Layout, box: *Box, axes: Axes) Error!Sizes {
+    l.enterMeasured();
+    defer l.leaveMeasured();
+    const st = box.style;
+    // Its height and greatest height where they are known: of its own
+    // basis where it is the box measured (`flow.enter`), else of what
+    // percentages of the boxes measured are of.
+    const m = l.measure;
+    const basis = if (m.box == box) m.own_basis else m.basis;
+    const bp_h = flow.fixedBorderPadding(st, top, bottom);
+    const height: ?i32 = if (m.box == box) m.height else contentHeightOf(l, st, st.box.height, basis, bp_h);
+    const most = contentHeightOf(l, st, st.box.max_height, basis, bp_h);
+    var f = Flex{
+        .l = l,
+        .box = box,
+        .axes = axes,
+        .width = 0,
+        .height = height,
+        .percent_height = height,
+        .least = 0,
+        .most = most,
+        .measuring = true,
+    };
+    defer f.deinit();
+    f.gap_main = gapOf(l, st.layout.row_gap, height orelse 0);
+    f.gap_cross = gapOf(l, st.layout.column_gap, 0);
+    f.balance = balanceOf(l, box, axes);
+    const kept_measure = l.measure;
+    defer l.measure = kept_measure;
+    l.measure = .{ .basis = height };
+    try measuredItems(&f);
+    var s = Sizes{};
+    for (f.items.items()) |it| s.min = @max(s.min, (try flow.contributionOf(l, it.box)).min);
+    const room: i32 = height orelse most orelse if (f.balance != null) balance_unbounded else infinite;
+    try collectLines(&f, room);
+    for (f.lines.items(), 0..) |*ln, k| {
+        // As thick as its items lined up by their baselines (Blink's
+        // line cross sizes): one's made up of its border box, as it is
+        // not laid out - an orthogonal flow's own unknown so, it counts
+        // as thick as it is.
+        const items = f.items.items()[ln.first..][0..ln.count];
+        for (items) |*it| {
+            if (!it.aligned()) continue;
+            if (frame_mod.crossing(l, it.box)) {
+                it.place = .start;
+                continue;
+            }
+            baselineOf(&f, it);
+        }
+        thicken(ln, items);
+        s.max +|= ln.cross +| if (k > 0) f.gap_cross else 0;
+    }
+    s.max = @max(s.max, s.min);
+    return s;
+}
+
+/// The content height a height of `st`'s gives where it is a length, or
+/// a percentage of a `basis` known; null for any other.
+fn contentHeightOf(l: *Layout, st: *const css.Style, size: css.Size, basis: ?i32, bp: i32) ?i32 {
+    if (size.kind != .length_percentage) return null;
+    if (size.value.kind != .length and basis == null) return null;
+    const h = l.length(size.value, basis orelse 0);
+    return @max(0, if (st.box.box_sizing == .border_box) h -| bp else h);
 }

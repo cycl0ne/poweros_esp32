@@ -658,6 +658,9 @@ const Context = struct {
     /// A keyword outside functions left out (a basic shape's
     /// `border-box`, the box it is on anyway).
     drop_word: ?[]const u8 = null,
+    /// Keywords left out where they are (`border-shape`'s boxes where
+    /// they are the default, since 1.43).
+    drop_at: [2]?*const Match = .{ null, null },
     /// In a radial gradient's arguments before its first comma, and
     /// whether they give it a size.
     radial_head: bool = false,
@@ -758,6 +761,7 @@ const Context = struct {
                 if (context.drop_word) |w| {
                     if (context.function.len == 0 and isWord(match, w)) return;
                 }
+                for (context.drop_at) |at| if (at == &matches[i]) return;
                 if (context.commas and context.last == .value) {
                     try context.out.writeAll(", ");
                     context.last = .separator;
@@ -1248,6 +1252,16 @@ fn display(out: *Writer, matches: []const Match) Error!bool {
     return true;
 }
 
+/// `flex-wrap` with `balance` (1.43) as Chrome 159 writes it back:
+/// `wrap-reverse` first, `wrap`, which `balance` says anyway, not.
+fn flexWrap(out: *Writer, matches: []const Match) Error!bool {
+    var list: [8][]const u8 = undefined;
+    const words = list[0..keywords(matches, &list)];
+    if (!has(words, "balance")) return false;
+    try out.writeAll(if (has(words, "wrap-reverse")) "wrap-reverse balance" else "balance");
+    return true;
+}
+
 /// `paint-order`: the fewest of its words that say the order, the rest
 /// following in their usual order.
 fn paintOrder(out: *Writer, matches: []const Match) Error!bool {
@@ -1645,6 +1659,34 @@ fn isBoxAlignment(name: []const u8) bool {
     return false;
 }
 
+/// `border-shape`'s boxes that are the default where they are, as Chrome
+/// 159 leaves them out (since 1.43): one shape's `half-border-box`; of
+/// two, the first's `border-box` and the second's `padding-box`.
+fn borderShapeDefaults(matches: []const Match) [2]?*const Match {
+    var functions: usize = 0;
+    var k: usize = 0;
+    while (k < matches.len) : (k += 1) {
+        if (matches[k].role != .function) continue;
+        functions += 1;
+        k += matches[k].inner;
+    }
+    var out = [2]?*const Match{ null, null };
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < matches.len) : (i += 1) {
+        const m = matches[i];
+        if (m.role == .function) {
+            n += 1;
+            i += m.inner;
+            continue;
+        }
+        if (m.role != .leaf or m.node.kind != .keyword or n == 0 or n > 2) continue;
+        const default = if (functions == 1) "half-border-box" else if (n == 1) "border-box" else "padding-box";
+        if (isWord(m, default)) out[n - 1] = &matches[i];
+    }
+    return out;
+}
+
 /// A keyword a value is written without where it says nothing: a basic
 /// shape's `border-box`, the box it is on anyway; (1.21) emphasis
 /// marks' `right`, the side they are on unless `left` is given, and
@@ -1719,12 +1761,22 @@ pub fn specified(out: *Writer, memory: Memory, values: *const syntax.Values, sto
                 if (try display(out, matches)) return;
             } else if (std.mem.eql(u8, name, "paint-order")) {
                 if (try paintOrder(out, matches)) return;
+            } else if (std.mem.eql(u8, name, "flex-wrap")) {
+                if (try flexWrap(out, matches)) return;
             } else if (std.mem.eql(u8, name, "position-area")) {
                 // Its keywords as Chrome 159 writes them back (1.42).
                 const area = anchors.areaOf(matches);
                 if (area.first != .none) return anchors.writeArea(out, anchors.specifiedOf(area.first, area.second));
             } else if (std.mem.eql(u8, name, "position-try-fallbacks")) {
                 if (try tryFallbacks(out, values, matches)) return;
+            } else if (std.mem.eql(u8, name, "margin-trim")) {
+                // Both block ends are `block`, as Chrome 159 writes them
+                // back (1.43).
+                var words: usize = 0;
+                for (matches) |m| {
+                    if (m.role == .leaf) words += 1;
+                }
+                if (words == 2) return out.writeAll("block");
             } else if (std.mem.eql(u8, name, "font-style")) {
                 // `oblique 0deg` is `normal`.
                 if (matches.len == 2 and matches[1].node.kind == .basic and !matches[1].is_calc and values.items()[matches[1].start].number == 0)
@@ -1756,6 +1808,9 @@ pub fn specified(out: *Writer, memory: Memory, values: *const syntax.Values, sto
                 if (try scaleValue(out, values, matches)) return;
             } else if (std.mem.eql(u8, name, "translate")) {
                 if (try translateValue(out, memory, values, store, name, matches)) return;
+            } else if (std.mem.eql(u8, name, "text-decoration-inset")) {
+                // Two ends alike are one, as Chrome 159 writes them (1.43).
+                if (try samePair(out, memory, values, store, name, matches)) return;
             } else if (std.mem.eql(u8, name, "text-box-edge")) {
                 // `text text` is `text`, as Chrome 159 writes it (1.41).
                 var list: [8][]const u8 = undefined;
@@ -1831,6 +1886,7 @@ pub fn specified(out: *Writer, memory: Memory, values: *const syntax.Values, sto
             } else if (isAnimationList(name)) {
                 return animationItems(out, memory, values, store, name, matches);
             }
+            const drop_at = if (std.mem.eql(u8, name, "border-shape")) borderShapeDefaults(matches) else [2]?*const Match{ null, null };
             var context = Context{
                 .out = out,
                 .memory = memory,
@@ -1843,6 +1899,7 @@ pub fn specified(out: *Writer, memory: Memory, values: *const syntax.Values, sto
                 .percent_as_number = isOpacity(name),
                 .empty_names = matches.len > 0 and isWord(matches[0], "subgrid"),
                 .drop_word = droppedWord(name, matches),
+                .drop_at = drop_at,
             };
             try context.range(matches, 0, matches.len);
         },
@@ -2044,6 +2101,37 @@ fn areaString(out: *Writer, text: []const u8) Error!void {
 const testing = std.testing;
 const test_memory = memory_module.test_memory;
 
+/// A value of two items written alike written once (`text-decoration-
+/// inset: 1px 1px` is `1px`); false, nothing written, otherwise.
+fn samePair(out: *Writer, memory: Memory, values: *const syntax.Values, store: *const grammar.Store, name: []const u8, matches: []const Match) Error!bool {
+    var at: [3]usize = undefined;
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < matches.len) {
+        const match = matches[i];
+        const inner: usize = switch (match.role) {
+            .function, .property, .group, .part => match.inner,
+            else => 0,
+        };
+        if (n == at.len) return false;
+        at[n] = i;
+        n += 1;
+        i += 1 + inner;
+    }
+    if (n != 2) return false;
+    var rooms: [2][128]u8 = undefined;
+    var texts: [2][]const u8 = undefined;
+    for (0..2) |k| {
+        var w = Writer.fixed(&rooms[k]);
+        var context = Context{ .out = &w, .memory = memory, .values = values, .store = store, .property = name };
+        context.range(matches, at[k], if (k == 0) at[1] else matches.len) catch return false;
+        texts[k] = std.mem.trim(u8, w.buffered(), " ");
+    }
+    if (!std.mem.eql(u8, texts[0], texts[1])) return false;
+    try out.writeAll(texts[0]);
+    return true;
+}
+
 fn expectSpecified(name: []const u8, text: []const u8, expected: []const u8) !void {
     var values = try syntax.read(test_memory, text, .{});
     defer values.deinit(test_memory);
@@ -2067,6 +2155,8 @@ test "specified values written back" {
     try expectSpecified("display", "list-item block flow-root", "flow-root list-item");
     try expectSpecified("paint-order", "fill markers stroke", "fill markers");
     try expectSpecified("text-decoration-line", "overline underline", "underline overline");
+    try expectSpecified("text-decoration-inset", "0px 0px", "0px");
+    try expectSpecified("text-decoration-inset", "1px 2px", "1px 2px");
     try expectSpecified("aspect-ratio", "16", "16 / 1");
     try expectSpecified("aspect-ratio", "16 auto", "auto 16 / 1");
     try expectSpecified("aspect-ratio", "auto 4 / 3", "auto 4 / 3");

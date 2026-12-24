@@ -504,6 +504,10 @@ pub const Out = struct {
         // a text by as Chrome 159 does: from the page's sheets too.
         const spacing = trim.valueOf(s);
         if (spacing != if (parent) |q| trim.valueOf(q) else .normal) try o.writeKeyword("text-spacing-trim", @tagName(spacing));
+        // `text-shadow` (since 1.73), which svg.datatype 1.25 paints a
+        // text's shadows by as Chrome 159 does.
+        const shadows = shadowsOf(s);
+        if (!sameShadows(shadows, if (parent) |q| shadowsOf(q) else &.{})) try o.textShadows(shadows);
         if (root) {
             // Its user units zoomed by svg.datatype (since 1.64; a group
             // scaled by it before), its viewport's percentages theirs.
@@ -595,6 +599,17 @@ pub const Out = struct {
     fn writeNumber(o: *Out, name: []const u8, v: f32) Error!void {
         try o.property(name);
         try o.print("{d}", .{v});
+    }
+
+    /// `text-shadow`: each shadow's colour, offsets and blur (1.73).
+    fn textShadows(o: *Out, list: []const css.Shadow) Error!void {
+        try o.property("text-shadow");
+        if (list.len == 0) return o.raw("none");
+        for (list, 0..) |sh, i| {
+            if (i > 0) try o.raw(",");
+            if (sh.colour.current) try o.raw("currentcolor") else try o.writeColour(sh.colour);
+            try o.print(" {d}px {d}px {d}px", .{ sh.x, sh.y, sh.blur });
+        }
     }
 
     fn colourOf(o: *Out, name: []const u8, c: css.Colour) Error!void {
@@ -2421,4 +2436,18 @@ test "numbers written in full however long they are (1.55): a matrix of six floa
     try std.testing.expectEqualStrings("xmatrix(" ++ one ++ "," ++ one ++ "," ++ one ++ "," ++ one ++ "," ++ one ++ "," ++ one ++ ")", o.bytes.items());
     try o.print("{d}%", .{@as(f64, 1e-300)});
     try std.testing.expect(std.mem.endsWith(u8, o.bytes.items(), "1%") and o.bytes.len > 300);
+}
+
+/// A style's `text-shadow` list (`Out.textShadows`).
+fn shadowsOf(s: *const css.Style) []const css.Shadow {
+    const e = s.effects;
+    return if (e.text_shadows) |list| list[0..e.text_shadow_count] else &.{};
+}
+
+fn sameShadows(a: []const css.Shadow, b: []const css.Shadow) bool {
+    if (a.len != b.len) return false;
+    for (a, b) |x, y| {
+        if (!std.meta.eql(x, y)) return false;
+    }
+    return true;
 }

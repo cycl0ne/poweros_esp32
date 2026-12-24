@@ -3094,12 +3094,15 @@ fn partOf(display: css.Display) box_mod.Part {
 /// White space alone that is no content of a table's (CSS Tables 3's
 /// 3.9.1), dropped from `box`'s children: in a table's own part - a
 /// table box, a row group, a row (`tabular`) - between its parts or at
-/// its ends, elsewhere between two parts of a table.
+/// its ends, elsewhere between two parts of a table. In a table's own
+/// part white space kept by `white-space` goes too, as Blink gives text
+/// of white space alone no box there (`CanHaveWhitespaceChildren`;
+/// since 1.73).
 fn dropSpaces(box: *Box, tabular: bool) void {
     var before: ?*Box = null;
     var at = box.first;
     while (at) |x| {
-        if (!isCollapsibleSpace(x)) {
+        if (!droppableSpace(x, tabular)) {
             before = x;
             at = x.next;
             continue;
@@ -3107,7 +3110,7 @@ fn dropSpaces(box: *Box, tabular: bool) void {
         // A run of white space, and what is after it.
         var end = x;
         while (end.next) |n| {
-            if (!isCollapsibleSpace(n)) break;
+            if (!droppableSpace(n, tabular)) break;
             end = n;
         }
         const after = end.next;
@@ -3121,6 +3124,10 @@ fn dropSpaces(box: *Box, tabular: bool) void {
         }
         at = after;
     }
+}
+
+fn droppableSpace(box: *const Box, tabular: bool) bool {
+    return if (tabular) isSpaceText(box) else isCollapsibleSpace(box);
 }
 
 /// The box a `display` makes.

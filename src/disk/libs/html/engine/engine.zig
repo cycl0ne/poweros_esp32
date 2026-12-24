@@ -35,6 +35,7 @@ pub const page = @import("page/page.zig");
 pub const page_seam = @import("page/seam.zig");
 pub const page_box = @import("page/box.zig");
 pub const page_paint = @import("page/paint.zig");
+pub const page_ink = @import("page/ink.zig");
 pub const page_fx = @import("page/fx.zig");
 pub const page_space = @import("page/space.zig");
 /// WebVTT files read (since 1.58), a page's films and sounds, and the
@@ -148,6 +149,7 @@ test {
     _ = @import("tests/ruby_overhang.zig");
     _ = @import("tests/ruby_rb.zig");
     _ = @import("tests/ruby_tabs.zig");
+    _ = @import("tests/decor.zig");
     _ = @import("tests/justify_cjk.zig");
     _ = @import("tests/text_justify.zig");
     _ = @import("tests/text_box_trim.zig");
@@ -155,8 +157,18 @@ test {
     _ = @import("tests/review34b.zig");
     _ = @import("tests/anchor_position.zig");
     _ = @import("tests/gap_decorations.zig");
+    _ = @import("tests/boxtrim.zig");
     _ = @import("tests/review34c.zig");
     _ = @import("tests/text_around_unseen.zig");
+    _ = @import("tests/shapes.zig");
+    _ = @import("tests/review35a.zig");
+    _ = @import("tests/review35b.zig");
+    _ = @import("tests/review35c.zig");
+    _ = @import("tests/review35d.zig");
+    _ = @import("tests/review35e.zig");
+    _ = @import("tests/review35f.zig");
+    _ = @import("tests/review35g.zig");
+    _ = @import("tests/review35h.zig");
     _ = @import("tests/text_column_around.zig");
     _ = @import("tests/justify_order.zig");
     _ = @import("tests/justify_hyphen.zig");

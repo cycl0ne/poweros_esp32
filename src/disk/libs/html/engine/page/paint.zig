@@ -87,6 +87,8 @@ const controls = @import("controls.zig");
 const svg_space = @import("svg_space.zig");
 const svg_filter = @import("svg_filter.zig");
 const inline_svg = @import("inline_svg.zig");
+const justify = @import("justify.zig");
+const utf8 = @import("sdk").utility.utf8;
 
 const Box = box_mod.Box;
 const Error = memory_mod.Error;
@@ -205,7 +207,8 @@ pub const Item = struct {
     /// marker's.
     lines: ?*const box_mod.Lines = null,
     fragment: u32 = 0,
-    /// A thumb's bar is the vertical one.
+    /// A thumb's bar is the vertical one; a `rect`'s `pieces` run down
+    /// it.
     vertical: bool = false,
     /// A text read from right to left: drawn so, from its right end,
     /// and its places counted from there.
@@ -247,7 +250,20 @@ pub const Item = struct {
     /// (`.sideways_left`) and not read from right to left
     /// (`columnPoint`).
     column: u8 = 0,
+    /// A `rect` drawn only in pieces of it: a text decoration's line
+    /// cut for the ink of its text (`text-decoration-skip-ink`, since
+    /// 1.73) - the effects' pieces (`fx.Store.pieces`) from
+    /// `pieces[0]`, `pieces[1]` of them, from `x` across - from `y`
+    /// down where it is `vertical` -, in 64ths. All of it for none.
+    pieces: [2]u32 = .{ 0, 0 },
 };
+
+/// The pieces a `rect` is drawn in (`Item.pieces`), from its `x` - its
+/// `y` where it is `vertical` -: none where it is drawn whole.
+pub fn piecesOf(store: *const fx_mod.Store, item: *const Item) []const [2]i32 {
+    if (item.kind != .rect) return &.{};
+    return store.piecesOf(item.pieces);
+}
 
 /// Where a text set down a column (`Item.column`) begins: the point
 /// graphics.library 0.65 draws it from with `RPTAG_TextOrientation` -
@@ -739,8 +755,8 @@ const Rects = struct {
 /// `clip`: what it holds from its corner (`fx.Group.ink`), transformed -
 /// and as far as it landed before, where it moves (`fx.Group.swept`);
 /// null where not known.
-fn landingOf(g: fx_mod.Group, item: *const Item, range: ?[4]i32, clip: Reach) Reach {
-    var at = fx_mod.landed(g) orelse return null;
+fn landingOf(g: *const fx_mod.Group, item: *const Item, range: ?[4]i32, clip: Reach) Reach {
+    var at = fx_mod.landed(g.*) orelse return null;
     if (g.swept) |s| at = .{ @min(at[0], s[0]), @min(at[1], s[1]), @max(at[2], s[2]), @max(at[3], s[3]) };
     const cx = fx_mod.pixels(item.x);
     const cy = fx_mod.pixels(item.y);
@@ -1027,16 +1043,19 @@ fn layersWith(items: []const Item, fx: *const fx_mod.Store, size: [2]i32, port: 
                 } else if (clip_depth > 0) clip_depth -= 1;
             },
             .group => {
-                const g: fx_mod.Group = switch (fx.effects.items()[item.effect]) {
-                    .group => |it| it,
-                    else => .{ .ink = null, .opacity = 0 },
+                // Read where it is kept: a copy of a group would grow
+                // this frame past 4 KB.
+                const none = fx_mod.Group{ .ink = null, .opacity = 0 };
+                const g: *const fx_mod.Group = switch (fx.effects.items()[item.effect]) {
+                    .group => |*it| it,
+                    else => &none,
                 };
                 const spreading = g.matrix != null or g.seen != null or g.space != 0 or g.filters[1] > 0;
                 // One that blends with what is under it, or filters that:
                 // in the page's part alone, as far round as it reads.
                 const reads = g.blend != vector.BLEND_NORMAL or g.backdrop[1] > 0;
                 if (reads) {
-                    layers.reach = @max(layers.reach, fx_mod.backdropReach(fx, g));
+                    layers.reach = @max(layers.reach, fx_mod.backdropReach(fx, g.*));
                     // Where it lands: anywhere in a group that moves, or
                     // moves or spreads what it holds.
                     const spread = group_beyond > 0 or moving_depth > 0 or for (group_stack[0..group_depth]) |o| {
@@ -1065,7 +1084,7 @@ fn layersWith(items: []const Item, fx: *const fx_mod.Store, size: [2]i32, port: 
                 // On a page that blends, a group that holds what blends
                 // is a layer of its own: that blends with what it holds
                 // alone.
-                const doing = !fx_mod.drawnBare(g, fx.backdrops);
+                const doing = !fx_mod.drawnBare(g.*, fx.backdrops);
                 var open = Open{ .doing = doing, .above = false, .lands = null, .spreads = spreading };
                 // In one that moves: with it.
                 if (moving_depth > 0) {
@@ -2047,6 +2066,43 @@ pub fn clipArea(box: *const Box, x: i32, y: i32) Area {
     return a;
 }
 
+/// Whether a point (`x`, `y`) - in 64ths from `box`'s border box's
+/// corner - is where Blink's `NodeAtPoint` finds the box (`inner`
+/// false) or what it holds where it cuts it off (`inner`): within its
+/// border shape's outer edge, or inner (`ComputeBorderShapeOuterPath`,
+/// `...InnerClipPath`); else within its border box, or padding box,
+/// its corners rounded (`HitTestClippedOutByBorder`,
+/// `PixelSnappedContouredInnerBorder`). Everywhere for a box with
+/// neither (since 1.73).
+pub fn inBorder(layout: *flow.Layout, memory: Memory, box: *const Box, x: i32, y: i32, inner: bool) bool {
+    const st = box.style;
+    var any = false;
+    for (st.edges.radius) |r| any = any or !(isNothing(r.horizontal) or isNothing(r.vertical));
+    const shaped = layout.border_shape and st.effects.border_shape.count > 0;
+    if (!any and !shaped) return true;
+    return borderHolds(layout, memory, box, x, y, inner) catch true;
+}
+
+/// `inBorder`'s shapes, laid as the painter lays them on a store of
+/// their own, kept out of the frames of what calls it.
+noinline fn borderHolds(layout: *flow.Layout, memory: Memory, box: *const Box, x: i32, y: i32, inner: bool) Error!bool {
+    var store: fx_mod.Store = .{};
+    defer store.deinit(memory);
+    var list: List(Item) = .{};
+    defer list.deinit(memory);
+    var p = Painter{ .memory = memory, .layout = layout, .list = &list, .fx = &store };
+    const own = Area{ .x = 0, .y = 0, .width = box.width, .height = box.height };
+    const px = toPx(x);
+    const py = toPx(y);
+    if (p.borderShapeOf(box, box.style)) |bs| {
+        const set = try p.shapeSet(&store, box, box.style, bs, own, 0, 0) orelse return true;
+        const clip = try fx_mod.regionClip(memory, &store, if (inner) set.inner() else set.outer());
+        return fx_mod.clipHolds(clip, &store, px, py);
+    }
+    const r = p.roundOf(box, box.style, own, all_sides, false) orelse return true;
+    return fx_mod.roundHolds(r.of(if (inner) .padding_box else .border_box), px, py);
+}
+
 pub const List_ = List(Item);
 
 /// What paints a page into a list.
@@ -2111,6 +2167,13 @@ const Lengths = struct {
         return toPx(l.layout.length(value, seam.fromPx(basis)));
     }
 };
+
+/// The box round two boxes.
+fn unite(a: Area, b: Area) Area {
+    const x = @min(a.x, b.x);
+    const y = @min(a.y, b.y);
+    return .{ .x = x, .y = y, .width = @max(a.x +| a.width, b.x +| b.width) -| x, .height = @max(a.y +| a.height, b.y +| b.height) -| y };
+}
 
 /// 64ths in pixels.
 fn toPx(v: i32) f32 {
@@ -2560,6 +2623,18 @@ pub const Painter = struct {
     /// While a text set down a column is painted: where it is, for the
     /// lines its decorations draw beside it (`columnLines`, since 1.29).
     column_run: ?ColumnRun = null,
+    /// The piece of text whose lines `decorations` is drawing, where its
+    /// decorating boxes may inset them (`text-decoration-inset`, since
+    /// 1.73): its block's lines and its fragment there.
+    deco_at: ?DecoAt = null,
+    /// Which of a text's decorations are drawn (`decorationLines`): as
+    /// Blink's `TextFragmentPainter` paints them, its underlines and
+    /// overlines before its glyphs and its lines through after them.
+    deco_pass: enum { all, under, through } = .all,
+    /// The baseline the underline of the decorating box being drawn is
+    /// drawn from, where it is not the text's own
+    /// (`decoratingBaseline`).
+    under_baseline: ?i32 = null,
     /// The boxes with an outline painted so far in the stacking context
     /// - or box painted whole - being painted, drawn over its content
     /// (`drawOutlines`).
@@ -2589,6 +2664,23 @@ pub const Painter = struct {
     /// The block whose lines are being painted, its border box's corner:
     /// what an inline box's text is found in.
     line_block: ?LineBlock = null,
+    /// While the background of a box with a border shape is painted
+    /// (`shapedBox`, since 1.73): its layers all over its border box,
+    /// whatever their `background-clip` - but `border-area` -, its
+    /// corners' radii not drawn.
+    shaped_bg: bool = false,
+    /// And where it is clipped to the area its border shape draws
+    /// (`border-area`): the box round that and its border box, which its
+    /// layers are painted over (Blink's `PaintFillLayerBorderAreaFillBox`).
+    shaped_paint: ?Area = null,
+    /// What a box with a border shape draws of its border, kept while
+    /// its background is painted: what `background-clip: border-area`
+    /// clips to then (`areaCoverage`).
+    shaped_border: ?ShapedBorder = null,
+    /// While a box's border is painted as what `background-clip:
+    /// border-area` clips to (`areaCoverage`, since 1.73): in black,
+    /// whatever its colours - transparent ones too -, its picture not.
+    border_mask: bool = false,
     /// The system's accent colour (`AccentColor`): what a field's marks
     /// are drawn in where its `accent-color` is `auto`.
     accent: u32 = 0xFF0075FF,
@@ -2640,6 +2732,7 @@ pub const Painter = struct {
     met_skipped: bool = false,
 
     const Bare = struct { box: *const Box, first: bool };
+    const ShapedBorder = struct { shaped: fx_mod.Shaped, reach: [4]f32, gx: i32, gy: i32 };
     const Spaced = struct { style: *const css.Style, spacing: seam.Spacing };
 
     pub fn deinit(p: *Painter) void {
@@ -2815,6 +2908,11 @@ pub const Painter = struct {
         // `inset`: inside the border box by its width.
         const offset = if (e.outline_offset_inset) -width else seam.fromPx(e.outline_offset);
         const kind = fx_mod.effective(lineStroke(e.outline_style), wholePx(width));
+        // Along a border shape where it is solid or double, as Chrome 159
+        // draws it; its other styles around the border box as ever.
+        if (e.outline_style == .solid or e.outline_style == .double) {
+            if (p.borderShapeOf(o.box, o.style)) |bs| return p.shapedOutline(o, bs, colour, @round(toPx(width)), @round(toPx(offset)), e.outline_style == .double);
+        }
         const plain = kind == .solid or kind == .double;
         if (p.roundOf(o.box, o.style, o.area, all_sides, !plain)) |r| {
             const outer = r.outer.spread(toPx(offset +| width));
@@ -2891,6 +2989,14 @@ pub const Painter = struct {
         // `inset`: all of it, the white too, within the border box.
         if (e.outline_offset_inset) offset = -2;
         const halo: u32 = if (lightColour(colour)) 0xFF101010 else 0xFFFFFFFF;
+        // Along a border shape's outer edge, as Chrome 159 draws it
+        // (since 1.73).
+        if (p.borderShapeOf(o.box, st)) |bs| {
+            const set = try p.shapeSet(p.fx.?, o.box, st, bs, o.area, fx_mod.pixels(o.area.x) * seam.unit, fx_mod.pixels(o.area.y) * seam.unit) orelse return;
+            try p.shapedBand(o, set, offset + 2, offset + 1, halo);
+            try p.shapedBand(o, set, offset + 1, offset - 1, colour);
+            return;
+        }
         const r = p.roundOf(o.box, st, o.area, all_sides, true) orelse {
             // No effects: the two bands square.
             const at = seam.fromPx(offset);
@@ -3501,6 +3607,11 @@ pub const Painter = struct {
         const own = cut.area;
         // Its shadows: those outside under all, those inset over its
         // background (CSS Backgrounds 3 §7.1).
+        // A border shape (since 1.73): all of it along the shape, but on
+        // a box broken across lines or columns.
+        if (p.borderShapeOf(box, st)) |bs| {
+            if (sides[top] and sides[right] and sides[bottom] and sides[left] and cut.hole == null) return p.shapedBox(box, st, bs, own, whole orelse own);
+        }
         const shadows = p.fx != null and st.effects.box_shadow_count > 0;
         if (shadows) try p.boxShadows(box, st, own, sides, false);
         // A checkbox, a radio button and a range drawn as the system
@@ -3544,7 +3655,7 @@ pub const Painter = struct {
         const y = own.y;
         const w = own.width;
         const h = own.height;
-        if (try p.borderImage(box, st, own, sides, whole orelse own)) return;
+        if (!p.border_mask and try p.borderImage(box, st, own, sides, whole orelse own)) return;
         // No border on any side: none to draw, square or round.
         const b = box.border;
         if (b[top] == 0 and b[right] == 0 and b[bottom] == 0 and b[left] == 0) return;
@@ -3553,7 +3664,7 @@ pub const Painter = struct {
         var plain = true;
         var first: ?u32 = null;
         for (0..4) |side| {
-            pens[side] = borderPen(box, st, side);
+            pens[side] = if (p.border_mask) 0xFF000000 else borderPen(box, st, side);
             if (!sides[side] or b[side] == 0) continue;
             if (lineStroke(e.border_style[side]) != .solid) plain = false;
             if (first) |f| {
@@ -3584,12 +3695,406 @@ pub const Painter = struct {
         }
     }
 
+    /// A box's rounded border box as its background is clipped to it:
+    /// where its border hides the background's edge all round - each
+    /// side there, opaque, neither dotted nor dashed -, in from its edge by
+    /// half the borders' widths, a sixth where one is double, as Blink
+    /// shrinks it so that the two edges' antialiasing does not show
+    /// through (`kBackgroundBleedShrinkBackground`; since 1.73). Only a
+    /// box with rounded corners, as Blink's, and none with a border
+    /// image, which Blink's `BorderObscuresBackgroundEdge` takes as
+    /// hiding nothing.
+    fn bleedShrunk(box: *const Box, st: *const css.Style, rounded: ?Rounded, sides: [4]bool) ?Rounded {
+        var r = rounded orelse return null;
+        if (r.outer.isSquare()) return r;
+        if (st.effects.border_image.source.kind != .none) return r;
+        const e = st.edges;
+        var fraction: f32 = 0.5;
+        for (0..4) |side| {
+            // A side a fragment leaves out has no edge, as Blink's.
+            if (r.border[side] <= 0 or !sides[side]) return r;
+            switch (e.border_style[side]) {
+                .none, .hidden, .dotted, .dashed => return r,
+                .double => fraction = 1.0 / 6.0,
+                else => {},
+            }
+            if (borderPen(box, st, side) >> 24 != 0xFF) return r;
+        }
+        var inset: [4]f32 = undefined;
+        for (&inset, r.border) |*v, b| v.* = b * fraction;
+        r.outer = r.outer.inner(inset);
+        for (&r.border, inset) |*b, v| b.* -= v;
+        return r;
+    }
+
+    // --- border shapes (CSS Borders 4's `border-shape`, since 1.73) ---
+
+    /// A box's `border-shape` where css.library keeps it, the painter
+    /// draws effects and the box is no inline box's part nor anonymous;
+    /// null where it has none.
+    fn borderShapeOf(p: *const Painter, box: *const Box, st: *const css.Style) ?*const css.BorderShape {
+        if (p.fx == null or !p.layout.border_shape) return null;
+        if (box.flags.anonymous or box.kind == .@"inline") return null;
+        const bs = &st.effects.border_shape;
+        if (bs.count == 0 or bs.count > 2 or bs.shapes[0].kind != .shape) return null;
+        if (bs.count == 2 and bs.shapes[1].kind != .shape) return null;
+        return bs;
+    }
+
+    /// The box shape `i` of a border shape is on, of the border box
+    /// `own`: the one written after it, else - as Chrome 159 has it - for
+    /// one shape the box halfway between the border box and the padding
+    /// box (`half-border-box`), for two the border box and the padding
+    /// box.
+    fn shapeArea(box: *const Box, bs: *const css.BorderShape, i: usize, own: Area) Area {
+        const c = bs.shapes[i];
+        var a = own;
+        var inset = [4]i32{ 0, 0, 0, 0 };
+        if (!c.box_given and bs.count == 1) {
+            for (&inset, box.border) |*v, b| v.* = @divTrunc(b, 2);
+        } else {
+            const g: css.GeometryBox = if (c.box_given) c.box else if (i == 1) .padding_box else .border_box;
+            switch (g) {
+                .margin_box => for (&inset, box.margin) |*v, m| {
+                    v.* = -m;
+                },
+                .padding_box => inset = box.border,
+                .content_box, .fill_box => for (&inset, box.border, box.padding) |*v, b, pd| {
+                    v.* = b +| pd;
+                },
+                else => {},
+            }
+        }
+        a.x +|= inset[left];
+        a.y +|= inset[top];
+        a.width = @max(0, a.width -| inset[left] -| inset[right]);
+        a.height = @max(0, a.height -| inset[top] -| inset[bottom]);
+        return a;
+    }
+
+    /// A basic shape laid on `a`, from (`gx`, `gy`), in pixels, as a
+    /// clip-path's is (`clipPathOf`); null for one not taken.
+    fn shapeClip(p: *Painter, store: *fx_mod.Store, box: *const Box, so: css.ShapeOutside, a: Area, gx: i32, gy: i32) Error!?fx_mod.ClipShape {
+        const px = struct {
+            fn of(v: i32, from: i32) f32 {
+                return toPx(v - from);
+            }
+        }.of;
+        if (so.kind == .path or so.kind == .shape) {
+            const start: u32 = @intCast(store.texts.len);
+            var scale: f32 = box.zoom;
+            if (so.kind == .path) {
+                try store.texts.appendSlice(p.memory, mem.span(so.path orelse return null));
+            } else {
+                const room = p.memory.alloc(u8, 8192) orelse return error.OutOfMemory;
+                defer p.memory.free(u8, room);
+                const data = motion.commandsOutline(p.layout, so, .{ .x = 0, .y = 0, .width = toPx(a.width), .height = toPx(a.height) }, room) orelse return null;
+                try store.texts.appendSlice(p.memory, data.text);
+                scale = 1;
+            }
+            const length: u32 = @intCast(store.texts.len - start);
+            const x0 = px(a.x, gx);
+            const y0 = px(a.y, gy);
+            const w = toPx(a.width);
+            const h = toPx(a.height);
+            // Its reach unknown till it is drawn: its box's thrice over.
+            return .{ .kind = .path, .text = .{ start, length }, .scale = scale, .cx = x0, .cy = y0, .evenodd = so.fill_rule == .evenodd, .bounds = .{ x0 - w, y0 - h, 3 * w, 3 * h } };
+        }
+        const ref = [4]i32{ a.x, a.y, a.x +| a.width, a.y +| a.height };
+        const s = shape_mod.shapeIn(p.layout, box, so, .border_box, ref, ref) orelse return null;
+        switch (s.kind) {
+            .rect => {
+                var radii: fx_mod.Corners = undefined;
+                for (&radii, s.radii) |*r, given| r.* = .{ toPx(given[0]), toPx(given[1]) };
+                const round = (fx_mod.Round{ .x = px(s.rect[0], gx), .y = px(s.rect[1], gy), .width = @max(0, toPx(s.rect[2] - s.rect[0])), .height = @max(0, toPx(s.rect[3] - s.rect[1])), .radii = radii }).fitted();
+                return .{ .kind = .round, .round = round, .bounds = .{ round.x, round.y, round.width, round.height } };
+            },
+            .ellipse => {
+                const cx = px(s.cx, gx);
+                const cy = px(s.cy, gy);
+                const rx = toPx(s.rx);
+                const ry = toPx(s.ry);
+                return .{ .kind = .ellipse, .cx = cx, .cy = cy, .rx = rx, .ry = ry, .bounds = .{ cx - rx, cy - ry, 2 * rx, 2 * ry } };
+            },
+            .polygon => {
+                const start: u32 = @intCast(store.points.len);
+                var lo = [2]f32{ 0, 0 };
+                var hi = [2]f32{ 0, 0 };
+                for (s.points, 0..) |q, k| {
+                    const at = [2]f32{ px(q[0], gx), px(q[1], gy) };
+                    try store.points.append(p.memory, at);
+                    lo = if (k == 0) at else .{ @min(lo[0], at[0]), @min(lo[1], at[1]) };
+                    hi = if (k == 0) at else .{ @max(hi[0], at[0]), @max(hi[1], at[1]) };
+                }
+                return .{ .kind = .polygon, .points = .{ start, @intCast(s.points.len) }, .evenodd = so.fill_rule == .evenodd, .bounds = .{ lo[0], lo[1], hi[0] - lo[0], hi[1] - lo[1] } };
+            },
+        }
+    }
+
+    /// The border side a border shape takes its stroke from, as Blink's
+    /// `RelevantSideForBorderShape`: the first of block-start,
+    /// inline-start, block-end and inline-end whose style is not `none`,
+    /// else block-start.
+    fn shapeSide(st: *const css.Style) usize {
+        const t = st.text;
+        const rtl = t.direction == .rtl;
+        const order: [4]usize = switch (t.writing_mode) {
+            .horizontal_tb => .{ top, if (rtl) right else left, bottom, if (rtl) left else right },
+            .vertical_rl, .sideways_rl => .{ right, if (rtl) bottom else top, left, if (rtl) top else bottom },
+            .vertical_lr => .{ left, if (rtl) bottom else top, right, if (rtl) top else bottom },
+            .sideways_lr => .{ left, if (rtl) top else bottom, right, if (rtl) bottom else top },
+        };
+        for (order) |side| if (st.edges.border_style[side] != .none) return side;
+        return order[0];
+    }
+
+    /// A border shape's regions (`fx.Region`): its first shape as it is,
+    /// and its second where it has one; the stroke the first is drawn
+    /// with where it has not, its width and colour those of the side
+    /// `shapeSide` names.
+    const ShapeSet = struct {
+        base: fx_mod.Region,
+        second: ?fx_mod.Region,
+        stroke: f32,
+        pen: u32,
+        style: css.BorderStyle,
+
+        /// Blink's `OuterPathWithOffset`: the outer edge grown by `e`.
+        fn offset(set: ShapeSet, e: f32) fx_mod.Region {
+            var r = set.base;
+            r.extent = e + if (set.second == null) set.stroke / 2 else 0;
+            return r;
+        }
+
+        /// The border's outer edge (Blink's `OuterPath`).
+        fn outer(set: ShapeSet) fx_mod.Region {
+            return set.offset(0);
+        }
+
+        /// Its inner edge (`InnerPath`).
+        fn inner(set: ShapeSet) fx_mod.Region {
+            if (set.second) |r| return r;
+            var r = set.base;
+            r.extent = -set.stroke / 2;
+            return r;
+        }
+    };
+
+    fn regionOf(so: css.ShapeOutside, shape: fx_mod.ClipShape, store: *const fx_mod.Store) fx_mod.Region {
+        var r = fx_mod.Region{ .shape = shape };
+        // Lines alone: miters as long as they come (Blink's
+        // `kBorderShapePolygonMiterLimit`); a polygon rounded, round
+        // joins.
+        const straight = switch (shape.kind) {
+            .polygon => true,
+            .round => shape.round.isSquare(),
+            .ellipse => false,
+            .path => fx_mod.linesOnly(store.texts.items()[shape.text[0]..][0..shape.text[1]]),
+        };
+        if (straight) r.miter = 1e10;
+        if (so.kind == .polygon and (so.lengths[0].px != 0 or so.lengths[0].percent != 0)) r.round_join = true;
+        return r;
+    }
+
+    fn shapeSet(p: *Painter, store: *fx_mod.Store, box: *const Box, st: *const css.Style, bs: *const css.BorderShape, own: Area, gx: i32, gy: i32) Error!?ShapeSet {
+        const first = bs.shapes[0].shape;
+        const a0 = shapeArea(box, bs, 0, own);
+        const s0 = try p.shapeClip(store, box, first, a0, gx, gy) orelse return null;
+        var second: ?fx_mod.Region = null;
+        if (bs.count == 2) {
+            const so = bs.shapes[1].shape;
+            const s1 = try p.shapeClip(store, box, so, shapeArea(box, bs, 1, own), gx, gy) orelse return null;
+            second = regionOf(so, s1, store);
+        }
+        const side = shapeSide(st);
+        return .{
+            .base = regionOf(first, s0, store),
+            .second = second,
+            .stroke = @round(toPx(box.border[side])),
+            .pen = borderPen(box, st, side),
+            .style = st.edges.border_style[side],
+        };
+    }
+
+    /// A region kept: its index in the store.
+    fn keepRegion(p: *Painter, store: *fx_mod.Store, r: fx_mod.Region) Error!u32 {
+        try store.regions.append(p.memory, r);
+        return @intCast(store.regions.len - 1);
+    }
+
+    /// What a border shape draws (`fx.Shaped`) as an item of `box`, its
+    /// regions from (`gx`, `gy`), as far as `reach` (from there, in
+    /// pixels: left, top, right, bottom) and the blur reach.
+    fn addShaped(p: *Painter, store: *fx_mod.Store, box: *const Box, sh: fx_mod.Shaped, reach: [4]f32, gx: i32, gy: i32) Error!void {
+        var shaped = sh;
+        const grow = fx_mod.blurReach(sh.blur) + 1;
+        const lo = [2]f32{ @min(reach[0], reach[0] + sh.dx) - grow, @min(reach[1], reach[1] + sh.dy) - grow };
+        const hi = [2]f32{ @max(reach[2], reach[2] + sh.dx) + grow, @max(reach[3], reach[3] + sh.dy) + grow };
+        const l: i32 = @intFromFloat(@floor(std.math.clamp(lo[0], -1e5, 1e5)));
+        const t: i32 = @intFromFloat(@floor(std.math.clamp(lo[1], -1e5, 1e5)));
+        const r: i32 = @intFromFloat(@ceil(std.math.clamp(hi[0], -1e5, 1e5)));
+        const b: i32 = @intFromFloat(@ceil(std.math.clamp(hi[1], -1e5, 1e5)));
+        if (r <= l or b <= t) return;
+        shaped.at = .{ @floatFromInt(-l), @floatFromInt(-t) };
+        const index = try store.add(p.memory, .{ .shaped = shaped });
+        try p.add(.{ .kind = .effect, .box = box, .x = gx +| l *| seam.unit, .y = gy +| t *| seam.unit, .width = (r - l) *| seam.unit, .height = (b - t) *| seam.unit, .effect = index, .ink = true });
+    }
+
+    /// A box with a border shape decorated (CSS Borders 4's 3.4, as
+    /// Chrome 159 paints it, Blink's `BorderShapePainter`): its shadows
+    /// outside along the outer edge, its background within it - within
+    /// the inner edge for `padding-box` and `content-box` -, its inset
+    /// shadows within the inner edge, and its border: the room between
+    /// its two shapes, or its one shape stroked as wide as its border.
+    /// Its corners' radii and shapes and its border image are not drawn.
+    fn shapedBox(p: *Painter, box: *const Box, st: *const css.Style, bs: *const css.BorderShape, own: Area, whole: Area) Error!void {
+        const store = p.fx.?;
+        const gx = fx_mod.pixels(own.x) * seam.unit;
+        const gy = fx_mod.pixels(own.y) * seam.unit;
+        const set = try p.shapeSet(store, box, st, bs, own, gx, gy) orelse return;
+        const outer = set.outer();
+        const inner = set.inner();
+        const outer_at = try p.keepRegion(store, outer);
+        const inner_at = try p.keepRegion(store, inner);
+        // What its border draws: the room between its two shapes, or its
+        // one stroked.
+        var border: ?ShapedBorder = null;
+        if (set.second != null) {
+            border = .{ .shaped = .{ .plus = try p.keepRegion(store, set.base), .minus = inner_at, .pen = set.pen }, .reach = set.base.reach(), .gx = gx, .gy = gy };
+        } else if (set.stroke > 0) {
+            border = .{ .shaped = .{ .plus = try p.keepRegion(store, set.base), .stroke = set.stroke, .pen = set.pen }, .reach = outer.reach(), .gx = gx, .gy = gy };
+        }
+        // Its shadows outside, the last under the others.
+        if (st.effects.box_shadows) |list| {
+            var i = st.effects.box_shadow_count;
+            while (i > 0) {
+                i -= 1;
+                const sd = list[i];
+                if (sd.inset) continue;
+                const colour = colourOf(st, sd.colour);
+                if (colour >> 24 == 0) continue;
+                const spread = set.offset(sd.spread);
+                const at = try p.keepRegion(store, spread);
+                try p.addShaped(store, box, .{ .plus = at, .outside = outer_at, .pen = colour, .blur = @max(0, sd.blur), .dx = sd.x, .dy = sd.y }, spread.reach(), gx, gy);
+            }
+        }
+        // The background within its shape - its second where it has two
+        // -, as Chrome 159 clips it, whatever its `background-clip`
+        // names (Blink's background painting with
+        // `BorderShapeRenderingAdjustments` off); a layer clipped to
+        // the area its border draws (`border-area`) by that alone.
+        if (p.canvas_from != box and hasBackground(st)) {
+            const layers = @max(1, st.background.image_count);
+            const area = p.layerClip(st, null, layers - 1) == .area;
+            const edge = if (set.second) |r| r else set.base;
+            if (!area) {
+                try p.openPlainGroup(box, own, vector.BLEND_NORMAL);
+                try p.addShaped(store, box, .{ .plus = try p.keepRegion(store, edge), .pen = 0xFF000000 }, edge.reach(), gx, gy);
+                try p.openPlainGroup(box, own, vector.BLEND_SOURCE_IN);
+            }
+            const was_border = p.shaped_border;
+            p.shaped_border = border;
+            defer p.shaped_border = was_border;
+            const was_bg = p.shaped_bg;
+            p.shaped_bg = true;
+            defer p.shaped_bg = was_bg;
+            const was_paint = p.shaped_paint;
+            p.shaped_paint = null;
+            defer p.shaped_paint = was_paint;
+            if (border) |b| if (area) {
+                p.shaped_paint = unite(own, .{
+                    .x = gx +| seam.fromPx(@floor(b.reach[0])),
+                    .y = gy +| seam.fromPx(@floor(b.reach[1])),
+                    .width = seam.fromPx(@ceil(b.reach[2]) - @floor(b.reach[0])),
+                    .height = seam.fromPx(@ceil(b.reach[3]) - @floor(b.reach[1])),
+                });
+            };
+            try p.background(box, st, own, all_sides, whole, null);
+            if (!area) {
+                try p.add(.{ .kind = .ungroup, .box = box, .x = 0, .y = 0 });
+                try p.add(.{ .kind = .ungroup, .box = box, .x = 0, .y = 0 });
+            }
+        }
+        // Its inset shadows within the inner edge: everything but that
+        // edge grown in by the spread.
+        if (st.effects.box_shadows) |list| {
+            var i = st.effects.box_shadow_count;
+            while (i > 0) {
+                i -= 1;
+                const sd = list[i];
+                if (!sd.inset) continue;
+                const colour = colourOf(st, sd.colour);
+                if (colour >> 24 == 0) continue;
+                var hole = inner;
+                hole.extent -= sd.spread;
+                const at = try p.keepRegion(store, hole);
+                try p.addShaped(store, box, .{ .plus = at, .invert = true, .within = inner_at, .pen = colour, .blur = @max(0, sd.blur), .dx = sd.x, .dy = sd.y }, inner.reach(), gx, gy);
+            }
+        }
+        // The border.
+        const b = border orelse return;
+        if (set.pen >> 24 == 0) return;
+        try p.addShaped(store, box, b.shaped, b.reach, gx, gy);
+    }
+
+    /// What a box with a border shape cuts off what it holds at: the
+    /// inner edge of its border (`ShapeSet.inner`), as a link.
+    fn shapedClip(p: *Painter, box: *const Box, bs: *const css.BorderShape, x: i32, y: i32) Error!?Link {
+        const store = p.fx.?;
+        const own = Area{ .x = x, .y = y, .width = box.width, .height = box.height };
+        const gx = fx_mod.pixels(x) * seam.unit;
+        const gy = fx_mod.pixels(y) * seam.unit;
+        const set = try p.shapeSet(store, box, box.style, bs, own, gx, gy) orelse return null;
+        const clip = try fx_mod.regionClip(p.memory, store, set.inner());
+        const index = try store.add(p.memory, .{ .group = .{ .clip_path = clip } });
+        const b = clip.bounds;
+        const reach = unite(.{ .x = gx, .y = gy, .width = box.width, .height = box.height }, .{
+            .x = gx +| seam.fromPx(@floor(@max(-1e5, b[0]))),
+            .y = gy +| seam.fromPx(@floor(@max(-1e5, b[1]))),
+            .width = seam.fromPx(@ceil(@min(1e5, b[2] + 1))),
+            .height = seam.fromPx(@ceil(@min(1e5, b[3] + 1))),
+        });
+        return .{ .box = box, .kind = .shape, .area = reach, .effect = index };
+    }
+
+    /// A box's outline along its border shape (Blink's
+    /// `BorderShapePainter::PaintOutline`): the band from `offset` to
+    /// `offset` and its width out from the outer edge; for `double` its
+    /// outer third and its inner one (`PaintDoubleShapeBand`), where
+    /// they are a pixel wide.
+    fn shapedOutline(p: *Painter, o: Outline, bs: *const css.BorderShape, colour: u32, width: f32, offset: f32, double: bool) Error!void {
+        const store = p.fx.?;
+        const own = o.area;
+        const gx = fx_mod.pixels(own.x) * seam.unit;
+        const gy = fx_mod.pixels(own.y) * seam.unit;
+        const set = try p.shapeSet(store, o.box, o.style, bs, own, gx, gy) orelse return;
+        const w: i32 = @intFromFloat(width);
+        // Blink's `BorderEdge::GetDoubleBorderStripeWidth`.
+        const outer_stripe: f32 = @floatFromInt(@divTrunc(w, 3));
+        const inner_stripe: f32 = @floatFromInt(@divTrunc(w * 2, 3));
+        const bands: [2][2]f32 = .{ .{ offset + width, offset + width - outer_stripe }, .{ offset + width - inner_stripe, offset } };
+        const two = double and outer_stripe > 0 and inner_stripe < width;
+        for (if (two) bands[0..2] else &[1][2]f32{.{ offset + width, offset }}) |band| try p.shapedBand(o, set, band[0], band[1], colour);
+    }
+
+    /// The band of a border shape `set` between `far` and `near` out
+    /// from its outer edge, in `colour` (`focusRing`, since 1.73).
+    fn shapedBand(p: *Painter, o: Outline, set: ShapeSet, far: f32, near: f32, colour: u32) Error!void {
+        const store = p.fx.?;
+        const gx = fx_mod.pixels(o.area.x) * seam.unit;
+        const gy = fx_mod.pixels(o.area.y) * seam.unit;
+        const out = set.offset(far);
+        const far_at = try p.keepRegion(store, out);
+        const near_at = try p.keepRegion(store, set.offset(near));
+        try p.addShaped(store, o.box, .{ .plus = far_at, .minus = near_at, .pen = colour }, out.reach(), gx, gy);
+    }
+
     /// A box's border box with its corners rounded (CSS Backgrounds 3
     /// §5): where it has radii, or for `always`; null where it has none,
     /// or there are no effects. The corners of a part of an inline box
     /// at the sides it lacks are square.
     fn roundOf(p: *Painter, box: *const Box, st: *const css.Style, own: Area, sides: [4]bool, always: bool) ?Rounded {
-        if (p.fx == null) return null;
+        if (p.fx == null or p.shaped_bg) return null;
         var radii: fx_mod.Corners = undefined;
         var any = false;
         // The two sides each corner is between.
@@ -3615,7 +4120,9 @@ pub const Painter = struct {
         var out = Rounded{
             .left = l,
             .top = t,
-            .outer = (fx_mod.Round{ .x = 0, .y = 0, .width = @floatFromInt(@max(0, w)), .height = @floatFromInt(@max(0, h)), .radii = radii }).fitted(),
+            // Its corners' shapes where css.library keeps them (since
+            // 1.73).
+            .outer = (fx_mod.Round{ .x = 0, .y = 0, .width = @floatFromInt(@max(0, w)), .height = @floatFromInt(@max(0, h)), .radii = radii, .shape = if (p.layout.corner_shape) st.edges.corner_shape else .{ 1, 1, 1, 1 } }).fitted(),
             .border = .{ 0, 0, 0, 0 },
             .padding = .{ 0, 0, 0, 0 },
         };
@@ -3672,7 +4179,7 @@ pub const Painter = struct {
         var colours: [4]u32 = undefined;
         var strokes: [4]fx_mod.Stroke = undefined;
         for (&colours, &strokes, 0..) |*c, *k, side| {
-            c.* = if (r.border[side] > 0) borderPen(box, st, side) else 0;
+            c.* = if (r.border[side] == 0) 0 else if (p.border_mask) 0xFF000000 else borderPen(box, st, side);
             k.* = lineStroke(e.border_style[side]);
         }
         try p.addRoundFill(box, r, .{ .outer = r.outer, .inner = r.of(.padding_box), .colours = colours, .strokes = strokes, .border = true });
@@ -3761,7 +4268,9 @@ pub const Painter = struct {
         const backdrop: [2]u32 = if (box.parent == null) .{ 0, 0 } else try p.filtersOf(store, st.effects.backdrop_filters, st.effects.backdrop_filter_count, st);
         const blend = blendOf(st.box.mix_blend_mode);
         // `clip` where no `clip-path` cuts it (1.72).
-        const clip_path = try p.clipPathOf(store, box, x, y) orelse p.clipRectOf(box, x, y);
+        // Not inlined: its path data's room and an SVG clipPath's
+        // outline would grow this frame past 4 KB.
+        const clip_path = try @call(.never_inline, clipPathOf, .{ p, store, box, x, y }) orelse p.clipRectOf(box, x, y);
         const masks = try p.masksOf(store, box, x, y);
         if (opacity >= 1 and matrix == null and placed.seen == null and !placed.turned_away and space_at == 0 and filters[1] == 0 and backdrop[1] == 0 and blend == vector.BLEND_NORMAL and st.box.isolation != .isolate and clip_path == null and masks[1] == 0 and !backdropRoot(st)) return null;
         // What is under it filtered within its border box.
@@ -3901,6 +4410,18 @@ pub const Painter = struct {
     /// of, or a shape not taken yet (`path()`, `shape()`).
     fn clipPathOf(p: *Painter, store: *fx_mod.Store, box: *const Box, x: i32, y: i32) Error!?fx_mod.ClipShape {
         const cp = box.style.effects.clip_path;
+        // An SVG `<clipPath>` of one shape (`motion.clipPathData`; since
+        // 1.73): its path data from the border box's corner, by the
+        // box's zoom.
+        if (cp.kind == .url) {
+            var room: [512]u8 = undefined;
+            const data = @call(.never_inline, motion.clipPathData, .{ box, &room }) orelse return null;
+            const start: u32 = @intCast(store.texts.len);
+            try store.texts.appendSlice(p.memory, data.text);
+            const fx0 = toPx(x - fx_mod.pixels(x) * seam.unit);
+            const fy0 = toPx(y - fx_mod.pixels(y) * seam.unit);
+            return .{ .kind = .path, .text = .{ start, @intCast(data.text.len) }, .scale = box.zoom, .cx = fx0, .cy = fy0, .evenodd = data.evenodd, .bounds = .{ -1e5, -1e5, 2e5, 2e5 } };
+        }
         if (cp.kind != .shape and cp.kind != .box) return null;
         const which: css.ShapeBox = switch (cp.box) {
             .margin_box => .margin_box,
@@ -3910,6 +4431,45 @@ pub const Painter = struct {
         };
         var so = cp.shape;
         if (cp.kind == .box) so = .{ .kind = .box };
+        // `path()` and `shape()` (since 1.73): path data drawn from the
+        // reference box's corner - the border box's but where another is
+        // named -, as Chrome 159 clips to it; path()'s in CSS pixels, by
+        // the box's zoom.
+        if (so.kind == .path or so.kind == .shape) {
+            var at = [2]i32{ x, y };
+            var size = [2]i32{ box.width, box.height };
+            switch (which) {
+                .margin_box => {
+                    at = .{ x -| box.margin[left], y -| box.margin[top] };
+                    size = .{ size[0] +| box.margin[left] +| box.margin[right], size[1] +| box.margin[top] +| box.margin[bottom] };
+                },
+                .padding_box, .content_box => {
+                    at = .{ x +| box.border[left], y +| box.border[top] };
+                    size = .{ size[0] -| box.border[left] -| box.border[right], size[1] -| box.border[top] -| box.border[bottom] };
+                    if (which == .content_box) {
+                        at = .{ at[0] +| box.padding[left], at[1] +| box.padding[top] };
+                        size = .{ size[0] -| box.padding[left] -| box.padding[right], size[1] -| box.padding[top] -| box.padding[bottom] };
+                    }
+                },
+                else => {},
+            }
+            const start: u32 = @intCast(store.texts.len);
+            var scale: f32 = box.zoom;
+            if (so.kind == .path) {
+                try store.texts.appendSlice(p.memory, mem.span(so.path orelse return null));
+            } else {
+                // In memory, not on the stack.
+                const room = p.memory.alloc(u8, 8192) orelse return error.OutOfMemory;
+                defer p.memory.free(u8, room);
+                const data = motion.commandsOutline(p.layout, so, .{ .x = 0, .y = 0, .width = toPx(size[0]), .height = toPx(size[1]) }, room) orelse return null;
+                try store.texts.appendSlice(p.memory, data.text);
+                scale = 1;
+            }
+            const length: u32 = @intCast(store.texts.len - start);
+            const fx0 = toPx(at[0] - fx_mod.pixels(x) * seam.unit);
+            const fy0 = toPx(at[1] - fx_mod.pixels(y) * seam.unit);
+            return .{ .kind = .path, .text = .{ start, length }, .scale = scale, .cx = fx0, .cy = fy0, .evenodd = so.fill_rule == .evenodd, .bounds = .{ -1e5, -1e5, 2e5, 2e5 } };
+        }
         // A drawn foreignObject's `view-box`: its svg's viewport (since
         // 1.61), a box of no edges of that size.
         const s = if (box.foreign != null and cp.box == .view_box)
@@ -3928,7 +4488,23 @@ pub const Painter = struct {
             .rect => {
                 var radii: fx_mod.Corners = undefined;
                 for (&radii, s.radii) |*r, given| r.* = .{ toPx(given[0]), toPx(given[1]) };
-                const round = (fx_mod.Round{ .x = px(s.rect[0], gx), .y = px(s.rect[1], gy), .width = @max(0, toPx(s.rect[2] - s.rect[0])), .height = @max(0, toPx(s.rect[3] - s.rect[1])), .radii = radii }).fitted();
+                var round = (fx_mod.Round{ .x = px(s.rect[0], gx), .y = px(s.rect[1], gy), .width = @max(0, toPx(s.rect[2] - s.rect[0])), .height = @max(0, toPx(s.rect[3] - s.rect[1])), .radii = radii }).fitted();
+                // A box's own border, padding or content box with its
+                // corners' shapes (`corner-shape`; since 1.73), as its
+                // background is clipped to it.
+                if (so.kind == .box and which != .margin_box) {
+                    const own = Area{ .x = x, .y = y, .width = box.width, .height = box.height };
+                    if (p.roundOf(box, box.style, own, .{ true, true, true, true }, false)) |r| {
+                        if (r.outer.isShaped()) {
+                            const visual: css.VisualBox = switch (which) {
+                                .padding_box => .padding_box,
+                                .content_box => .content_box,
+                                else => .border_box,
+                            };
+                            round = r.of(visual).moved(px(x, gx), px(y, gy));
+                        }
+                    }
+                }
                 return .{ .kind = .round, .round = round, .bounds = .{ round.x, round.y, round.width, round.height } };
             },
             .ellipse => {
@@ -4192,8 +4768,13 @@ pub const Painter = struct {
             const local = canvas == null and box.flags.clips and box.flags.scrolls and box.scroll != null and attachmentOf(bg, 0) == .local;
             if (!local) return;
         }
-        const clip_box = itemOf(css.VisualBox, bg.clips, bg.clip_count, layers - 1, .border_box);
-        const rounded = if (canvas == null) p.roundOf(box, style, own, sides, false) else null;
+        const clip_box = p.bgClip(bg, layers - 1);
+        const plain = p.roundOf(box, style, own, sides, false);
+        // A block broken across columns is painted whole within each
+        // column's piece: its parts there leave the sides broken out, as
+        // Blink's fragments do, so it is not shrunk.
+        const broken = if (p.span) |sp| box.kind == .block and (own.y < sp.from or own.y +| own.height > sp.to) else false;
+        const rounded = if (canvas == null) (if (clip_box == .border_box and bg.image_count == 0 and !broken) bleedShrunk(box, style, plain, sides) else plain) else null;
         // Layers that blend (`background-blend-mode`) blend with those
         // under them and the colour, within a group of their own, not
         // with what is under the box (Compositing 1's §6).
@@ -4208,11 +4789,9 @@ pub const Painter = struct {
         // The layers clipped to the text (`background-clip: text`), each
         // run of them one after another in one group laid over the
         // text's glyphs: the colour with them where the bottom layer is.
-        var clipped = false;
-        if (p.textClipped(style, canvas, layers - 1)) {
-            try p.openTextClip(box, own);
-            clipped = true;
-        }
+        // Or to the area its border paints (`border-area`, since 1.73).
+        var clipped = p.layerClip(style, canvas, layers - 1);
+        if (clipped != .none) try p.openLayerClip(clipped, box, style, own, sides, whole);
         // A scroll container's layers `local` to its content (CSS
         // Backgrounds 3's 3.5) are drawn as what it holds is: within its
         // scrollport and its rounded clip, moved as it is scrolled, placed
@@ -4237,19 +4816,28 @@ pub const Painter = struct {
         } else if (rounded) |r| {
             try p.roundFill(box, r, r.of(clip_box), null, .{ colour, colour, colour, colour }, @splat(.solid));
         } else {
-            const under = canvas orelse own.inner(box, sides, clip_box);
+            var under = canvas orelse own.inner(box, sides, clip_box);
+            if (p.shaped_paint) |sp| under = unite(under, sp);
             try p.rect(box, under.x, under.y, under.width, under.height, colour);
         }
         var at: u32 = if (bg.image_count == 0) 0 else layers;
         while (at > 0) {
             at -= 1;
-            const text = p.textClipped(style, canvas, at);
-            if (text != clipped) {
-                if (clipped) try p.closeTextClip(box) else try p.openTextClip(box, own);
-                clipped = text;
-            }
+            const layer_clip = p.layerClip(style, canvas, at);
             const mode = if (blends) blendOf(itemOf(css.BlendMode, e.background_blend_modes, e.background_blend_mode_count, at, .normal)) else vector.BLEND_NORMAL;
-            if (mode != vector.BLEND_NORMAL) try p.openPlainGroup(box, own, mode);
+            // A layer clipped to the area its border paints and blended:
+            // clipped within its blending group, so that what it is
+            // blended with is all below it, as Blink lays the clipped
+            // layer down in its blend mode (`PaintFillLayerBorderAreaFillBox`).
+            const own_clip = layer_clip == .area and mode != vector.BLEND_NORMAL;
+            if (layer_clip != clipped or own_clip) {
+                if (clipped != .none) try p.closeTextClip(box);
+                clipped = .none;
+                if (!own_clip and layer_clip != .none) try p.openLayerClip(layer_clip, box, style, own, sides, whole);
+                if (!own_clip) clipped = layer_clip;
+            }
+            if (mode != vector.BLEND_NORMAL) try p.openPlainGroup(box, p.shaped_paint orelse own, mode);
+            if (own_clip) try p.openLayerClip(layer_clip, box, style, own, sides, whole);
             // The layer's picture: `image-set()`'s choice; the address
             // alone where the effects have none for it.
             var image = itemOf(css.Image, e.background_images, e.background_image_count, at, .{});
@@ -4265,9 +4853,10 @@ pub const Painter = struct {
                 }
                 try p.closeLinks(opened);
             }
+            if (own_clip) try p.closeTextClip(box);
             if (mode != vector.BLEND_NORMAL) try p.add(.{ .kind = .ungroup, .box = box, .x = 0, .y = 0 });
         }
-        if (clipped) try p.closeTextClip(box);
+        if (clipped != .none) try p.closeTextClip(box);
         if (blends) try p.add(.{ .kind = .ungroup, .box = box, .x = 0, .y = 0 });
     }
 
@@ -4288,6 +4877,56 @@ pub const Painter = struct {
         if (p.fx == null or canvas != null) return false;
         const e = style.effects;
         return itemOf(css.BackgroundClip, e.background_clips, e.background_clip_count, i, .border_box) == .text;
+    }
+
+    /// What a background's layer `i` is clipped to beyond its box: its
+    /// text (`textClipped`), the area its border paints (`border-area`,
+    /// where css.library reads it), or nothing more.
+    fn layerClip(p: *const Painter, style: *const css.Style, canvas: ?Area, i: u32) LayerClip {
+        if (p.textClipped(style, canvas, i)) return .text;
+        if (p.fx == null or canvas != null or !p.layout.border_area) return .none;
+        const e = style.effects;
+        return if (itemOf(css.BackgroundClip, e.background_clips, e.background_clip_count, i, .border_box) == .border_area) .area else .none;
+    }
+
+    const LayerClip = enum { none, text, area };
+
+    /// The box a background's layer `i` is clipped to: its
+    /// `background-clip`'s, but the border box while a border shape
+    /// clips it (`shaped_bg`).
+    fn bgClip(p: *const Painter, bg: anytype, i: u32) css.VisualBox {
+        if (p.shaped_bg) return .border_box;
+        return itemOf(css.VisualBox, bg.clips, bg.clip_count, i, .border_box);
+    }
+
+    fn openLayerClip(p: *Painter, mode: LayerClip, box: *const Box, style: *const css.Style, own: Area, sides: [4]bool, whole: Area) Error!void {
+        switch (mode) {
+            .none => {},
+            .text => try p.openTextClip(box, own),
+            .area => {
+                const room = p.shaped_paint orelse own;
+                try p.openPlainGroup(box, room, vector.BLEND_NORMAL);
+                try p.areaCoverage(box, style, own, sides, whole);
+                try p.openPlainGroup(box, room, vector.BLEND_SOURCE_IN);
+            },
+        }
+    }
+
+    /// The area a box's border paints, opaque (CSS Backgrounds 4's
+    /// `background-clip: border-area`, as Blink's `PaintBorderArea`
+    /// masks it): its borders by their styles - their dashes, dots and
+    /// double lines, not their colours nor its border image -, or what
+    /// its border shape draws.
+    fn areaCoverage(p: *Painter, box: *const Box, style: *const css.Style, own: Area, sides: [4]bool, whole: Area) Error!void {
+        if (p.shaped_border) |sb| {
+            var sh = sb.shaped;
+            sh.pen = 0xFF000000;
+            return p.addShaped(p.fx.?, box, sh, sb.reach, sb.gx, sb.gy);
+        }
+        const was = p.border_mask;
+        p.border_mask = true;
+        defer p.border_mask = was;
+        try p.borderLines(box, style, own, sides, whole);
     }
 
     /// What follows, to `closeTextClip`, shows only through the glyphs
@@ -4334,8 +4973,9 @@ pub const Painter = struct {
     fn gradient(p: *Painter, box: *const Box, style: *const css.Style, g: *const css.Gradient, i: u32, own: Area, sides: [4]bool, whole: Area, canvas: ?Area, rounded: ?Rounded, scrolled: ?Area) Error!void {
         const store = p.fx orelse return;
         const bg = style.background;
-        const clip_box = itemOf(css.VisualBox, bg.clips, bg.clip_count, i, .border_box);
+        const clip_box = p.bgClip(bg, i);
         var clip = canvas orelse if (scrolled) |a| a.scrolledInner(box, clip_box) else own.inner(box, sides, clip_box);
+        if (p.shaped_paint) |sp| clip = unite(clip, sp);
         if (clip.width <= 0 or clip.height <= 0) return;
         const fixed = p.isFixed(box, bg, i);
         const origin = itemOf(css.VisualBox, bg.origins, bg.origin_count, i, .padding_box);
@@ -4432,8 +5072,9 @@ pub const Painter = struct {
         const had = try pictures.find(address, sheet) orelse return;
         // Drawn within its clip; placed in its origin's box, or in the
         // viewport where it is fixed to it.
-        const clip_box = itemOf(css.VisualBox, bg.clips, bg.clip_count, i, .border_box);
+        const clip_box = p.bgClip(bg, i);
         var clip = canvas orelse if (scrolled) |a| a.scrolledInner(box, clip_box) else own.inner(box, sides, clip_box);
+        if (p.shaped_paint) |sp| clip = unite(clip, sp);
         if (clip.width <= 0 or clip.height <= 0) return;
         const fixed = p.isFixed(box, bg, i);
         const origin = itemOf(css.VisualBox, bg.origins, bg.origin_count, i, .padding_box);
@@ -5511,6 +6152,13 @@ pub const Painter = struct {
         const store = p.fx orelse return null;
         const st = box.style;
         const o = box_mod.usedOverflow(st.box.overflow_x, st.box.overflow_y);
+        // A border shape's inner edge instead (since 1.73), as Chrome 159
+        // cuts off a box's content there where it cuts it off both ways,
+        // and a replaced box's picture always (Blink's
+        // `UpdateInnerBorderShapeClip`).
+        if (box.flags.replaced or (o[0] != .visible and o[1] != .visible)) {
+            if (p.borderShapeOf(box, st)) |bs| return p.shapedClip(box, bs, x, y);
+        }
         if (o[0] == .visible or o[1] == .visible) return null;
         const own = Area{ .x = x, .y = y, .width = box.width, .height = box.height };
         const r = p.roundOf(box, st, own, all_sides, false) orelse return null;
@@ -7329,8 +7977,11 @@ pub const Painter = struct {
         const right_over = ls.frame != .lr_up;
         const point = strip +| (if (right_over) sides[1] else sides[0]);
         const was = p.column_run;
-        p.column_run = .{ .point = point, .y = y, .length = length, .over = sides[0], .under = sides[1], .right = right_over, .orientation = o };
+        p.column_run = .{ .point = point, .y = y, .length = length, .over = sides[0], .under = sides[1], .right = right_over, .orientation = o, .text = text, .start = y, .whole = length };
         defer p.column_run = was;
+        const deco_was = p.deco_at;
+        p.deco_at = .{ .ls = ls, .index = index };
+        defer p.deco_at = deco_was;
         // Its own frame, not the lines': a text combined is rare.
         if (line.combinedFragment(&item, g)) return @call(.never_inline, combinedText, .{ p, ls, g, index, strip, point, y, length, text });
         // Where it is the fragment's whole end, shaped with the text
@@ -7379,11 +8030,20 @@ pub const Painter = struct {
         // A field's selection and caret along it (since 1.32).
         const caret = if (p.caret) |c| (if (b.node == c.node and p.coverage == null and (b.pseudo == .value or b.pseudo == .placeholder)) c else null) else null;
         if (caret) |c| try p.fieldMarks(b, ls, g, run, c, false);
+        // Its underlines and overlines under its glyphs, its lines
+        // through over them (since 1.73).
+        p.coverage_lines = p.coverage != null;
+        defer p.coverage_lines = false;
+        p.deco_pass = .under;
+        try p.decorations(b, face, strip, point, length, g.first_line);
+        p.deco_pass = .all;
+        p.coverage_lines = false;
         if (!g.tab and text.len > 0) try p.addText(st, run);
         if (!g.tab) try p.emphasisMarks(b, st, face, text, spacing, g.rtl(), 0, 0, 0, false, index);
         if (caret) |c| try p.fieldMarks(b, ls, g, run, c, true);
         p.coverage_lines = p.coverage != null;
-        defer p.coverage_lines = false;
+        p.deco_pass = .through;
+        defer p.deco_pass = .all;
         try p.decorations(b, face, strip, point, length, g.first_line);
     }
 
@@ -7724,8 +8384,8 @@ pub const Painter = struct {
     /// The lines `lines_` names beside a text set down a column, in
     /// `colour` (CSS Text Decoration 3's 2.2 and 2.6): an underline as
     /// `text-underline-position` puts it - beside a mixed or upright
-    /// text at the right of its font's line in Japanese, Korean and
-    /// Mongolian, at its left in the other languages, unless it says
+    /// text at its right in Japanese and Korean, at its left in the
+    /// other languages, unless it says
     /// `left` or `right`; a sideways one's as across, by the font -, an
     /// overline at the over
     /// side of the font's line, a line through its middle - a sideways
@@ -7733,24 +8393,50 @@ pub const Painter = struct {
     /// As thick as across (`decorationThickness`, 1.72); a sideways
     /// text's underline `below` its baseline as across
     /// (`underlineBelow`).
-    fn columnDecorationLines(p: *Painter, b: *const Box, deco: *const css.Style, lines_: css.DecorationLine, colour: u32, face: *const box_mod.Face, run: ColumnRun, thickness: i32, below: i32) Error!void {
+    ///
+    /// Beside a mixed or upright text as Blink's
+    /// `ComputeUnderlineOffsetForUnder` puts them about the central
+    /// baseline (since 1.73), its font `em` large: an underline on the
+    /// under side a pixel past its em box's edge, its
+    /// `text-underline-offset` further, growing away from the text; an
+    /// overline growing over from the top of the font's line. Where the
+    /// underline goes to the over side (`right`, or Japanese and Korean)
+    /// the two change places, as Blink flips them: the underline a pixel
+    /// past the em box's over edge, its offset further, the overline on
+    /// the under side with no offset.
+    fn columnDecorationLines(p: *Painter, b: *const Box, deco: *const css.Style, lines_: css.DecorationLine, colour: u32, face: *const box_mod.Face, run: ColumnRun, thickness: i32, below: i32, em: i32) Error!void {
         const m = face.metrics;
         const t = @max(seam.unit, @divFloor(thickness, seam.unit) * seam.unit);
-        if (lines_.underline) {
-            const pos = deco.text.text_underline_position;
-            const from = if (!run.orientation.central())
-                (if (pos.under) -run.under else -(below + t))
-            else if (if (underlineRight(b)) !pos.left else pos.right)
-                run.over - t
-            else
-                -run.under;
-            const at = run.band(from, t);
-            try p.rect(b, at, run.y, t, run.length, colour);
+        const pos = deco.text.text_underline_position;
+        if (run.orientation.central()) {
+            const flip = if (underlineRight(b)) !pos.left else pos.right;
+            const offset = deco.text.text_underline_offset;
+            const by: i32 = if (offset.auto) 0 else seam.roundPixels(p.layout.length(offset.value, em));
+            const half = @divTrunc(em, 2);
+            // The line on the under side, `off` past the em box.
+            const under_from = struct {
+                fn of(e: i32, off: i32, thick: i32) i32 {
+                    return -(@divFloor(e + off, seam.unit) * seam.unit + seam.unit) - thick;
+                }
+            }.of;
+            if (lines_.underline) {
+                const from = if (flip) -@divFloor(-(half + by), seam.unit) * seam.unit + seam.unit else under_from(half, by, t);
+                try p.columnSkipping(b, deco, face, run, from, t, thickness, colour, if (flip) .over else .under);
+            }
+            if (lines_.overline) {
+                const from = if (flip) under_from(half, 0, t) else run.over;
+                try p.columnSkipping(b, deco, face, run, from, t, thickness, colour, if (flip) .under else .over);
+            }
+        } else {
+            if (lines_.underline) {
+                const from = if (pos.under) -run.under else -(below + t);
+                try p.columnSkipping(b, deco, face, run, from, t, thickness, colour, .under);
+            }
+            if (lines_.overline) try p.columnSkipping(b, deco, face, run, run.over - t, t, thickness, colour, .over);
         }
-        if (lines_.overline) try p.rect(b, run.band(run.over - t, t), run.y, t, run.length, colour);
         if (lines_.line_through) {
             const from = if (run.orientation.central()) -@divTrunc(t, 2 * seam.unit) * seam.unit else seam.roundPixels(m.strikeout_offset);
-            try p.rect(b, run.band(from, t), run.y, t, run.length, colour);
+            try p.columnLine(b, deco, run, from, t, thickness, colour, .through, run.y, run.length);
         }
     }
 
@@ -7878,6 +8564,10 @@ pub const Painter = struct {
                         if (b.flags.hidden or textHidden(st)) continue;
                         const face = item.face.?;
                         const colour = textColourOf(st);
+                        // Its decorations' insets from the run it is in.
+                        const deco_was = p.deco_at;
+                        p.deco_at = .{ .ls = ls, .index = @intCast(index), .cx = cx };
+                        defer p.deco_at = deco_was;
                         var spacing = p.spacingIn(st);
                         spacing.word += f.word_spacing;
                         const text = Item{
@@ -7942,12 +8632,21 @@ pub const Painter = struct {
                         if (p.coverage == null) try p.textShadows(b, st, drawn, !f.tab, face, cx +| fx, ly +| f.y, width, f.first_line);
                         const caret = if (p.caret) |c| (if (b.node == c.node and p.coverage == null and (b.pseudo == .value or b.pseudo == .placeholder)) c else null) else null;
                         if (caret) |c| try p.fieldMarks(b, ls, f, text, c, false);
+                        // Its underlines and overlines under its glyphs,
+                        // its lines through over them (since 1.73).
+                        p.coverage_lines = p.coverage != null;
+                        defer p.coverage_lines = false;
+                        p.deco_pass = .under;
+                        try p.decorations(b, face, cx +| fx, ly +| f.y, width, f.first_line);
+                        p.deco_pass = .all;
+                        p.coverage_lines = false;
                         // A tab is room, with the text's lines across it.
                         if (!f.tab and drawn.text.len > 0) try p.addText(st, drawn);
                         if (!f.tab) try p.emphasisMarks(b, st, face, text.text, spacing, f.rtl(), cx +| fx, ly +| f.y, width, false, @intCast(index));
                         if (caret) |c| try p.fieldMarks(b, ls, f, text, c, true);
                         p.coverage_lines = p.coverage != null;
-                        defer p.coverage_lines = false;
+                        p.deco_pass = .through;
+                        defer p.deco_pass = .all;
                         try p.decorations(b, face, cx +| fx, ly +| f.y, width, f.first_line);
                     },
                 }
@@ -8247,7 +8946,105 @@ pub const Painter = struct {
             const k = kept orelse continue;
             if (k.box == from and k.first == first) return;
         }
-        var named = false;
+        var keys: [max_decorations]DecoKey = undefined;
+        const n = decorationKeys(text_box, first, &keys);
+        if (n == 0) {
+            p.bare[p.bare_next] = .{ .box = from, .first = first };
+            p.bare_next = (p.bare_next + 1) % p.bare.len;
+            return;
+        }
+        // A line `text-fit` scaled (`line.Fit`, since 1.73): a block's
+        // lines measured by its font at the scale, as Blink measures
+        // them by the line's used font; an inline box's by its own.
+        if (p.layout.fitted_fonts.len > 0) if (p.deco_at) |at| if (at.index < at.ls.fragments.len) {
+            const scale = p.layout.fitOf(at.ls.items[at.ls.fragments[at.index].item].style.font);
+            if (scale != 1) for (keys[0..n]) |*key| {
+                if (key.box.kind != .@"inline") key.font = try p.layout.fittedFont(key.font, scale);
+            };
+        };
+        // From the outermost decorating box in, each drawn over those
+        // outside it, as Blink paints a text's applied decorations in
+        // their order (since 1.73).
+        var k = n;
+        while (k > 0) {
+            k -= 1;
+            const key = keys[k];
+            const i = k;
+            var at_x = x;
+            var long = w;
+            const was = p.column_run;
+            defer p.column_run = was;
+            // A piece of no length - a space collapsed - draws none.
+            if (p.layout.decoration_inset and p.deco_at != null and w > 0 and insetGiven(key.style.box.text_decoration_inset)) {
+                const ends = p.insetsOf(key, n - 1 - i, w);
+                if (p.column_run) |*run| {
+                    // Down a column its line-left end is its top, its
+                    // bottom read up (`sideways-lr`).
+                    const up = p.deco_at.?.ls.frame == .lr_up;
+                    run.y += if (up) ends[1] else ends[0];
+                    run.length = @max(0, run.length - ends[0] - ends[1]);
+                } else {
+                    at_x += ends[0];
+                    long = @max(0, long - ends[0] - ends[1]);
+                }
+            }
+            p.under_baseline = if (p.column_run == null) p.decoratingBaseline(key, baseline) else null;
+            defer p.under_baseline = null;
+            _ = try p.decorationLines(key.box, key.style, key.font, key.style.box.text_decoration_line, key.colour, face, at_x, baseline, long);
+        }
+    }
+
+    /// The baseline an underline of decorating box `key` is drawn from,
+    /// on the line of the piece of text (`deco_at`) whose baseline is
+    /// `baseline`: as Blink's `OffsetFromDecoratingBox` takes it - one
+    /// line for all the text the box decorates, raised or lowered as it
+    /// may be (since 1.73) -, an inline box's own baseline, its font's
+    /// ascent below its content box's top; a block's, its line's.
+    /// Null where the piece's line is not known.
+    fn decoratingBaseline(p: *Painter, key: DecoKey, baseline: i32) ?i32 {
+        const at = p.deco_at orelse return null;
+        const ls = at.ls;
+        if (at.index >= ls.fragments.len) return null;
+        const row = lineOf(ls, at.index);
+        if (row >= ls.lines.len) return null;
+        const ln = ls.lines[row];
+        // The line's top on the page.
+        const top_y = baseline -| ls.fragments[at.index].y;
+        const b = key.box;
+        if (b.kind != .@"inline") return top_y +| ln.baseline;
+        // The piece's own baseline where the boxes between it and the
+        // decorating box are set on their parents' baselines; else its
+        // own text's on the line; else where its content box puts it.
+        const own = ls.items[ls.fragments[at.index].item].box;
+        var up: ?*const Box = own.parent;
+        while (up) |u| : (up = u.parent) {
+            if (u == b) return null;
+            if (u.kind != .@"inline" or u.style.box.vertical_align.kind != .baseline) break;
+        }
+        var boxed: ?i32 = null;
+        for (ls.fragments[ln.first..][0..ln.count]) |g| {
+            const item = ls.items[g.item];
+            if (g.kind == .text and item.box.parent == b and item.box.kind == .text) return top_y +| g.y;
+            if (g.kind == .box and item.box == b and boxed == null) {
+                const ascent = (p.layout.face(key.font) catch return null).metrics.ascent;
+                boxed = top_y +| g.y +| b.border[top] +| b.padding[top] +| ascent;
+            }
+        }
+        return boxed;
+    }
+
+    /// The decorating boxes of a piece of text in `text_box` that name a
+    /// line, into `out` from the innermost out, each with the style it
+    /// decorates in, the font its lines are measured by and their colour
+    /// (`decorations`): its ancestors up to the flow root it is in. On a
+    /// block's first formatted line (`first`), as Blink has it: its
+    /// inline boxes in their styles there; the blocks whose first line
+    /// it is with the lines of their `::first-line` rules, all in the
+    /// colour of the line's own box - the innermost block's `line` -
+    /// where theirs is `currentcolor`. How many.
+    fn decorationKeys(text_box: *const Box, first: bool, out: *[max_decorations]DecoKey) usize {
+        var n: usize = 0;
+        const from = text_box.parent orelse return 0;
         var at: ?*const Box = from;
         // The blocks walked are those whose first line this is.
         var chain = first;
@@ -8260,28 +9057,131 @@ pub const Painter = struct {
             if (b.kind == .@"inline") {
                 if (!b.flags.anonymous) {
                     const st = if (first) b.line orelse b.style else b.style;
-                    if (try p.decorationLines(b, st, st.font, st.box.text_decoration_line, colourOf(st, st.box.text_decoration_color), face, x, baseline, w)) named = true;
+                    addKey(out, &n, .{ .box = b, .style = st, .font = st.font, .colour = colourOf(st, st.box.text_decoration_color) });
                 }
             } else {
                 if (chain and line_style == null) line_style = b.line;
                 const colours = if (chain) line_style orelse b.style else b.style;
                 if (root_style == null) root_style = if (first) b.line orelse b.style else b.style;
                 const root_font = root_style.?.font;
-                if (!b.flags.anonymous) {
-                    if (try p.decorationLines(b, b.style, root_font, b.style.box.text_decoration_line, colourOf(colours, b.style.box.text_decoration_color), face, x, baseline, w)) named = true;
-                }
+                if (!b.flags.anonymous) addKey(out, &n, .{ .box = b, .style = b.style, .font = root_font, .colour = colourOf(colours, b.style.box.text_decoration_color) });
                 if (chain and b.flags.first_line_rules) {
-                    if (b.line) |ln| {
-                        if (try p.decorationLines(b, ln, root_font, ln.box.text_decoration_line, colourOf(colours, ln.box.text_decoration_color), face, x, baseline, w)) named = true;
-                    }
+                    if (b.line) |ln| addKey(out, &n, .{ .box = b, .style = ln, .font = root_font, .colour = colourOf(colours, ln.box.text_decoration_color) });
                 }
                 chain = chain and (b.flags.continues_line or (b.flags.anonymous and b.line != null));
             }
-            if (b.kind == .inline_block or b.flags.flow_root) break;
+            if (stopsDecorations(b)) break;
         }
-        if (named) return;
-        p.bare[p.bare_next] = .{ .box = from, .first = first };
-        p.bare_next = (p.bare_next + 1) % p.bare.len;
+        return n;
+    }
+
+    fn addKey(out: *[max_decorations]DecoKey, n: *usize, key: DecoKey) void {
+        const l = key.style.box.text_decoration_line;
+        if (!(l.underline or l.overline or l.line_through) or n.* == out.len) return;
+        out[n.*] = key;
+        n.* += 1;
+    }
+
+    /// How far in from its line-left and its line-right end the lines of
+    /// decoration `key` - the `outer`th of the text's from the outermost
+    /// - start and end on the piece of text `deco_at` names, `w` long,
+    /// in 64ths, as Chrome 159 insets them (Blink's
+    /// `TextDecorationInfo::ResolveDecorationInsets`, since 1.73):
+    /// `auto` half the lines' thickness, 1 to 2 pixels, at both ends of
+    /// every piece; else, where the decorating box's
+    /// `box-decoration-break` is `slice`, its insets - a percentage of
+    /// the run its lines go on unbroken, the pieces beside it in the
+    /// order they stand, on its line and on into the lines before and
+    /// after, that are decorated alike, and at least all of its text
+    /// node - from the run's ends: a positive
+    /// one what of it reaches past the pieces before, a negative one on
+    /// the first piece alone; where it is `clone`, a percentage of the
+    /// piece, at an end where the piece beside it is not a text decorated
+    /// alike. Swapped where the text reads from right to left.
+    fn insetsOf(p: *Painter, key: DecoKey, outer: usize, w: i32) [2]i32 {
+        const at = p.deco_at.?;
+        const ls = at.ls;
+        const given = key.style.box.text_decoration_inset;
+        const f = ls.fragments[at.index];
+        const item = ls.items[f.item];
+        var ends: [2]i32 = .{ 0, 0 };
+        if (given.auto) {
+            const m = (p.layout.face(key.font) catch return ends).metrics;
+            const thickness = p.decorationThickness(key.style, m, seam.fromPx(key.font.size));
+            const auto = std.math.clamp(@divTrunc(thickness, 2), seam.unit, 2 * seam.unit);
+            return .{ auto, auto };
+        }
+        const vertical = ls.frame.vertical();
+        const slice = !key.style.columns.decoration_clone;
+        // The leaves before the piece and after it, nearest first - its
+        // line's texts and atomic boxes in the order they stand, and for
+        // `slice` on into the lines before and after, as Blink's
+        // `MoveToPreviousInlineLeaf` walks them -, while they carry the
+        // decoration on.
+        var before: i32 = 0;
+        var after: i32 = 0;
+        var prev_alike = false;
+        var next_alike = false;
+        for ([2]bool{ false, true }) |forward| {
+            var k = at.index;
+            var nearest = true;
+            while (leafBeside(ls, k, forward, slice)) |next| : (k = next) {
+                const alike = p.continuesRun(ls, next, key, outer);
+                if (nearest) {
+                    nearest = false;
+                    // Beside it on its line, a text with some length.
+                    const on_line = alike and lengthOf(ls.fragments[next], vertical) > 0 and lineOf(ls, next) == lineOf(ls, at.index);
+                    if (forward) next_alike = on_line else prev_alike = on_line;
+                }
+                if (!alike or !slice) break;
+                if (forward) after += lengthOf(ls.fragments[next], vertical) else before += lengthOf(ls.fragments[next], vertical);
+            }
+        }
+        if (slice) {
+            // At least the rest of its text node, on every line.
+            var node_before: i32 = 0;
+            var node_after: i32 = 0;
+            for (ls.fragments, 0..) |g, k| {
+                if (g.kind != .text or ls.items[g.item].box != item.box or k == at.index) continue;
+                if (k < at.index) node_before += lengthOf(g, vertical) else node_after += lengthOf(g, vertical);
+            }
+            before = @max(before, node_before);
+            after = @max(after, node_after);
+            const total = before + w + after;
+            ends[0] = insetForPiece(p.layout.length(given.start, total), before);
+            ends[1] = insetForPiece(p.layout.length(given.end, total), after);
+        } else {
+            if (prev_alike and next_alike) return ends;
+            if (!prev_alike) ends[0] = p.layout.length(given.start, w);
+            if (!next_alike) ends[1] = p.layout.length(given.end, w);
+        }
+        if (item.style.text.direction == .rtl) std.mem.swap(i32, &ends[0], &ends[1]);
+        return ends;
+    }
+
+    /// Whether leaf `k` of a line is a piece of text whose `outer`th
+    /// decoration from the outermost is `key`'s, as Blink's
+    /// `AppliedTextDecoration` compares them: the same lines, style,
+    /// colour, thickness, underline offset, inset and
+    /// `box-decoration-break`.
+    fn continuesRun(p: *Painter, ls: *const box_mod.Lines, k: u32, key: DecoKey, outer: usize) bool {
+        _ = p;
+        const g = ls.fragments[k];
+        if (g.kind != .text) return false;
+        var keys: [max_decorations]DecoKey = undefined;
+        const n = decorationKeys(ls.items[g.item].box, g.first_line, &keys);
+        if (outer >= n) return false;
+        const other = keys[n - 1 - outer];
+        if (other.box == key.box and other.style == key.style) return true;
+        const a = key.style;
+        const z = other.style;
+        return other.colour == key.colour and
+            @as(u8, @bitCast(a.box.text_decoration_line)) == @as(u8, @bitCast(z.box.text_decoration_line)) and
+            a.box.text_decoration_style == z.box.text_decoration_style and
+            std.meta.eql(a.box.text_decoration_thickness, z.box.text_decoration_thickness) and
+            std.meta.eql(a.text.text_underline_offset, z.text.text_underline_offset) and
+            std.meta.eql(a.box.text_decoration_inset, z.box.text_decoration_inset) and
+            a.columns.decoration_clone == z.columns.decoration_clone;
     }
 
     /// The lines `lines_` names on a piece of text, in `colour`, its
@@ -8304,23 +9204,438 @@ pub const Painter = struct {
     /// above the baseline, its top on the nearest pixel, the half down;
     /// an overline growing up from the text's top, as Blink's
     /// `ComputeUnderlineOffsetForUnder` puts it (`kTextTop`).
-    fn decorationLines(p: *Painter, b: *const Box, deco: *const css.Style, font_of: *const css.Font, lines_: css.DecorationLine, colour: u32, face: *const box_mod.Face, x: i32, baseline: i32, w: i32) Error!bool {
-        if (!(lines_.underline or lines_.overline or lines_.line_through)) return false;
+    fn decorationLines(p: *Painter, b: *const Box, deco: *const css.Style, font_of: *const css.Font, named: css.DecorationLine, colour: u32, face: *const box_mod.Face, x: i32, baseline: i32, w: i32) Error!bool {
+        if (!(named.underline or named.overline or named.line_through)) return false;
+        // Those of the pass (`deco_pass`): the lines under the text, or
+        // the line through it.
+        var lines_ = named;
+        switch (p.deco_pass) {
+            .all => {},
+            .under => lines_.line_through = false,
+            .through => {
+                lines_.underline = false;
+                lines_.overline = false;
+            },
+        }
+        if (!(lines_.underline or lines_.overline or lines_.line_through)) return true;
         const m = (try p.layout.face(font_of)).metrics;
         const em = seam.fromPx(font_of.size);
         const thickness = p.decorationThickness(deco, m, em);
         const rows = @max(seam.unit, @divFloor(thickness, seam.unit) * seam.unit);
         if (p.column_run) |run| {
-            try p.columnDecorationLines(b, deco, lines_, colour, face, run, thickness, p.underlineBelow(deco, m, em, thickness));
+            try p.columnDecorationLines(b, deco, lines_, colour, face, run, thickness, p.underlineBelow(deco, m, em, thickness), em);
             return true;
         }
-        if (lines_.underline) try p.rect(b, x, baseline + p.underlineBelow(deco, m, em, thickness), w, rows, colour);
-        if (lines_.overline) try p.rect(b, x, baseline - m.ascent - rows, w, rows, colour);
+        if (lines_.underline) {
+            const from = p.under_baseline orelse baseline;
+            // `under`: a pixel below the em box of the decorating box's
+            // font, its offset further, as Blink's
+            // `ComputeUnderlineOffsetForUnder` puts it (since 1.73).
+            const below = if (deco.text.text_underline_position.under) underBelow: {
+                const offset = deco.text.text_underline_offset;
+                const by: i32 = if (offset.auto) 0 else seam.roundPixels(p.layout.length(offset.value, em));
+                break :underBelow @divFloor(m.emBox(em)[1] + by, seam.unit) * seam.unit + seam.unit;
+            } else p.underlineBelow(deco, m, em, thickness);
+            try p.skippingInk(b, deco, face, baseline, x, from + below, w, thickness, colour, .under);
+        }
+        if (lines_.overline) try p.skippingInk(b, deco, face, baseline, x, baseline - m.ascent - rows, w, thickness, colour, .over);
         if (lines_.line_through) {
             const high = baseline - @divTrunc(m.ascent, 3) - @divTrunc(thickness, 2);
-            try p.rect(b, x, @divFloor(high + seam.unit / 2, seam.unit) * seam.unit, w, rows, colour);
+            try p.decorationLine(b, deco, x, @divFloor(high + seam.unit / 2, seam.unit) * seam.unit, w, thickness, colour, .through);
         }
         return true;
+    }
+
+    /// How far along the line `x` is from the start of the content of
+    /// decorating box `b` on it, where a wavy line's pattern is begun so
+    /// that it runs on unbroken across the pieces it decorates (Blink's
+    /// `InlineOffsetFromDecoratingBox`): an inline box's part on the line
+    /// - inside its border and padding where it begins there -, a
+    /// block's content box. 0 down a column.
+    fn alongDecorating(p: *Painter, b: *const Box, x: i32) i32 {
+        const at = p.deco_at orelse return 0;
+        if (p.column_run != null) return 0;
+        var from = at.cx;
+        if (b.kind == .@"inline") {
+            const ls = at.ls;
+            const row = lineOf(ls, at.index);
+            if (row < ls.lines.len) {
+                const ln = ls.lines[row];
+                for (ls.fragments[ln.first..][0..ln.count]) |g| {
+                    if (g.kind != .box or ls.items[g.item].box != b) continue;
+                    from = at.cx +| g.x +| (if (g.left_edge) b.border[left] +| b.padding[left] else 0);
+                    break;
+                }
+            }
+        }
+        return x -| from;
+    }
+
+    /// An underline or an overline (`decorationLine`) cut where the
+    /// glyphs of the piece of text it is drawn on (`deco_at`, in `face`,
+    /// its baseline `baseline`) cross it, as Blink's
+    /// `TextPainter::ClipDecorationLine` cuts it for the text's
+    /// `text-decoration-skip-ink` (since 1.73): `none` not; `auto` each
+    /// glyph's span across the band of the line's bounds less half a
+    /// pixel at top and bottom (`seam.Fonts.intercepts`) - but a CJK
+    /// character's, a slash's, a backslash's or a low line's -, widened
+    /// by the line's thickness at both ends, 13 pixels at most, its ends
+    /// on the nearest whole pixels; `all` the CJK characters' too. One
+    /// item with the pieces left (`decorationPieces`), as Blink clips
+    /// the one line it draws; an item for each where the painter keeps
+    /// no effects.
+    fn skippingInk(p: *Painter, b: *const Box, deco: *const css.Style, face: *const box_mod.Face, baseline: i32, x: i32, y: i32, w: i32, thickness: i32, colour: u32, which: LineSide) Error!void {
+        const at = p.deco_at orelse return p.decorationLine(b, deco, x, y, w, thickness, colour, which);
+        const f = at.ls.fragments[at.index];
+        const item = at.ls.items[f.item];
+        const skip = item.style.text.text_decoration_skip_ink;
+        if (skip == .none or p.column_run != null or f.kind != .text or w <= 0) return p.decorationLine(b, deco, x, y, w, thickness, colour, which);
+        const text = at.ls.text[f.start..f.end];
+        var spacing = p.spacingIn(item.style);
+        spacing.word += f.word_spacing;
+        const band = decorationBounds(deco.box.text_decoration_style, y, thickness, which);
+        var cuts: [most_cuts][2]i32 = undefined;
+        // The text's left: the fragment's.
+        const cut_n = p.inkCuts(face, skip == .auto, text, spacing, f.rtl(), band[0] - baseline, band[1] - baseline, thickness, at.cx +| f.x, null, &cuts);
+        if (cut_n == 0) return p.decorationLine(b, deco, x, y, w, thickness, colour, which);
+        var pieces: [most_cuts + 1][2]i32 = undefined;
+        const n = piecesBetween(cuts[0..cut_n], x, w, &pieces);
+        if (n == 0) return;
+        if (n == 1 and pieces[0][0] == 0 and pieces[0][1] == w) return p.decorationLine(b, deco, x, y, w, thickness, colour, which);
+        if (p.fx != null and p.coverage == null) return p.decorationPieces(b, deco, x, y, w, thickness, colour, which, pieces[0..n]);
+        for (pieces[0..n]) |piece| try p.decorationLine(b, deco, x +| piece[0], y, piece[1] - piece[0], thickness, colour, which);
+    }
+
+    /// Pieces of a line (`decorationPieces`) kept with the effects
+    /// (`fx.Store.pieces`): where they are. None for none.
+    fn keepPieces(p: *Painter, pieces: []const [2]i32) Error![2]u32 {
+        const store = p.fx orelse return .{ 0, 0 };
+        if (pieces.len == 0) return .{ 0, 0 };
+        const start: u32 = @intCast(store.pieces.len);
+        for (pieces) |piece| try store.pieces.append(p.memory, piece);
+        return .{ start, @intCast(pieces.len) };
+    }
+
+    /// Pieces of a line from `start` (64ths) kept with the effects as an
+    /// effect's (`fx.DecoLine.pieces`): from `corner`, each end on the
+    /// whole pixel it is drawn from, as a clip's is. None for none, or
+    /// where none is left.
+    fn wholePieces(p: *Painter, pieces: []const [2]i32, start: i32, corner: i32) Error![2]u32 {
+        const store = p.fx orelse return .{ 0, 0 };
+        const begun: u32 = @intCast(store.pieces.len);
+        for (pieces) |piece| {
+            const from = @divFloor(start +| piece[0] +| seam.unit / 2, seam.unit) * seam.unit -| corner;
+            const to = @divFloor(start +| piece[1] +| seam.unit / 2, seam.unit) * seam.unit -| corner;
+            if (to > from) try store.pieces.append(p.memory, .{ from, to });
+        }
+        return .{ begun, @as(u32, @intCast(store.pieces.len)) - begun };
+    }
+
+    /// A rectangle (`rect`) drawn only in the pieces `kept`
+    /// (`Item.pieces`), along it across - down for `down` -; whole for
+    /// none.
+    fn rectIn(p: *Painter, box: *const Box, x: i32, y: i32, w: i32, h: i32, colour: u32, kept: [2]u32, down: bool) Error!void {
+        if (kept[1] == 0) return p.rect(box, x, y, w, h, colour);
+        if (p.tint) |t| {
+            if (t.colour >> 24 == 0 or w <= 0 or h <= 0) return;
+            return p.add(.{ .kind = .rect, .box = box, .x = x +| t.dx, .y = y +| t.dy, .width = w, .height = h, .colour = t.colour, .ink = true, .pieces = kept, .vertical = down });
+        }
+        if (colour >> 24 == 0 or w <= 0 or h <= 0) return;
+        try p.add(.{ .kind = .rect, .box = box, .x = x, .y = y, .width = w, .height = h, .colour = colour, .pieces = kept, .vertical = down });
+    }
+
+    /// Where a line `high` to `low` below the baseline of `text`
+    /// (64ths; less than 0 above it) is cut for the ink of its glyphs
+    /// (`skippingInk`): each glyph's span across the band less half a
+    /// pixel at top and bottom - but with `auto` a character's that does
+    /// not skip ink (`inkKept`) -, widened by `thickness`, 13 pixels at
+    /// most, at both ends, on the nearest whole pixels; from `origin`
+    /// on, or where the text is read up a column `length` long from
+    /// `origin` (`up`), back from its end. Into `cuts`, in order: how
+    /// many.
+    noinline fn inkCuts(p: *Painter, face: *const box_mod.Face, auto: bool, text: []const u8, spacing: seam.Spacing, rtl: bool, high: i32, low: i32, thickness: i32, origin: i32, up: ?i32, cuts: *[most_cuts][2]i32) usize {
+        // A text all of characters that skip no ink is not cut.
+        if (auto) {
+            var i: usize = 0;
+            const any = while (i < text.len) {
+                const r = utf8.read(text[i..]);
+                if (skipsInk(r.char)) break true;
+                i += @max(r.length, 1);
+            } else false;
+            if (!any) return 0;
+        }
+        var spans: [most_cuts]seam.Fonts.Span = undefined;
+        const n = p.layout.fonts.intercepts(face.font, text, spacing, rtl, if (up == null) origin else 0, high + seam.unit / 2, low - seam.unit / 2, &spans);
+        if (n == 0) return 0;
+        // The spans of the characters whose ink a line does not skip
+        // under `auto` taken out.
+        if (auto) p.inkKept(face, text, spacing, rtl, spans[0..n]);
+        const dilation = @min(thickness, 13 * seam.unit);
+        var cut_n: usize = 0;
+        for (spans[0..n]) |sp| {
+            if (sp.to <= sp.from) continue;
+            const from = if (up) |length| origin +| length -| sp.to else origin +| sp.from;
+            const to = if (up) |length| origin +| length -| sp.from else origin +| sp.to;
+            const l = @divFloor(from -| dilation +| seam.unit / 2, seam.unit) * seam.unit;
+            const r = @divFloor(to +| dilation +| seam.unit / 2, seam.unit) * seam.unit;
+            if (r > l) {
+                // In order by their starts, as they come: insertion, a
+                // small frame (`std.mem.sort`'s block sort keeps 4 KB).
+                var k = cut_n;
+                while (k > 0 and cuts[k - 1][0] > l) : (k -= 1) cuts[k] = cuts[k - 1];
+                cuts[k] = .{ l, r };
+                cut_n += 1;
+            }
+        }
+        return cut_n;
+    }
+
+    /// A column's underline or overline (`columnDecorationLines`), its
+    /// band `t` thick `from` across the line's baseline toward its over
+    /// side, `thickness` its decoration's, on the `which` side of the
+    /// text as Blink has it (an underline put on the over side is an
+    /// overline to it); cut for the ink of the text's glyphs as across
+    /// (`skippingInk`) where they are turned - set sideways, or mixed of
+    /// characters that are all turned -, each piece in the line's style
+    /// (`columnLine`).
+    fn columnSkipping(p: *Painter, b: *const Box, deco: *const css.Style, face: *const box_mod.Face, run: ColumnRun, from: i32, t: i32, thickness: i32, colour: u32, which: LineSide) Error!void {
+        const whole = .{ b, deco, run, from, t, thickness, colour, which, run.y, run.length };
+        const d = p.deco_at orelse return @call(.auto, columnLine, .{p} ++ whole);
+        const g = d.ls.fragments[d.index];
+        const item = d.ls.items[g.item];
+        const skip = item.style.text.text_decoration_skip_ink;
+        if (skip == .none or run.orientation == .upright or g.kind != .text or run.text.len == 0 or run.length <= 0) return @call(.auto, columnLine, .{p} ++ whole);
+        // Mixed: a text turned whole, its alphabetic baseline as far
+        // under the column's middle line as half its ascent less its
+        // descent, in whole pixels (graphics' `_column.rise`).
+        var rise: i32 = 0;
+        if (run.orientation == .mixed) {
+            var i: usize = 0;
+            while (i < run.text.len) {
+                const r = utf8.read(run.text[i..]);
+                if (r.char >= 0x1100) return @call(.auto, columnLine, .{p} ++ whole);
+                i += @max(r.length, 1);
+            }
+            rise = @divFloor(@divFloor(face.metrics.ascent, seam.unit) - @divFloor(face.metrics.descent, seam.unit), 2) * seam.unit;
+        }
+        var spacing = p.spacingIn(item.style);
+        spacing.word += g.word_spacing;
+        var cuts: [most_cuts][2]i32 = undefined;
+        const up = d.ls.frame == .lr_up;
+        // The line's bounds across, below the baseline as across: a
+        // wavy one's ribbon, a double one's two bands.
+        const style = deco.box.text_decoration_style;
+        const band = decorationBounds(style, -(from + t), thickness, which);
+        const cut_n = p.inkCuts(face, skip == .auto, run.text, spacing, g.rtl(), band[0] - rise, band[1] - rise, t, run.start, if (up) run.whole else null, &cuts);
+        if (cut_n == 0) return @call(.auto, columnLine, .{p} ++ whole);
+        var pieces: [most_cuts + 1][2]i32 = undefined;
+        const n = piecesBetween(cuts[0..cut_n], run.y, run.length, &pieces);
+        if (n == 0) return;
+        if (n == 1 and pieces[0][0] == 0 and pieces[0][1] == run.length) return @call(.auto, columnLine, .{p} ++ whole);
+        if (p.fx != null and p.coverage == null) return p.columnPieces(b, deco, run, from, t, thickness, colour, which, run.y, run.length, pieces[0..n]);
+        for (pieces[0..n]) |piece| try p.columnLine(b, deco, run, from, t, thickness, colour, which, run.y +| piece[0], piece[1] - piece[0]);
+    }
+
+    /// A column's line of a decoration (`columnSkipping`), from `y` down
+    /// `length` long, in its style as across (`decorationLine`) turned
+    /// onto the column as Blink turns a vertical text's frame - clockwise,
+    /// counterclockwise in `sideways-lr` -: `solid` its band; `double` a
+    /// second band the thickness and a pixel further from the text, on
+    /// the nearest pixel; `dotted`, `dashed` and `wavy` as `fx.drawDeco`
+    /// draws them turned (since 1.73).
+    fn columnLine(p: *Painter, b: *const Box, deco: *const css.Style, run: ColumnRun, from: i32, t: i32, thickness: i32, colour: u32, which: LineSide, y: i32, length: i32) Error!void {
+        return p.columnPieces(b, deco, run, from, t, thickness, colour, which, y, length, &.{});
+    }
+
+    /// A column's line (`columnLine`) drawn only in `pieces` of it, from
+    /// `y` down (64ths) - all of it for none -, where it is cut for the
+    /// ink of its text (`columnSkipping`): one item.
+    fn columnPieces(p: *Painter, b: *const Box, deco: *const css.Style, run: ColumnRun, from: i32, t: i32, thickness: i32, colour: u32, which: LineSide, y: i32, length: i32, pieces: []const [2]i32) Error!void {
+        const at = run.band(from, t);
+        const style = deco.box.text_decoration_style;
+        const away = thickness + seam.unit;
+        // A frame's y down - toward the under side - is the page's left
+        // turned clockwise, its right counterclockwise.
+        const across: i32 = if (run.right) -1 else 1;
+        switch (style) {
+            .solid => return p.rectIn(b, at, y, t, length, colour, try p.keepPieces(pieces), true),
+            .double => {
+                const kept = try p.keepPieces(pieces);
+                try p.rectIn(b, at, y, t, length, colour, kept, true);
+                const off = switch (which) {
+                    .under => away,
+                    .over => -away,
+                    .through => @divFloor(away, seam.unit) * seam.unit,
+                };
+                return p.rectIn(b, @divFloor(at + across * off + seam.unit / 2, seam.unit) * seam.unit, y, t, length, colour, kept, true);
+            },
+            .dotted, .dashed, .wavy => {},
+        }
+        const store = p.fx orelse return p.rect(b, at, y, t, length, colour);
+        if (p.coverage != null) return p.rect(b, at, y, t, length, colour);
+        var colour_ = colour;
+        var dx: i32 = 0;
+        var dy: i32 = 0;
+        if (p.tint) |tint| {
+            colour_ = tint.colour;
+            dx = tint.dx;
+            dy = tint.dy;
+        }
+        if (colour_ >> 24 == 0 or length <= 0) return;
+        const shift: i32 = if (style == .wavy) switch (which) {
+            .under => away,
+            .over => -away,
+            .through => 0,
+        } else 0;
+        // The page's box about the line, on whole pixels.
+        const reach = (if (style == .wavy) 4 * thickness + 8 * seam.unit else thickness + 2 * seam.unit) + @as(i32, @intCast(@abs(shift)));
+        const l = @divFloor(at +| dx -| reach, seam.unit) - 1;
+        const t_row = @divFloor(y +| dy, seam.unit) - 2;
+        const r = @divFloor(at +| dx +| t +| reach, seam.unit) + 2;
+        const b_row = @divFloor(y +| dy +| length, seam.unit) + 3;
+        const cx = l *| seam.unit;
+        const cy = t_row *| seam.unit;
+        // The line's rectangle in its turned frame, from the item's
+        // corner: along from its line-left end, its top the band's edge
+        // on the over side.
+        const fx: i32 = if (run.right) y +| dy -| cy else cy -| (y +| dy +| length);
+        const fy: i32 = (if (run.right) cx -| (at +| dx +| t) else at +| dx -| cx) + shift;
+        // The pieces down the page on whole pixels from the item's top,
+        // moved with the line.
+        const kept = try p.wholePieces(pieces, y +| dy, cy);
+        if (pieces.len > 0 and kept[1] == 0) return;
+        const index = try store.add(p.memory, .{ .deco = .{
+            .x = toPx(fx),
+            .y = toPx(fy),
+            .length = toPx(length),
+            .thickness = toPx(thickness),
+            .style = switch (style) {
+                .dotted => .dotted,
+                .dashed => .dashed,
+                else => .wavy,
+            },
+            .turn = if (run.right) 1 else 2,
+            .colour = colour_,
+            .pieces = kept,
+        } });
+        try p.add(.{ .kind = .effect, .box = b, .x = cx, .y = cy, .width = (r -| l) *| seam.unit, .height = (b_row -| t_row) *| seam.unit, .effect = index, .ink = p.tint != null });
+    }
+
+    /// The spans of `spans` (`seam.Fonts.intercepts`, across `text`)
+    /// of characters whose ink an underline does not skip under
+    /// `text-decoration-skip-ink: auto` (Blink's
+    /// `CanTextDecorationSkipInk`) - CJK ideographs and symbols, Hangul,
+    /// Linear B's ideograms, `/`, `\` and `_` - made empty: those whose
+    /// middle is within one, every one of them along the text.
+    fn inkKept(p: *Painter, face: *const box_mod.Face, text: []const u8, spacing: seam.Spacing, rtl: bool, spans: []seam.Fonts.Span) void {
+        const fonts = p.layout.fonts;
+        var total: ?i32 = null;
+        // The width of the text before the character, where it was
+        // measured for the one before it.
+        var before: ?i32 = null;
+        var i: usize = 0;
+        while (i < text.len) {
+            const r = utf8.read(text[i..]);
+            const next = i + @max(r.length, 1);
+            if (skipsInk(r.char)) {
+                before = null;
+                i = next;
+                continue;
+            }
+            const a = before orelse fonts.widthRead(face.font, text[0..i], spacing, rtl);
+            const z = fonts.widthRead(face.font, text[0..next], spacing, rtl);
+            before = z;
+            if (rtl and total == null) total = fonts.widthRead(face.font, text, spacing, rtl);
+            const k: [2]i32 = if (rtl) .{ total.? - z, total.? - a } else .{ a, z };
+            for (spans) |*sp| {
+                const mid = @divTrunc(sp.from + sp.to, 2);
+                if (sp.to > sp.from and mid >= k[0] and mid < k[1]) sp.to = sp.from;
+            }
+            i = next;
+        }
+    }
+
+    /// A line of a text decoration, its rectangle from (`x`, `y`) `w`
+    /// long and `thickness` thick, in its decorating style's
+    /// `text-decoration-style`, as Blink's `DecorationLinePainter` draws
+    /// it (since 1.73): `solid` as many whole pixels thick as the
+    /// thickness holds, one at least; `double` that and a second as
+    /// thick, the thickness and a pixel further from the text -
+    /// below an underline, above an overline, below a line through by
+    /// whole pixels -, on the nearest pixel; `dotted`, `dashed` and
+    /// `wavy` as `fx.drawDeco` draws them, a wavy one the thickness and
+    /// a pixel off the text too (the middle of a line through). Where
+    /// no effects are drawn, solid.
+    fn decorationLine(p: *Painter, b: *const Box, deco: *const css.Style, x: i32, y: i32, w: i32, thickness: i32, colour: u32, which: LineSide) Error!void {
+        return p.decorationPieces(b, deco, x, y, w, thickness, colour, which, &.{});
+    }
+
+    /// A decoration's line (`decorationLine`) drawn only in `pieces` of
+    /// it, from `x` (64ths) - all of it for none -, where it is cut for
+    /// the ink of its text (`skippingInk`): one item, the pieces kept
+    /// with the effects (`fx.Store.pieces`), as Blink clips the one line
+    /// it draws (since 1.73).
+    fn decorationPieces(p: *Painter, b: *const Box, deco: *const css.Style, x: i32, y: i32, w: i32, thickness: i32, colour: u32, which: LineSide, pieces: []const [2]i32) Error!void {
+        const rows = @max(seam.unit, @divFloor(thickness, seam.unit) * seam.unit);
+        const style = deco.box.text_decoration_style;
+        const away = thickness + seam.unit;
+        switch (style) {
+            .solid => return p.rectIn(b, x, y, w, rows, colour, try p.keepPieces(pieces), false),
+            .double => {
+                const kept = try p.keepPieces(pieces);
+                try p.rectIn(b, x, y, w, rows, colour, kept, false);
+                const off = switch (which) {
+                    .under => away,
+                    .over => -away,
+                    .through => @divFloor(away, seam.unit) * seam.unit,
+                };
+                return p.rectIn(b, x, @divFloor(y + off + seam.unit / 2, seam.unit) * seam.unit, w, rows, colour, kept, false);
+            },
+            .dotted, .dashed, .wavy => {},
+        }
+        const store = p.fx orelse return p.rect(b, x, y, w, rows, colour);
+        if (p.coverage != null) return p.rect(b, x, y, w, rows, colour);
+        var at_y = y;
+        if (style == .wavy) at_y += switch (which) {
+            .under => away,
+            .over => -away,
+            .through => 0,
+        };
+        var colour_ = colour;
+        var dx: i32 = 0;
+        var dy: i32 = 0;
+        if (p.tint) |t| {
+            colour_ = t.colour;
+            dx = t.dx;
+            dy = t.dy;
+        }
+        if (colour_ >> 24 == 0 or w <= 0) return;
+        // Room for its dots and waves about the rectangle, on whole
+        // pixels.
+        const reach = if (style == .wavy) 4 * thickness + 8 * seam.unit else thickness + 2 * seam.unit;
+        const l = @divFloor(x +| dx, seam.unit) - 2;
+        const t = @divFloor(at_y +| dy -| reach, seam.unit);
+        const r = @divFloor(x +| dx +| w, seam.unit) + 3;
+        const bt = @divFloor(at_y +| dy +| thickness +| reach, seam.unit) + 1;
+        // The pieces across on whole pixels from the item's left, moved
+        // with the line.
+        const kept = try p.wholePieces(pieces, x +| dx, l *| seam.unit);
+        if (pieces.len > 0 and kept[1] == 0) return;
+        const index = try store.add(p.memory, .{ .deco = .{
+            .shift = if (style == .wavy) toPx(p.alongDecorating(b, x)) else 0,
+            .x = toPx(x +| dx -| l *| seam.unit),
+            .y = toPx(at_y +| dy -| t *| seam.unit),
+            .length = toPx(w),
+            .thickness = toPx(thickness),
+            .style = switch (style) {
+                .dotted => .dotted,
+                .dashed => .dashed,
+                else => .wavy,
+            },
+            .colour = colour_,
+            .pieces = kept,
+        } });
+        try p.add(.{ .kind = .effect, .box = b, .x = l *| seam.unit, .y = t *| seam.unit, .width = (r -| l) *| seam.unit, .height = (bt -| t) *| seam.unit, .effect = index, .ink = p.tint != null });
     }
 };
 
@@ -8337,6 +9652,12 @@ const ColumnRun = struct {
     /// The over side is the right: in all but `sideways-lr`.
     right: bool,
     orientation: seam.Orientation,
+    /// The fragment's text set down the column, from `start` `whole`
+    /// long: where its glyphs are, which its underline skips the ink of
+    /// (`Painter.columnSkipping`).
+    text: []const u8 = &.{},
+    start: i32 = 0,
+    whole: i32 = 0,
 
     /// The left of a band `t` thick from `from` toward the over side of
     /// the line the glyphs stand on.
@@ -8345,23 +9666,216 @@ const ColumnRun = struct {
     }
 };
 
+/// Whether the decorations of a box's ancestors stop at it, as Blink's
+/// `StopPropagateTextDecorations` stops them (CSS Text Decoration 3's
+/// 2.1, since 1.73): at an atomic inline-level box, a float, a box
+/// positioned out of the flow, ruby's text; not at a block that is a
+/// formatting context of its own - a flex or grid container, a table,
+/// a box with a writing mode of its own, one that scrolls -, whose
+/// in-flow children they go on to.
+fn stopsDecorations(b: *const Box) bool {
+    return b.kind == .inline_block or b.out != .none or b.flags.replaced or b.style.box.display.internal == .ruby_text;
+}
+
+/// The most places a line is cut for ink in a piece of text
+/// (`Painter.inkCuts`).
+const most_cuts = 128;
+
+/// The pieces of a line from `start` `length` long (64ths) left between
+/// `cuts`, in order by their starts (`Painter.inkCuts`): from `start`,
+/// into `out`; how many.
+fn piecesBetween(cuts: []const [2]i32, start: i32, length: i32, out: *[most_cuts + 1][2]i32) usize {
+    var n: usize = 0;
+    var from = start;
+    const end = start +| length;
+    var k: usize = 0;
+    while (from < end) {
+        while (k < cuts.len and cuts[k][1] <= from) k += 1;
+        const to = if (k < cuts.len) @min(end, @max(from, cuts[k][0])) else end;
+        if (to > from and n < out.len) {
+            out[n] = .{ from - start, to - start };
+            n += 1;
+        }
+        if (k >= cuts.len) break;
+        from = @max(from, cuts[k][1]);
+        k += 1;
+    }
+    return n;
+}
+
+/// Which line of a text's decorations (`Painter.decorationLine`).
+const LineSide = enum { under, over, through };
+
+/// Whether an underline skips a character's ink under
+/// `text-decoration-skip-ink: auto` (Blink's `CanTextDecorationSkipInk`):
+/// not a CJK ideograph or symbol (`justify.isCjk`), Hangul, Linear B's
+/// ideograms, `/`, `\\` or `_`.
+fn skipsInk(c: u32) bool {
+    if (c == '/' or c == '\\' or c == '_') return false;
+    if (justify.isCjk(c)) return false;
+    return switch (c) {
+        0x1100...0x11FF, 0x3130...0x318F, 0xAC00...0xD7AF, 0xA960...0xA97F, 0xD7B0...0xD7FF, 0x10080...0x100FF => false,
+        else => true,
+    };
+}
+
+/// The bounds across of a decoration's line in `style`, from `y` and
+/// `thickness` thick (64ths), as Blink's `DecorationLinePainter::Bounds`
+/// has them: a solid line's rectangle; a double one's with the second
+/// line's; a dotted or dashed one's about the middle pixel row, its
+/// thickness rounded; a wavy one's ribbon, whole pixels.
+fn decorationBounds(style: css.DecorationStyle, y: i32, thickness: i32, which: LineSide) [2]i32 {
+    const away = thickness + seam.unit;
+    switch (style) {
+        .solid => return .{ y, y + thickness },
+        .double => {
+            const off: i32 = switch (which) {
+                .under => away,
+                .over => -away,
+                .through => @divFloor(away, seam.unit) * seam.unit,
+            };
+            return .{ @min(y, y + off), @max(y, y + off) + thickness };
+        },
+        .dotted, .dashed => {
+            const t = @divFloor(thickness + seam.unit / 2, seam.unit) * seam.unit;
+            const mid = @divFloor(y + @max(@divTrunc(thickness, 2), seam.unit / 2), seam.unit) * seam.unit;
+            return .{ mid - @divTrunc(t, 2), mid + @divTrunc(t, 2) };
+        },
+        .wavy => {
+            const tf = @max(1.0, @as(f32, @floatFromInt(thickness)) / seam.unit);
+            const cp = 0.5 + @round(3 * tf + 0.5);
+            const reach = 0.2887 * cp + tf / 2;
+            const line_y = y + switch (which) {
+                .under => away,
+                .over => -away,
+                .through => 0,
+            };
+            return .{ line_y + seam.fromPx(@floor(0.5 - reach)), line_y + seam.fromPx(@ceil(0.5 + reach)) };
+        },
+    }
+}
+
+/// The most decorating boxes a piece of text's lines are drawn for.
+const max_decorations = 16;
+
+/// A decorating box of a piece of text (`Painter.decorationKeys`): the
+/// style it decorates in, the font its lines are measured by, their
+/// colour.
+const DecoKey = struct {
+    box: *const Box,
+    style: *const css.Style,
+    font: *const css.Font,
+    colour: u32,
+};
+
+/// The piece of text `Painter.decorations` draws the lines of
+/// (`Painter.deco_at`): its block's lines and its fragment's index.
+const DecoAt = struct {
+    ls: *const box_mod.Lines,
+    index: u32,
+    /// The left of the block's content box on the page, across.
+    cx: i32 = 0,
+};
+
+/// Whether a `text-decoration-inset` insets: `auto`, or an end not 0.
+fn insetGiven(v: css.DecorationInset) bool {
+    if (v.auto) return true;
+    const zero = css.LengthPercentage{};
+    return !(std.meta.eql(v.start, zero) and std.meta.eql(v.end, zero));
+}
+
+/// Where a leaf of a line stands along it, from its line-left end: its
+/// left across; down a column its top, its bottom read up.
+fn alongLine(g: box_mod.Fragment, vertical: bool, up: bool) i64 {
+    if (!vertical) return g.x;
+    return if (up) -@as(i64, g.y) - g.height else g.y;
+}
+
+/// The index of the line fragment `k` of `ls` is on.
+fn lineOf(ls: *const box_mod.Lines, k: u32) usize {
+    for (ls.lines, 0..) |ln, i| {
+        if (k >= ln.first and k < ln.first + ln.count) return i;
+    }
+    return ls.lines.len;
+}
+
+/// The leaf of a line - a text or an atomic box - beside leaf `k` in
+/// the order they stand along it, after it where `forward`; with
+/// `across`, on into the line before or after where it has none on
+/// its own. Null for none.
+fn leafBeside(ls: *const box_mod.Lines, k: u32, forward: bool, across: bool) ?u32 {
+    const vertical = ls.frame.vertical();
+    const up = ls.frame == .lr_up;
+    var row = lineOf(ls, k);
+    if (row == ls.lines.len) return null;
+    var from: i64 = alongLine(ls.fragments[k], vertical, up);
+    var from_index: u32 = k;
+    var fresh = false;
+    while (true) {
+        const ln = ls.lines[row];
+        var best: ?u32 = null;
+        var best_at: i64 = 0;
+        for (ln.first..ln.first + ln.count) |j_| {
+            const j: u32 = @intCast(j_);
+            const g = ls.fragments[j];
+            if (g.kind != .text and g.kind != .atomic) continue;
+            const o = alongLine(g, vertical, up);
+            if (!fresh) {
+                const beyond = if (forward) (o > from or (o == from and j > from_index)) else (o < from or (o == from and j < from_index));
+                if (!beyond) continue;
+            }
+            const nearer = if (best) |bj| (if (forward) (o < best_at or (o == best_at and j < bj)) else (o > best_at or (o == best_at and j > bj))) else true;
+            if (nearer) {
+                best = j;
+                best_at = o;
+            }
+        }
+        if (best) |j| return j;
+        if (!across) return null;
+        if (forward) {
+            row += 1;
+            if (row == ls.lines.len) return null;
+        } else {
+            if (row == 0) return null;
+            row -= 1;
+        }
+        fresh = true;
+        from = 0;
+        from_index = 0;
+    }
+}
+
+/// How long a leaf of a line is along it.
+fn lengthOf(g: box_mod.Fragment, vertical: bool) i32 {
+    return if (vertical) g.height else g.width;
+}
+
+/// A piece's inset at an end, from the run's (Blink's
+/// `ResolveInsetForFragment`): a negative one at the run's first piece
+/// alone, a positive one what reaches past the `before` before it.
+fn insetForPiece(inset: i32, before: i32) i32 {
+    if (inset <= 0) return if (before == 0) inset else 0;
+    return @max(inset - before, 0);
+}
+
 /// Where a fragment of a line set down a column begins along it, from
 /// its line-left end: its top - its bottom, in `sideways-lr`.
 fn alongOf(g: box_mod.Fragment, high: i32, up: bool) i32 {
     return if (up) high - g.y - g.height else g.y;
 }
 
-/// Whether a box's text is in Japanese, Korean or Mongolian (`lang`),
-/// whose underline in a column is at its right by default (CSS Text
-/// Decoration 3's 2.6, as its tests have it; Blink leaves Mongolian's
-/// at the left).
+/// Whether a box's text is in Japanese or Korean (`lang`), whose
+/// underline in a column is at its right by default, as Blink's
+/// `ResolveUnderlinePosition` puts it for kana and Hangul - Mongolian's
+/// at the left, as Chrome 159 draws it (1.73), though CSS Text
+/// Decoration 3's 2.6 has it at the right.
 fn underlineRight(b: *const Box) bool {
     var at = b.node;
     while (at) |n| : (at = n.parent) {
         if (n.kind != tree.ELEMENT) continue;
         const lang = std.mem.span(states.languageOf(n) orelse continue);
         const primary = lang[0 .. std.mem.indexOfScalar(u8, lang, '-') orelse lang.len];
-        for ([_][]const u8{ "ja", "ko", "mn" }) |one| {
+        for ([_][]const u8{ "ja", "ko" }) |one| {
             if (std.ascii.eqlIgnoreCase(primary, one)) return true;
         }
         return false;
@@ -9284,6 +10798,8 @@ fn columnOf(f: box_mod.Frame) fx_mod.Widget.Column {
 /// A shape grown by `d` on every side - shrunk where it is less than 0
 /// -, each radius it has with it, as Skia grows a rounded rectangle.
 fn grown(r: fx_mod.Round, d: f32) fx_mod.Round {
+    // Shaped corners (`corner-shape`) keep the border box's radii.
+    if (r.isShaped()) return r.spread(d);
     var out = fx_mod.Round{ .x = r.x - d, .y = r.y - d, .width = @max(0, r.width + 2 * d), .height = @max(0, r.height + 2 * d), .radii = r.radii };
     for (&out.radii) |*c| {
         for (c) |*v| {

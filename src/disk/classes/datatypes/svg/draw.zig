@@ -941,6 +941,8 @@ const Style = struct {
     language: u32 = 0,
     /// `text-spacing-trim` (since 1.24, `trim.zig`).
     spacing_trim: css.TextSpacingTrim = .normal,
+    /// `text-shadow` (since 1.25), in the cascade's memory.
+    text_shadows: []const css.Shadow = &.{},
     // Not inherited.
     opacity: f32 = 1,
     shown: bool = true,
@@ -1328,6 +1330,9 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
         /// The box a paint of the box's units is of while a `text` is
         /// drawn: the whole text's, not the path's (since 1.7).
         paint_box: ?vector.Rect = null,
+        /// The colour a `text`'s shadow is painted in while it is drawn
+        /// (`drawText`, since 1.25): its fill and its stroke in it.
+        shadow: ?vector.Colour = null,
         /// Which laying out of a text the work holds.
         laid_serial: u32 = 0,
         /// How many documents drawn as an `image` this one is inside.
@@ -2401,6 +2406,47 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
             const saved_box = p.paint_box;
             p.paint_box = laid.box;
             var again = Again{ .node = node, .delta = top.delta, .style = &style, .viewport = viewport, .serial = laid.serial, .scale = drawn_scale };
+            // Its shadows first, the last under the others: its glyphs and
+            // lines again, moved by each, filled and stroked as they are
+            // in its colour - the paints' own alpha not counted -, as
+            // Chrome 159 paints them (Blink's `kShadowRespectsTransforms`,
+            // `kShadowIgnoresAlpha`; since 1.25). The move is in the
+            // space the text's glyphs are drawn in: its units over the
+            // scale its font is laid out at (`screenScale`), as Blink
+            // paints a text laid out at that scale through the matrix
+            // over it - a text scaled twice moved by the shadow's pixels.
+            // A blurred one on a layer of its own, blurred by a Gaussian
+            // of half its blur radius in that space, through the root of
+            // its area's scale (Blink's `BlurRadiusToStdDev`, Skia's blur
+            // respecting the matrix); not drawn without the layer.
+            if (p.clipping == null and !p.media.hit_boxes) {
+                var i = style.text_shadows.len;
+                while (i > 0) {
+                    i -= 1;
+                    const sh = style.text_shadows[i];
+                    const colour = values.fromComputed(sh.colour, style.colour);
+                    if (!(colour.a > 0)) continue;
+                    const blurred = sh.blur > 0;
+                    if (blurred and p.vb.PushLayer(p.canvas, 1) != vector.VECTOR_OK) continue;
+                    const unscale = if (drawn_scale > 0) 1 / drawn_scale else 1;
+                    const moved = drawn.then(Matrix.translate(sh.x * unscale, sh.y * unscale));
+                    p.shadow = colour;
+                    defer p.shadow = null;
+                    var at: u32 = 0;
+                    while (at < laid.count) {
+                        const run = p.work.clusters[at].run;
+                        var end = at + 1;
+                        while (end < laid.count and p.work.clusters[end].run == run) end += 1;
+                        p.drawClusters(at, end, &moved, viewport, &again);
+                        at = end;
+                    }
+                    if (blurred) {
+                        const deviation = sh.blur / 2 * @sqrt(@abs(drawn.a * drawn.d - drawn.b * drawn.c)) * unscale;
+                        _ = p.vb.BlurLayer(p.canvas, deviation, deviation);
+                        p.vb.PopLayer(p.canvas);
+                    }
+                }
+            }
             var start: u32 = 0;
             while (start < laid.count) {
                 const run = p.work.clusters[start].run;
@@ -3650,6 +3696,8 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
         /// False for a glyph drawn in none of them, whose outline is then
         /// drawn as any other's.
         fn drawInColour(p: *P, outline: *truetype.Outline, glyph: u32, placed: Matrix, flush: *const Flush) bool {
+            // A shadow is of its outline (`shadow`).
+            if (p.shadow != null) return false;
             const count = p.ext.GlyphPaints(outline, glyph, null, 0);
             if (count != 0) {
                 flush.now(p);
@@ -3879,6 +3927,23 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
                 return;
             }
             const stroked = style.stroke != .none and style.stroke_width.resolveAt(.other, viewport, style.font_size) > 0;
+            // A shadow: its shape in the shadow's colour (`shadow`).
+            if (p.shadow) |colour| {
+                var paint = vector.Paint{ .colour = colour };
+                if (style.aliased) paint.flags |= vector.PAINTF_ALIASED;
+                if (style.fill != .none) {
+                    _ = p.vb.FillPath(p.canvas, p.path, matrix, &paint, vector.RULE_NONZERO);
+                    if (glyphs and run.thicken > 0) {
+                        const thicker = vector.Stroke{ .width = run.thicken, .join = vector.JOIN_ROUND };
+                        _ = p.vb.StrokePath(p.canvas, p.path, matrix, &paint, &thicker);
+                    }
+                }
+                if (stroked) {
+                    const stroke = p.strokeOf(style, viewport);
+                    _ = p.vb.StrokePath(p.canvas, p.path, matrix, &paint, &stroke);
+                }
+                return;
+            }
             const stroke_first = glyphs and style.stroke_first;
             if (stroked and stroke_first) p.strokeShape(style, matrix, 1, viewport);
             if (style.fill != .none) {
@@ -4482,8 +4547,8 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
         fn basePaint(p: *P, which: values.Paint, opacity: f32, style: *const Style, matrix: *const Matrix, viewport: [2]f32) ?vector.Paint {
             return switch (which) {
                 .none => null,
-                .colour => |c| .{ .colour = c, .opacity = opacity },
-                .current => .{ .colour = style.colour, .opacity = opacity },
+                .colour => |c| solidPaint(c, opacity),
+                .current => solidPaint(style.colour, opacity),
                 .context_fill, .context_stroke => p.contextPaint(which == .context_fill, opacity, matrix),
                 .url => |url| {
                     // A paint server that comes to nothing - no stops, no
@@ -5124,7 +5189,10 @@ fn styleFrom(s: *Style, c: *const css.Style, parent: *const Style) void {
     };
     s.letter_spacing = if (text.letter_spacing.normal) .{ .value = 0 } else lengthFrom(text.letter_spacing.value);
     s.word_spacing = lengthFrom(text.word_spacing);
-    const line = box.text_decoration_line;
+    // An element of `display: contents` makes no box its lines would be
+    // carried down by: they go to nothing in it (CSS Text Decoration
+    // 3's 2.1, as Chrome 159 draws them).
+    const line = if (box.display.box == .contents) css.DecorationLine{} else box.text_decoration_line;
     s.decoration_own = (if (line.underline) decoration_under else 0) | (if (line.line_through) decoration_through else 0) | (if (line.overline) decoration_over else 0);
     s.decoration = parent.decoration | s.decoration_own;
     s.dominant = switch (painting.dominant_baseline) {
@@ -5176,6 +5244,7 @@ fn styleFrom(s: *Style, c: *const css.Style, parent: *const Style) void {
     s.opacity = values.clamp01(box.opacity);
     s.shown = box.display.box != .none;
     s.filter = filtersOf(c);
+    s.text_shadows = if (c.effects.text_shadows) |list| list[0..c.effects.text_shadow_count] else &.{};
     s.clip = addressOf(box.clip_path);
     const cp = &c.effects.clip_path;
     s.clip_shape = if (cp.kind == .shape or cp.kind == .box) cp else null;
@@ -5685,6 +5754,15 @@ fn alignmentShift(run: *const Run, which: Baseline) f32 {
         .hanging => run.ascent * 0.8,
         .mathematical => run.ascent / 2,
     };
+}
+
+/// A paint of one colour at `opacity`: its alpha and the opacity one
+/// alpha of 8 bits, as Skia paints a colour Blink gives it (since 1.25) -
+/// `rgba(255, 255, 0, 0.5)` as `#FFFF00` at a `fill-opacity` of 0.5.
+fn solidPaint(c: vector.Colour, opacity: f32) vector.Paint {
+    var colour = c;
+    colour.a = @round(std.math.clamp(c.a * opacity, 0, 1) * 255) / 255;
+    return .{ .colour = colour };
 }
 
 /// What can be drawn: what a `switch` chooses among - a `foreignObject`

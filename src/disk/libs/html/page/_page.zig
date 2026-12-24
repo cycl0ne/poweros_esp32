@@ -174,6 +174,37 @@ pub const CLIP_RECT_REVISION = 42;
 /// (`css.Style.gaps`, 1.42); one before has `css.Columns`' one column
 /// rule, for multi-column containers only.
 pub const GAPS_REVISION = 42;
+/// The first css.library whose styles keep `margin-trim`
+/// (`css.Layout.margin_trim`, 1.43); one before ends its struct before
+/// it, and no margin is trimmed.
+pub const MARGIN_TRIM_REVISION = 43;
+/// The first css.library whose styles keep `corner-shape`
+/// (`css.Edges.corner_shape`, 1.43); one before ends its struct before
+/// it, and every corner is round.
+pub const CORNER_SHAPE_REVISION = 43;
+/// The first css.library whose styles keep `text-decoration-inset`
+/// (`css.Box.text_decoration_inset`, 1.43); one before ends its struct
+/// before it, and no decoration line is inset.
+pub const DECORATION_INSET_REVISION = 43;
+/// The first css.library whose styles keep `text-autospace`
+/// (`css.Text.text_autospace`, 1.43); one before ends its struct before
+/// it, and no space is put between ideographs and letters.
+pub const TEXT_AUTOSPACE_REVISION = 43;
+/// The first css.library whose styles keep `text-fit`
+/// (`css.Text.text_fit`, 1.43); one before ends its struct before it.
+pub const TEXT_FIT_REVISION = 43;
+/// The first css.library whose styles keep `border-shape`
+/// (`css.Effects.border_shape`, 1.43); one before ends its struct before
+/// it, and no border is shaped.
+pub const BORDER_SHAPE_REVISION = 43;
+/// The first css.library whose `background-clip` reads `border-area`
+/// (`css.BackgroundClip.border_area`, 1.43); one before has no such
+/// value, and no background is clipped to its border's area.
+pub const BORDER_AREA_REVISION = 43;
+/// The first css.library whose styles keep `flex-wrap: balance` and
+/// `flex-line-count` (`css.Layout.flex_wrap_balance`, 1.43); one before
+/// ends its struct before them, and every flex line is filled greedily.
+pub const FLEX_BALANCE_REVISION = 43;
 /// The first exec that tells how many cores it runs on (`CoreCount`).
 pub const EXEC_CORES_REVISION = 33;
 pub const DISKFONT_REVISION = 19;
@@ -332,6 +363,9 @@ pub const Held = struct {
     /// The fonts other than their faces' own its texts are drawn in, in
     /// the faces it keeps (`fallbacksIn`, since 1.57).
     fallbacks: _measures.Fallbacks = .{},
+    /// Where its texts' glyphs cross the bands of the lines that skip
+    /// their ink, in the faces it keeps (`interceptsIn`, since 1.73).
+    crossed: engine.page_ink.Cuts = .{},
     /// The memory of its page in the engine: all it holds, given back
     /// with it (1.8).
     heap: heap_mod.Heap = undefined,
@@ -821,6 +855,7 @@ const fonts_vtable = seam.Fonts.VTable{
     .ink = inkIn,
     .fallbacks = fallbacksIn,
     .along = alongOf,
+    .intercepts = interceptsIn,
 };
 
 /// The outline a formula in `face` is laid out by (1.53): its font's,
@@ -956,6 +991,144 @@ fn alongOf(context: *anyopaque, font: *anyopaque, char: u32, down: bool, alone: 
     const b = scaledBox(.{ .advance = v.advance, .x_min = if (inked) v.origin_y - m.y_max else 0, .x_max = if (inked) v.origin_y - m.y_min else 0 }, o.em, o.units_per_em);
     out.* = .{ .glyph = number, .advance = b.advance, .start = b.x_min, .end = b.x_max };
     return true;
+}
+
+/// Where the ink of a text drawn in a face crosses a band below its
+/// baseline (`seam.Fonts.intercepts`, 1.73, for
+/// `text-decoration-skip-ink`): its glyphs laid out as `Text` draws
+/// them from the text's left - each run of a page's own font from where
+/// the one before it ended, the point's fraction kept, each glyph in the
+/// font that draws it, as `drawpage.zig`'s outlined text lays them -,
+/// each glyph's outline at that font's em crossing the band as Skia's
+/// `getIntercepts` finds it (`seam.Fonts.interceptOf`) - once for a
+/// glyph against a band, kept (`Outlines.crossings`). None in a font of
+/// bitmaps, or without truetype.library. In a face the page keeps, what
+/// a text found kept (`Held.crossed`): its glyphs laid out once, not on
+/// every layout - a layout after the styles were made again finds them
+/// there, as it finds its measures (`Held.measures`).
+fn interceptsIn(context: *anyopaque, font: *anyopaque, text: []const u8, spacing: seam.Spacing, rtl: bool, fraction: i32, top: i32, bottom: i32, out: []seam.Fonts.Span) usize {
+    const h: *Held = @ptrCast(@alignCast(context));
+    const face: *const Face = @ptrCast(@alignCast(font));
+    if (face.none or text.len == 0 or text.len > std.math.maxInt(u32)) return 0;
+    if (!face.kept) return interceptsFound(h, face, text, spacing, rtl, fraction, top, bottom, out);
+    const key = engine.page_ink.keyOf(face, false, text, spacing, rtl, top, bottom, 0, fraction, null);
+    if (h.crossed.find(key, text.len)) |kept| {
+        const n = @min(kept.len, out.len);
+        for (out[0..n], kept[0..n]) |*o, k| o.* = .{ .from = k[0], .to = k[1] };
+        return n;
+    }
+    const n = interceptsFound(h, face, text, spacing, rtl, fraction, top, bottom, out);
+    var room: [128][2]i32 = undefined;
+    if (n <= room.len) {
+        for (room[0..n], out[0..n]) |*r, o| r.* = .{ o.from, o.to };
+        h.crossed.keep(_base.memoryOf(h.hb), key, text.len, room[0..n]);
+    }
+    return n;
+}
+
+/// `interceptsIn` found anew.
+fn interceptsFound(h: *Held, face: *const Face, text: []const u8, spacing: seam.Spacing, rtl: bool, fraction: i32, top: i32, bottom: i32, out: []seam.Fonts.Span) usize {
+    const tb = h.tb orelse return 0;
+    const memory = _base.memoryOf(h.hb);
+    var verbs: []u8 = &.{};
+    var points: []vector.Point = &.{};
+    defer if (verbs.len > 0) memory.free(u8, verbs);
+    defer if (points.len > 0) memory.free(vector.Point, points);
+    var room: [64]graphics.TextGlyph = undefined;
+    const high: f32 = @as(f32, @floatFromInt(top)) / seam.unit;
+    const low: f32 = @as(f32, @floatFromInt(bottom)) / seam.unit;
+    const base = [_]utility.TagItem{
+        .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(face.font) },
+        .{ .tag = graphics.RPTAG_TextStyle, .data = face.soft },
+        .{ .tag = graphics.RPTAG_LetterSpacing, .data = @bitCast(@as(isize, spacing.letter)) },
+        .{ .tag = graphics.RPTAG_WordSpacing, .data = @bitCast(@as(isize, spacing.word)) },
+        .{ .tag = graphics.RPTAG_TextDirection, .data = if (rtl) graphics.TEXTDIR_RIGHT_TO_LEFT else graphics.TEXTDIR_LEFT_TO_RIGHT },
+        .{},
+    };
+    // The point: the text's left, its right read from right to left.
+    const point: i32 = fraction + if (rtl) measure(h, face, text, spacing, true) else 0;
+    h.gb.SetRPAttrs(h.rp, &base);
+    var moved: i32 = 0;
+    var n: usize = 0;
+    // A face of one font draws the text in one run, whose length no run
+    // after it needs.
+    const one_run = !_runs.split(face);
+    var it = _runs.drawn(h, face, text);
+    while (it.next()) |run| {
+        if (run.text.len == 0) continue;
+        h.gb.SetRPAttrs(h.rp, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(run.font) }, .{ .tag = graphics.RPTAG_TextStyle, .data = run.soft }, .{} });
+        const from = if (rtl) point - moved else point + moved;
+        if (!one_run) moved += lengthOf(h.gb, h.rp, run.text);
+        placeFraction(h.gb, h.rp, from);
+        const count: u32 = @intCast(run.text.len);
+        const got = h.gb.TextGlyphs(h.rp, run.text.ptr, count, &room, room.len);
+        var glyphs: []graphics.TextGlyph = room[0..@min(got, room.len)];
+        var held: ?[]graphics.TextGlyph = null;
+        defer if (held) |more| memory.free(graphics.TextGlyph, more);
+        if (got > room.len) {
+            if (memory.alloc(graphics.TextGlyph, got)) |more| {
+                held = more;
+                glyphs = more[0..@min(h.gb.TextGlyphs(h.rp, run.text.ptr, count, more.ptr, got), got)];
+            }
+        }
+        const run_x: f32 = @floatFromInt(cursorOf(h.gb, from));
+        for (glyphs) |g| {
+            if (n == out.len) return n;
+            const by_number = g.flags & graphics.GLYPHREQ_NUMBER != 0;
+            // Where this glyph crossed this band before: its outline not
+            // read again (the span moves with the glyph's origin).
+            const kept = h.outlines.crossingAt(h, g.font, g.which, by_number, top, bottom, g.y);
+            const local: [2]f32 = if (kept != null and kept.?.font == g.font and kept.?.glyph == g.which and kept.?.number == by_number and
+                kept.?.top == top and kept.?.bottom == bottom and kept.?.up == g.y)
+                (if (kept.?.crosses) kept.?.span else continue)
+            else found: {
+                h.outlines.open(h, g.font, run.font);
+                const o = h.outlines.of(g.font) orelse continue;
+                const outline = o.held.?.outline;
+                const number = if (by_number) g.which else tb.GlyphIndex(outline, g.which);
+                const segments = segmentsIn(tb, memory, outline, number, &verbs, &points) orelse continue;
+                const span = seam.Fonts.interceptOf(segments.verbs[0..segments.verb_count], segments.points[0..segments.point_count], o.scale, 0, @floatFromInt(g.y), high, low);
+                if (kept) |c| c.* = .{ .font = g.font, .glyph = g.which, .number = by_number, .top = top, .bottom = bottom, .up = g.y, .crosses = span != null, .span = span orelse .{ 0, 0 } };
+                break :found span orelse continue;
+            };
+            const gx = run_x + @as(f32, @floatFromInt(g.x));
+            out[n] = .{ .from = @as(i32, @intFromFloat(@floor((gx + local[0]) * seam.unit))) - fraction, .to = @as(i32, @intFromFloat(@ceil((gx + local[1]) * seam.unit))) - fraction };
+            n += 1;
+        }
+    }
+    return n;
+}
+
+/// A glyph's outline (`GlyphSegments`) in `verbs` and `points`, grown
+/// for it (`interceptsIn`).
+fn segmentsIn(tb: *TrueTypeBase, memory: anytype, outline: *truetype.Outline, glyph: u32, verbs: *[]u8, points: *[]vector.Point) ?truetype.Segments {
+    var tries: u32 = 0;
+    while (tries < 2) : (tries += 1) {
+        var segments = truetype.Segments{
+            .verbs = if (verbs.len > 0) verbs.ptr else undefined,
+            .points = if (points.len > 0) points.ptr else undefined,
+            .verb_room = @intCast(verbs.len),
+            .point_room = @intCast(points.len),
+        };
+        const result = tb.GlyphSegments(outline, glyph, &segments);
+        if (result == truetype.TRUETYPE_OK) return segments;
+        if (result != truetype.TRUETYPEERR_ROOM) return null;
+        if (segments.verb_count > verbs.len) {
+            if (verbs.len > 0) memory.free(u8, verbs.*);
+            verbs.* = memory.alloc(u8, @max(segments.verb_count, 256)) orelse {
+                verbs.* = &.{};
+                return null;
+            };
+        }
+        if (segments.point_count > points.len) {
+            if (points.len > 0) memory.free(vector.Point, points.*);
+            points.* = memory.alloc(vector.Point, @max(segments.point_count, 512)) orelse {
+                points.* = &.{};
+                return null;
+            };
+        }
+    }
+    return null;
 }
 
 /// How far the ink of a text reaches as it is drawn in a face
@@ -1404,6 +1577,7 @@ pub fn closeFaces(h: *Held) void {
     h.math_outlines.closeAll(h);
     h.measures.deinit(memory);
     h.fallbacks.deinit(memory);
+    h.crossed.deinit(memory);
     for (h.found.faces[0..h.found.face_count]) |f| {
         h.gb.CloseFont(f.font);
         if (f.look) |l| memory.destroy(_look.Look, l);
@@ -1556,6 +1730,62 @@ pub fn clipRect(h: *const Held) bool {
 pub fn gaps(h: *const Held) bool {
     const cb = h.cb.lib();
     return !(cb.version == css.CSS_VERSION and cb.revision < GAPS_REVISION);
+}
+
+/// Whether the styles of `h`'s css.library keep `margin-trim`
+/// (`MARGIN_TRIM_REVISION`).
+pub fn marginTrim(h: *const Held) bool {
+    const cb = h.cb.lib();
+    return !(cb.version == css.CSS_VERSION and cb.revision < MARGIN_TRIM_REVISION);
+}
+
+/// Whether the styles of `h`'s css.library keep `corner-shape`
+/// (`CORNER_SHAPE_REVISION`).
+pub fn cornerShape(h: *const Held) bool {
+    const cb = h.cb.lib();
+    return !(cb.version == css.CSS_VERSION and cb.revision < CORNER_SHAPE_REVISION);
+}
+
+/// Whether the styles of `h`'s css.library keep `border-shape`
+/// (`BORDER_SHAPE_REVISION`).
+pub fn borderShape(h: *const Held) bool {
+    const cb = h.cb.lib();
+    return !(cb.version == css.CSS_VERSION and cb.revision < BORDER_SHAPE_REVISION);
+}
+
+/// Whether the styles of `h`'s css.library read `background-clip:
+/// border-area` (`BORDER_AREA_REVISION`).
+pub fn borderArea(h: *const Held) bool {
+    const cb = h.cb.lib();
+    return !(cb.version == css.CSS_VERSION and cb.revision < BORDER_AREA_REVISION);
+}
+
+/// Whether the styles of `h`'s css.library keep `flex-wrap: balance`
+/// (`FLEX_BALANCE_REVISION`).
+pub fn flexBalance(h: *const Held) bool {
+    const cb = h.cb.lib();
+    return !(cb.version == css.CSS_VERSION and cb.revision < FLEX_BALANCE_REVISION);
+}
+
+/// Whether the styles of `h`'s css.library keep `text-autospace`
+/// (`TEXT_AUTOSPACE_REVISION`).
+pub fn textAutospace(h: *const Held) bool {
+    const cb = h.cb.lib();
+    return !(cb.version == css.CSS_VERSION and cb.revision < TEXT_AUTOSPACE_REVISION);
+}
+
+/// Whether the styles of `h`'s css.library keep `text-fit`
+/// (`TEXT_FIT_REVISION`).
+pub fn textFit(h: *const Held) bool {
+    const cb = h.cb.lib();
+    return !(cb.version == css.CSS_VERSION and cb.revision < TEXT_FIT_REVISION);
+}
+
+/// Whether the styles of `h`'s css.library keep `text-decoration-inset`
+/// (`DECORATION_INSET_REVISION`).
+pub fn decorationInset(h: *const Held) bool {
+    const cb = h.cb.lib();
+    return !(cb.version == css.CSS_VERSION and cb.revision < DECORATION_INSET_REVISION);
 }
 
 /// Whether the styles of `h`'s css.library keep `initial-letter`
@@ -2126,6 +2356,48 @@ pub fn vectorOf(h: *Held) ?*VectorBase {
 pub const Outlines = struct {
     at: []Outline = &.{},
     count: usize = 0,
+    /// Where glyphs crossed the bands of the lines that skip their ink
+    /// (`interceptsIn`, since 1.73): kept as the page is painted again,
+    /// so a glyph's outline is read once for a band, not each time the
+    /// glyph is under a line; forgotten with the outlines.
+    crossings: []Crossing = &.{},
+
+    /// A glyph of a font - by its number, or by its character - against
+    /// a band `top` to `bottom` below the baseline (64ths), standing
+    /// `up` pixels above it: the span across its outline crosses the
+    /// band in, in pixels from its origin; none for `crosses` false.
+    pub const Crossing = struct {
+        font: ?*const graphics.TextFont = null,
+        glyph: u32 = 0,
+        number: bool = false,
+        top: i32 = 0,
+        bottom: i32 = 0,
+        up: i32 = 0,
+        crosses: bool = false,
+        span: [2]f32 = .{ 0, 0 },
+    };
+
+    /// How many crossings are kept: one in each place, the last that
+    /// came there.
+    const most_crossings = 1024;
+
+    /// The place of a glyph's crossing (`crossings`): kept there where
+    /// it is that glyph's against that band (`Crossing.font` not null
+    /// and its keys alike), else to be filled; null without memory.
+    pub fn crossingAt(o: *Outlines, h: *Held, font: *const graphics.TextFont, glyph: u32, number: bool, top: i32, bottom: i32, up: i32) ?*Crossing {
+        if (o.crossings.len == 0) {
+            const room = _base.memoryOf(h.hb).alloc(Crossing, most_crossings) orelse return null;
+            @memset(room, .{});
+            o.crossings = room;
+        }
+        var key: u64 = @intFromPtr(font);
+        key = key *% 0x9E3779B97F4A7C15 +% glyph;
+        key = key *% 0x9E3779B97F4A7C15 +% @as(u32, @bitCast(top));
+        key = key *% 0x9E3779B97F4A7C15 +% @as(u32, @bitCast(bottom));
+        key = key *% 0x9E3779B97F4A7C15 +% @as(u32, @bitCast(up)) +% @intFromBool(number);
+        key ^= key >> 29;
+        return &o.crossings[@intCast(key % most_crossings)];
+    }
 
     /// A font's outline, and how many pixels a unit of it is; none for
     /// a font made of no outline at an em - a font of bitmaps.
@@ -2193,6 +2465,8 @@ pub const Outlines = struct {
     /// it: another font may be made where it was, or where a font it
     /// fell back to was.
     pub fn forget(o: *Outlines, h: *Held, font: *const graphics.TextFont) void {
+        // Another font may be made where it was: no crossing is known.
+        for (o.crossings) |*c| c.font = null;
         var i: usize = 0;
         while (i < o.count) {
             if (o.at[i].font != font and o.at[i].via != font) {
@@ -2210,6 +2484,7 @@ pub const Outlines = struct {
             if (one.held) |held| h.db.CloseOutlineFont(held);
         }
         if (o.at.len > 0) _base.memoryOf(h.hb).free(Outline, o.at);
+        if (o.crossings.len > 0) _base.memoryOf(h.hb).free(Crossing, o.crossings);
         o.* = .{};
     }
 };

@@ -5697,9 +5697,10 @@ test "columns (row 17's C2): an underline beside a column - at the right in Japa
     , 400, 300);
     defer laid.deinit();
     // The underlines: 2 pixels wide - a tenth of the font size, as
-    // Blink makes `auto` (1.72) -, 20 long, at the right of the font's
-    // line in Japanese (its middle at 20, its over side at 30), at its
-    // left otherwise (its under side at 50 - 40 + 10 = 50).
+    // Blink makes `auto` (1.72) -, 20 long, a pixel past the em box -
+    // half the font size from the column's middle - as Chrome 159 draws
+    // them (1.73): at the right in Japanese (its middle at 20, so from
+    // 31), at the left otherwise (its middle at 60, so up to 49).
     var lines: [4][4]i32 = undefined;
     var n: usize = 0;
     var span_sides: [4][4]i32 = undefined;
@@ -5717,8 +5718,8 @@ test "columns (row 17's C2): an underline beside a column - at the right in Japa
         }
     }
     try testing.expectEqual(@as(usize, 2), n);
-    try testing.expectEqual([4]i32{ 28, 0, 2, 20 }, lines[0]);
-    try testing.expectEqual([4]i32{ 50, 0, 2, 20 }, lines[1]);
+    try testing.expectEqual([4]i32{ 31, 0, 2, 20 }, lines[0]);
+    try testing.expectEqual([4]i32{ 47, 0, 2, 20 }, lines[1]);
     // The span's borders: its top and bottom ends across its column -
     // 20 wide and 5 thick about the line's middle at 100 -, its sides
     // the whole of its length down it.

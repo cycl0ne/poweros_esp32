@@ -658,7 +658,58 @@ pub const LIBRARY_VERSION = 1;
 /// `position` make stacking contexts. A group moved by a whole-pixel
 /// 2D translate alone drawn straight; `background-clip: text` kept on
 /// a layer of its own.
-pub const LIBRARY_REVISION = 72;
+/// 73: margin-trim for block containers (through self-collapsing
+/// children and the last child whose margins collapse, before each
+/// multicol spanner with the columns balanced again, a float after the
+/// last child at its border edge, a fieldset's content not; flex and
+/// grid untouched, as Chrome 159). Corner shapes painted for
+/// backgrounds, borders, outlines and focus rings, shadows, overflow
+/// and clip-path box clips and offset-path outlines, corners reaching
+/// into the opposite one making all radii smaller; dashed and dotted
+/// rounded or shaped borders dashed along their whole centre line;
+/// Blink's background bleed shrink, none under a border image.
+/// border-shape drawn as Chrome 159 draws it (shadows, background,
+/// inset shadows, border, outlines and focus ring along the shape,
+/// content cut at its inner edge); background-clip: border-area masked
+/// by the border. Hit testing as Blink's: nothing found that rounded
+/// corners, a border shape or a clip-path shape cut off. clip-path
+/// path(), shape() and url() of a one-shape SVG clipPath.
+/// shape-outside as Blink's ShapeOutsideInfo: shapes in pixels cut to
+/// the margin box, polygon edges touching a line's band taking no
+/// room, a line too wide beside a shape tried a pixel lower, box radii
+/// fitted, vertical writing modes, raster shapes from pictures
+/// (shape-image-threshold, object-fit), gradients, path() and shape(),
+/// grown by shape-margin. Text decorations: dotted, dashed, wavy and
+/// double drawn as Skia strokes them, across and down columns;
+/// skip-ink auto/all around glyph outlines, a cut line one item with
+/// its pieces and the crossings kept by the page's faces;
+/// text-decoration-inset; underline and overline under the text,
+/// line-through over it, from the outermost decorating box in;
+/// underlines at the decorating box's baseline, `under` below the em
+/// box, vertical ones at Blink's central positions (flipped for ja and
+/// ko only); none through display:contents. text-transform by the
+/// language's rules (Turkish, Azeri, Lithuanian, Greek capitals, Dutch
+/// IJ). text-autospace between ideographs and letters, an eighth of
+/// the font size. text-fit: lines broken at the font's size, then each
+/// line's text scaled to the width (consistent, per-line,
+/// per-line-all, the limit), line heights as Blink's. flex-wrap:
+/// balance by Blink's balanced breaker; flex rows' and wrapping
+/// columns' content widths, baselines in Blink's major and minor
+/// groups, space-around/space-evenly falling back to safe center,
+/// items measured within their own or stretched height, the last two
+/// measures kept (nested max-content flex boxes 10 deep 4.6 s -> 0.1
+/// s). `stretch` for block, positioned, flex and picture sizes. Quirks
+/// and limited quirks mode as Blink's: percentage heights through
+/// auto-height blocks, the root and body filling the viewport, a
+/// line's strut only with text of its own, a `<br>`'s own line height.
+/// vertical-align top/bottom boxes carrying their content; form
+/// controls that are blocks of width auto as wide as their content;
+/// tables' column percentages as Blink's AllowColumnPercentages; a
+/// grid's and a multicol's first and last baselines. A blurred effect
+/// drawn past a tile's edge as far as its blur reaches (no seam at 256
+/// px). New features need css.library 1.43; before it they are left
+/// out.
+pub const LIBRARY_REVISION = 73;
 const BUILD_DATE = "24.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
