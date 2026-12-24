@@ -3,8 +3,9 @@
 //! computes - `min()`, `max()`, `clamp()`, `round()`, `mod()`, `rem()`,
 //! the trigonometric and exponential ones, `abs()`, `sign()`,
 //! `progress()` -, with the constants `e`, `pi`, `infinity` and `NaN`,
-//! `sibling-index()` and `sibling-count()`, and a relative colour's
-//! channels.
+//! `sibling-index()` and `sibling-count()`, a relative colour's
+//! channels, and anchor positioning's `anchor()` and `anchor-size()`
+//! (1.42), in the properties that take them (`Context.anchors`).
 //!
 //! An expression is read into a tree (`Tree`) and typed as it is read:
 //! a length plus an angle is no expression, a length over a length is a
@@ -31,7 +32,7 @@ pub const Error = error{OutOfMemory};
 
 /// An expression too long to be one a sheet means (more terms than a
 /// node holds): read as no expression.
-const Fail = error{ OutOfMemory, Complex };
+pub const Fail = error{ OutOfMemory, Complex };
 
 pub const Op = enum(u8) {
     /// A number, a percentage or a dimension: `number` in `unit`.
@@ -67,6 +68,14 @@ pub const Op = enum(u8) {
     abs,
     sign,
     progress,
+    /// `anchor()` (1.42): `side` an `AnchorSide`, `number` its
+    /// percentage, `name` its anchor's (`Node.name`); its children the
+    /// side's math function where `side` is `percent_calc`, then its
+    /// fallback where `fallback`.
+    anchor,
+    /// `anchor-size()` (1.42): `side` an `AnchorSize`, the fallback its
+    /// child where `fallback`.
+    anchor_size,
 
     /// The functions' names, in the order of the ops from `min` on.
     const function_names = [_][]const u8{
@@ -76,7 +85,11 @@ pub const Op = enum(u8) {
     };
 
     fn isFunction(op: Op) bool {
-        return @intFromEnum(op) >= @intFromEnum(Op.min);
+        return @intFromEnum(op) >= @intFromEnum(Op.min) and @intFromEnum(op) <= @intFromEnum(Op.progress);
+    }
+
+    fn isAnchor(op: Op) bool {
+        return op == .anchor or op == .anchor_size;
     }
 
     fn functionName(op: Op) []const u8 {
@@ -86,16 +99,42 @@ pub const Op = enum(u8) {
 
 pub const Rounding = enum(u8) { nearest, up, down, to_zero };
 
+/// An `anchor()`'s side (1.42).
+pub const AnchorSide = enum(u8) { inside, outside, top, left, right, bottom, start, end, self_start, self_end, center, percent, percent_calc };
+
+/// An `anchor-size()`'s size (1.42); `implied` where it names none.
+pub const AnchorSize = enum(u8) { implied, width, height, block, @"inline", self_block, self_inline };
+
+/// The writing mode an anchor function is read by (`Node.mode`), its
+/// element's as it was computed: whether the start of the horizontal
+/// and of the vertical axis are their right and bottom ends, and whether
+/// its lines run down (the inline axis vertical).
+pub const anchor_x_high: u8 = 1;
+pub const anchor_y_high: u8 = 2;
+pub const anchor_vertical: u8 = 4;
+
 pub const Node = struct {
     op: Op,
     unit: Unit = .none,
     rounding: Rounding = .nearest,
     /// progress()'s `no-clamp`: the progress is not held to 0 to 1.
     no_clamp: bool = false,
+    /// An anchor function's side or size (`AnchorSide`, `AnchorSize`),
+    /// whether it has a fallback (its last child), and the writing mode
+    /// its logical words are read by (`anchor_x_high` ...), set as its
+    /// element is styled (1.42).
+    side: u8 = 0,
+    fallback: bool = false,
+    mode: u8 = 0,
     number: f64 = 0,
     /// The children: `count` indices from `kids` on in the tree's list.
     kids: u32 = 0,
     count: u32 = 0,
+    /// An anchor function's anchor name (1.42): 0 for none; in a sheet's
+    /// tree its `<dashed-ident>`'s token index in the component values
+    /// plus one; in a style's, the address of the name as the style
+    /// keeps it.
+    name: usize = 0,
 
     fn isValue(node: Node) bool {
         return node.op == .value;
@@ -146,19 +185,40 @@ pub const Context = struct {
     /// A relative colour's channels, by name: each a number. The names
     /// are those of `channel_names`.
     channels: []const []const u8 = &.{},
+    /// The anchor functions the property takes (1.42): `anchor()` in an
+    /// inset, `anchor-size()` in an inset, a size or a margin.
+    anchors: Anchors = .{},
 };
+
+/// Which anchor functions an expression may hold (1.42).
+pub const Anchors = struct {
+    anchor: bool = false,
+    size: bool = false,
+
+    pub fn any(a: Anchors) bool {
+        return a.anchor or a.size;
+    }
+};
+
+/// Whether a function of this name is `anchor()` or `anchor-size()`.
+pub fn isAnchorFunction(name: []const u8) bool {
+    return eql(name, "anchor") or eql(name, "anchor-size");
+}
 
 pub const Parsed = struct { root: u32, type: Type };
 
 /// Whether a function of this name is a math function.
 pub fn isMathFunction(name: []const u8) bool {
-    return functionOf(name) != null;
+    const f = functionOf(name) orelse return false;
+    return f.kind != .anchor and f.kind != .anchor_size;
 }
 
-const Function = enum { calc, op, sibling_index, sibling_count };
+const Function = enum { calc, op, sibling_index, sibling_count, anchor, anchor_size };
 
 fn functionOf(name: []const u8) ?struct { kind: Function, op: Op = .sum } {
     if (eql(name, "calc")) return .{ .kind = .calc };
+    if (eql(name, "anchor")) return .{ .kind = .anchor };
+    if (eql(name, "anchor-size")) return .{ .kind = .anchor_size };
     if (eql(name, "sibling-index")) return .{ .kind = .sibling_index };
     if (eql(name, "sibling-count")) return .{ .kind = .sibling_count };
     for (Op.function_names, 0..) |function, i| {
@@ -169,6 +229,19 @@ fn functionOf(name: []const u8) ?struct { kind: Function, op: Op = .sum } {
 
 fn eql(a: []const u8, b: []const u8) bool {
     return std.ascii.eqlIgnoreCase(a, b);
+}
+
+const side_words = [_][]const u8{ "inside", "outside", "top", "left", "right", "bottom", "start", "end", "self-start", "self-end", "center" };
+const size_words = [_][]const u8{ "width", "height", "block", "inline", "self-block", "self-inline" };
+
+fn sideWord(word: []const u8) ?AnchorSide {
+    for (side_words, 0..) |known, i| if (eql(word, known)) return @enumFromInt(i);
+    return null;
+}
+
+fn sizeWord(word: []const u8) ?AnchorSize {
+    for (size_words, 0..) |known, i| if (eql(word, known)) return @enumFromInt(i + 1);
+    return null;
 }
 
 /// Reads the math function at `index` - its token a function's - into
@@ -219,6 +292,8 @@ const Parser = struct {
         const range = syntax.inside(p.values, index);
         switch (known.kind) {
             .calc => return p.wholeSum(range),
+            .anchor => return if (p.context.anchors.anchor) p.anchorFunction(range) else null,
+            .anchor_size => return if (p.context.anchors.size) p.anchorSizeFunction(range) else null,
             .sibling_index, .sibling_count => {
                 var cursor = syntax.Cursor.of(p.values, range);
                 cursor.skipWhitespace();
@@ -398,6 +473,127 @@ const Parser = struct {
         }
     }
 
+    /// `anchor( <anchor-name>? && <anchor-side> , <length-percentage>? )`
+    /// (CSS Anchor Positioning 1 §5.1), as Chrome 159 reads it: the side
+    /// a keyword, a percentage or a math function of a percentage alone,
+    /// kept as written; a length.
+    fn anchorFunction(p: *Parser, range: syntax.Range) Error!?Read {
+        var cursor = syntax.Cursor.of(p.values, range);
+        var node = Node{ .op = .anchor };
+        var side_given = false;
+        var side_kid: ?u32 = null;
+        var name_given = false;
+        while (true) {
+            cursor.skipWhitespace();
+            if (cursor.done() or cursor.kind() == .comma) break;
+            const at = cursor.at;
+            const token = cursor.value();
+            if (token.kind == .ident and syntax.isCustomName(p.values.string(token.value))) {
+                if (name_given) return null;
+                name_given = true;
+                node.name = at + 1;
+                cursor.skip();
+                continue;
+            }
+            if (side_given) return null;
+            side_given = true;
+            switch (token.kind) {
+                .ident => {
+                    const word = p.values.string(token.value);
+                    const side = sideWord(word) orelse return null;
+                    node.side = @intFromEnum(side);
+                    if (side == .center) node.number = 50;
+                },
+                .percentage => {
+                    node.side = @intFromEnum(AnchorSide.percent);
+                    node.number = token.number;
+                },
+                .function => {
+                    // A math function of a percentage, kept as written.
+                    var sub = Parser{ .tree = p.tree, .memory = p.memory, .values = p.values, .context = .{ .want = Want.percentage }, .depth = p.depth };
+                    defer sub.deinit();
+                    const read = try sub.function(at) orelse return null;
+                    if (!read.type.matches(Want.percentage)) return null;
+                    node.side = @intFromEnum(AnchorSide.percent_calc);
+                    side_kid = read.node;
+                },
+                else => return null,
+            }
+            cursor.skip();
+        }
+        if (!side_given) return null;
+        const fallback = try p.anchorFallback(&cursor, true) orelse return null;
+        var kids: [2]u32 = undefined;
+        var n: usize = 0;
+        if (side_kid) |k| {
+            kids[n] = k;
+            n += 1;
+        }
+        if (fallback.given) {
+            kids[n] = fallback.node;
+            n += 1;
+            node.fallback = true;
+        }
+        return .{ .node = try p.tree.add(p.memory, node, kids[0..n]), .type = Type.of(.px) };
+    }
+
+    /// `anchor-size( [ <anchor-name> || <anchor-size> ]? , <length-percentage>? )`,
+    /// as Chrome 159 reads it: the comma only after a name or a size.
+    fn anchorSizeFunction(p: *Parser, range: syntax.Range) Error!?Read {
+        var cursor = syntax.Cursor.of(p.values, range);
+        var node = Node{ .op = .anchor_size };
+        var size_given = false;
+        var name_given = false;
+        while (true) {
+            cursor.skipWhitespace();
+            if (cursor.done() or cursor.kind() == .comma) break;
+            const token = cursor.value();
+            if (token.kind != .ident) break;
+            const word = p.values.string(token.value);
+            if (syntax.isCustomName(word)) {
+                if (name_given) return null;
+                name_given = true;
+                node.name = cursor.at + 1;
+            } else {
+                if (size_given) return null;
+                const size = sizeWord(word) orelse break;
+                size_given = true;
+                node.side = @intFromEnum(size);
+            }
+            cursor.skip();
+        }
+        const fallback = try p.anchorFallback(&cursor, name_given or size_given) orelse return null;
+        if (fallback.given) node.fallback = true;
+        const kids: []const u32 = if (fallback.given) &.{fallback.node} else &.{};
+        return .{ .node = try p.tree.add(p.memory, node, kids), .type = Type.of(.px) };
+    }
+
+    const Fallback = struct { given: bool = false, node: u32 = 0 };
+
+    /// An anchor function's fallback: after a comma where `comma`, a
+    /// length-percentage filling the rest - a 0 a length -; none where
+    /// nothing is left. Null where what is left is no fallback.
+    fn anchorFallback(p: *Parser, cursor: *syntax.Cursor, comma: bool) Error!?Fallback {
+        cursor.skipWhitespace();
+        if (cursor.done()) return .{};
+        if (comma) {
+            if (cursor.kind() != .comma) return null;
+            cursor.skip();
+        }
+        const read = try p.sum(cursor) orelse return null;
+        cursor.skipWhitespace();
+        if (!cursor.done()) return null;
+        var node = read.node;
+        var t = read.type;
+        const n = p.tree.node(node);
+        if (n.isNumber() and n.number == 0) {
+            node = try p.tree.value(p.memory, 0, .px);
+            t = Type.of(.px);
+        }
+        if (!t.matches(Want.length_percentage)) return null;
+        return .{ .given = true, .node = node };
+    }
+
     fn mathFunction(p: *Parser, op: Op, whole: syntax.Range) Error!?Read {
         // progress()'s `no-clamp`, before its first argument.
         var range = whole;
@@ -521,6 +717,38 @@ pub const Known = struct {
     /// A relative colour's channels, by their index in `channel_names`:
     /// known while the sheet is read, where the element's units are not.
     channels: []const f64 = &.{},
+    /// Where the anchor functions' names are kept, and the writing mode
+    /// they are read by, as the element is styled (1.42).
+    anchor_keep: ?*const AnchorKeep = null,
+    /// What the anchor functions come to in the layout (1.42).
+    anchors: ?*const AnchorHook = null,
+    /// The anchor functions taken out: each its fallback, as if no anchor
+    /// answered it (`stripAnchors`).
+    strip: bool = false,
+};
+
+/// An expression with each anchor function its fallback (1.42), in
+/// `to`; `hook.invalid` set where one has none.
+pub fn stripAnchors(from: *const Tree, root: u32, to: *Tree, memory: Memory, hook: *const AnchorHook) Fail!u32 {
+    return simplify(from, root, to, memory, .{ .strip = true, .anchors = hook });
+}
+
+/// An element's anchor functions kept with its style (1.42): a name, by
+/// its token index, kept where the style keeps its strings - its
+/// address -, and the mode (`anchor_x_high` ...).
+pub const AnchorKeep = struct {
+    context: *anyopaque,
+    keep: *const fn (context: *anyopaque, token: u32) Error!usize,
+    mode: u8,
+};
+
+/// The layout's answers to anchor functions (1.42): `answer` the
+/// function's value in px - an inset's length, a size -, null where it
+/// has none; `invalid` set where one without a fallback had none.
+pub const AnchorHook = struct {
+    context: *const anyopaque,
+    answer: *const fn (context: *const anyopaque, node: Node, percent: f64, basis: f64) ?f64,
+    invalid: *bool,
 };
 
 /// Where the units of a font's measures - `ex`, `cap`, `ch` and `ic`,
@@ -694,6 +922,7 @@ pub fn simplify(from: *const Tree, root: u32, to: *Tree, memory: Memory, known: 
             if (env.sibling_read) |read| read.* = true;
             return to.value(memory, if (node.op == .sibling_index) env.sibling_index else env.sibling_count, .none);
         },
+        .anchor, .anchor_size => return simplifyAnchor(from, root, to, memory, known),
         else => {},
     }
     // An operator: its children first.
@@ -705,6 +934,116 @@ pub fn simplify(from: *const Tree, root: u32, to: *Tree, memory: Memory, known: 
     @memcpy(kid_buffer[0..kid_count], from.children(root));
     for (kid_buffer[0..kid_count]) |*kid| kid.* = try simplify(from, kid.*, to, memory, known);
     return combine(node, to, memory, kid_buffer[0..kid_count], known.environment != null);
+}
+
+/// An anchor function simplified (1.42): with what its percentages are
+/// of known - in the layout -, what the anchors answer it (`Known.anchors`)
+/// or its fallback - NaN with neither, `AnchorHook.invalid` set -;
+/// else kept, its fallback simplified, its side as written, its name
+/// and its element's writing mode kept with it where `Known.anchor_keep`
+/// says.
+noinline fn simplifyAnchor(from: *const Tree, root: u32, to: *Tree, memory: Memory, known: Known) Fail!u32 {
+    var node = from.node(root);
+    var kids: [2]u32 = undefined;
+    const count = @min(from.children(root).len, 2);
+    @memcpy(kids[0..count], from.children(root)[0..count]);
+    const side_kid: ?u32 = if (node.op == .anchor and node.side == @intFromEnum(AnchorSide.percent_calc)) kids[0] else null;
+    const fallback: ?u32 = if (node.fallback) kids[count - 1] else null;
+    if (known.basis != null or known.strip) {
+        const basis = known.basis orelse 0;
+        if (known.anchors) |hook| {
+            // The side's percentage, where a math function gives it.
+            var percent = node.number;
+            if (side_kid) |k| percent = sidePercent(from, k, memory) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.Complex => std.math.nan(f64),
+            };
+            if (hook.answer(hook.context, node, percent, basis)) |v| return to.value(memory, v, .px);
+        }
+        if (fallback) |f| return simplify(from, f, to, memory, known);
+        if (known.anchors) |hook| hook.invalid.* = true;
+        return to.value(memory, std.math.nan(f64), .px);
+    }
+    if (known.anchor_keep) |keep| {
+        if (node.name != 0) node.name = try keep.keep(keep.context, @intCast(node.name - 1));
+        node.mode = keep.mode;
+    }
+    var out: [2]u32 = undefined;
+    var n: usize = 0;
+    if (side_kid) |k| {
+        out[n] = try copyTree(from, k, to, memory);
+        n += 1;
+    }
+    if (fallback) |f| {
+        out[n] = try simplify(from, f, to, memory, known);
+        n += 1;
+    }
+    return to.add(memory, node, out[0..n]);
+}
+
+/// The percentage a side's math function comes to.
+fn sidePercent(from: *const Tree, root: u32, memory: Memory) Fail!f64 {
+    var scratch: Tree = .{};
+    defer scratch.deinit(memory);
+    const simple = try simplify(from, root, &scratch, memory, .{});
+    const n = scratch.node(simple);
+    return if (n.op == .value and n.unit == .percent) n.number else std.math.nan(f64);
+}
+
+/// The node `root` of `from` and all under it copied into `to` as they
+/// are.
+fn copyTree(from: *const Tree, root: u32, to: *Tree, memory: Memory) Fail!u32 {
+    const node = from.node(root);
+    var kid_buffer: [Parser.max_terms * 2]u32 = undefined;
+    const kid_count = from.children(root).len;
+    if (kid_count > kid_buffer.len) return error.Complex;
+    @memcpy(kid_buffer[0..kid_count], from.children(root));
+    for (kid_buffer[0..kid_count]) |*kid| kid.* = try copyTree(from, kid.*, to, memory);
+    return to.add(memory, node, kid_buffer[0..kid_count]);
+}
+
+/// Whether an expression holds an anchor function.
+pub fn hasAnchor(tree: *const Tree, root: u32) bool {
+    if (tree.node(root).op.isAnchor()) return true;
+    for (tree.children(root)) |kid| if (hasAnchor(tree, kid)) return true;
+    return false;
+}
+
+/// What an anchor function asks (`askOf`): for `anchor()` the percentage
+/// of the way from its anchor's left or top edge to its right or bottom
+/// one, for `anchor-size()` whether it is the height.
+pub const Asked = union(enum) { at: f64, height: bool };
+
+/// What an anchor function asks, read for an inset (`side` 0 to 3:
+/// top, right, bottom, left) or a size or margin (4) on `axis` (0
+/// across, 1 down) by the writing mode it was styled in (`Node.mode`);
+/// null for a side of the other axis, which takes the fallback.
+pub fn askOf(node: Node, percent: f64, axis: u8, side: u8) ?Asked {
+    const high = if (axis == 0) node.mode & anchor_x_high != 0 else node.mode & anchor_y_high != 0;
+    const vertical = node.mode & anchor_vertical != 0;
+    if (node.op == .anchor_size) {
+        const size: AnchorSize = @enumFromInt(node.side);
+        return .{ .height = switch (size) {
+            .implied => axis == 1,
+            .width => false,
+            .height => true,
+            .block, .self_block => !vertical,
+            .@"inline", .self_inline => vertical,
+        } };
+    }
+    const s: AnchorSide = @enumFromInt(node.side);
+    return .{ .at = switch (s) {
+        .left => if (axis == 0) 0 else return null,
+        .right => if (axis == 0) 100 else return null,
+        .top => if (axis == 1) 0 else return null,
+        .bottom => if (axis == 1) 100 else return null,
+        .center => 50,
+        .start, .self_start => if (high) 100 else 0,
+        .end, .self_end => if (high) 0 else 100,
+        .percent, .percent_calc => if (high) 100 - percent else percent,
+        .inside => if (side == 1 or side == 2) 100 else 0,
+        .outside => if (side == 1 or side == 2) 0 else 100,
+    } };
 }
 
 /// An operator whose children are simplified: what it comes to. A
@@ -1209,9 +1548,14 @@ pub fn numeric(tree: *const Tree, root: u32) ?Numeric {
 /// to: the expression simplified with the basis known, into a scratch
 /// tree, then read. NaN where something is still unknown.
 pub fn resolve(tree: *const Tree, root: u32, memory: Memory, basis: f64, hint: Base, environment: ?*const Environment) Error!f64 {
+    return resolveWith(tree, root, memory, basis, hint, environment, null);
+}
+
+/// `resolve`, its anchor functions answered by `anchors` (1.42).
+pub fn resolveWith(tree: *const Tree, root: u32, memory: Memory, basis: f64, hint: Base, environment: ?*const Environment, anchors: ?*const AnchorHook) Error!f64 {
     var scratch: Tree = .{};
     defer scratch.deinit(memory);
-    const simple = simplify(tree, root, &scratch, memory, .{ .environment = environment, .basis = basis, .hint = hint }) catch |err| switch (err) {
+    const simple = simplify(tree, root, &scratch, memory, .{ .environment = environment, .basis = basis, .hint = hint, .anchors = anchors }) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.Complex => return std.math.nan(f64),
     };
@@ -1225,6 +1569,12 @@ pub fn resolve(tree: *const Tree, root: u32, memory: Memory, basis: f64, hint: B
 /// function: `calc(...)` around a value or a sum, product, negation or
 /// inversion; a function as itself.
 pub fn write(out: anytype, tree: *const Tree, root: u32) !void {
+    return writeWith(out, tree, root, null);
+}
+
+/// `write`, the anchor functions' names those of a sheet's tree - token
+/// indices in `names` -, or with none a style's (`Node.name`).
+pub fn writeWith(out: anytype, tree: *const Tree, root: u32, names: ?*const syntax.Values) !void {
     const node = tree.node(root);
     if (node.op == .value and !std.math.isFinite(node.number)) {
         try out.writeAll("calc(");
@@ -1236,7 +1586,7 @@ pub fn write(out: anytype, tree: *const Tree, root: u32) !void {
         else => false,
     };
     if (wrap) try out.writeAll("calc(");
-    try writeNode(out, tree, root, true);
+    try writeNode(out, tree, names, root, true);
     if (wrap) try out.writeAll(")");
 }
 
@@ -1250,7 +1600,7 @@ fn writeInfinite(out: anytype, node: Node) !void {
 
 /// A node: `top` when it stands at the top of a math function or of one
 /// of its arguments, where a sum or a product needs no parentheses.
-fn writeNode(out: anytype, tree: *const Tree, index: u32, top: bool) !void {
+fn writeNode(out: anytype, tree: *const Tree, names: ?*const syntax.Values, index: u32, top: bool) !void {
     const node = tree.node(index);
     switch (node.op) {
         .value => {
@@ -1261,14 +1611,15 @@ fn writeNode(out: anytype, tree: *const Tree, index: u32, top: bool) !void {
         .channel => try out.print("{s}", .{channelName(node)}),
         .sibling_index => try out.writeAll("sibling-index()"),
         .sibling_count => try out.writeAll("sibling-count()"),
+        .anchor, .anchor_size => try writeAnchor(out, tree, names, index),
         .negate => {
             try out.writeAll("(-1 * ");
-            try writeNode(out, tree, tree.children(index)[0], false);
+            try writeNode(out, tree, names, tree.children(index)[0], false);
             try out.writeAll(")");
         },
         .invert => {
             try out.writeAll("(1 / ");
-            try writeNode(out, tree, tree.children(index)[0], false);
+            try writeNode(out, tree, names, tree.children(index)[0], false);
             try out.writeAll(")");
         },
         .sum, .product => {
@@ -1279,26 +1630,26 @@ fn writeNode(out: anytype, tree: *const Tree, index: u32, top: bool) !void {
                 const k = tree.node(kid);
                 if (node.op == .sum) {
                     if (i == 0) {
-                        try writeNode(out, tree, kid, false);
+                        try writeNode(out, tree, names, kid, false);
                     } else if (k.op == .negate) {
                         try out.writeAll(" - ");
-                        try writeNode(out, tree, tree.children(kid)[0], false);
+                        try writeNode(out, tree, names, tree.children(kid)[0], false);
                     } else if (k.isValue() and (k.number < 0 or (k.number == 0 and std.math.signbit(k.number))) and std.math.isFinite(k.number)) {
                         try out.writeAll(" - ");
                         try values_module.writeDimension(out, -k.number, k.unit);
                     } else {
                         try out.writeAll(" + ");
-                        try writeNode(out, tree, kid, false);
+                        try writeNode(out, tree, names, kid, false);
                     }
                 } else {
                     if (i == 0) {
-                        try writeNode(out, tree, kid, false);
+                        try writeNode(out, tree, names, kid, false);
                     } else if (k.op == .invert) {
                         try out.writeAll(" / ");
-                        try writeNode(out, tree, tree.children(kid)[0], false);
+                        try writeNode(out, tree, names, tree.children(kid)[0], false);
                     } else {
                         try out.writeAll(" * ");
-                        try writeNode(out, tree, kid, false);
+                        try writeNode(out, tree, names, kid, false);
                     }
                 }
             }
@@ -1314,11 +1665,59 @@ fn writeNode(out: anytype, tree: *const Tree, index: u32, top: bool) !void {
             if (node.op == .progress and node.no_clamp) try out.writeAll("no-clamp ");
             for (tree.children(index), 0..) |kid, i| {
                 if (i > 0) try out.writeAll(", ");
-                try writeNode(out, tree, kid, true);
+                try writeNode(out, tree, names, kid, true);
             }
             try out.writeAll(")");
         },
     }
+}
+
+/// An anchor function as Chrome 159 writes it back: its name first, then
+/// its side or size, then its fallback - a value alone as itself.
+fn writeAnchor(out: anytype, tree: *const Tree, names: ?*const syntax.Values, index: u32) @TypeOf(out.writeAll("")) {
+    const node = tree.node(index);
+    const kids = tree.children(index);
+    try out.writeAll(if (node.op == .anchor) "anchor(" else "anchor-size(");
+    var any = false;
+    if (node.name != 0) {
+        try out.writeAll(anchorName(names, node.name));
+        any = true;
+    }
+    var next: usize = 0;
+    if (node.op == .anchor) {
+        if (any) try out.writeAll(" ");
+        const side: AnchorSide = @enumFromInt(node.side);
+        switch (side) {
+            .percent => try values_module.writeDimension(out, node.number, .percent),
+            .percent_calc => {
+                try writeWith(out, tree, kids[0], names);
+                next = 1;
+            },
+            else => try out.writeAll(side_words[node.side]),
+        }
+        any = true;
+    } else if (node.side != 0) {
+        if (any) try out.writeAll(" ");
+        try out.writeAll(size_words[node.side - 1]);
+        any = true;
+    }
+    if (node.fallback) {
+        if (any) try out.writeAll(", ");
+        const fb = kids[next];
+        const f = tree.node(fb);
+        if (f.op == .value and std.math.isFinite(f.number)) try values_module.writeDimension(out, f.number, f.unit) else try writeWith(out, tree, fb, names);
+    }
+    try out.writeAll(")");
+}
+
+/// An anchor function's name as a tree keeps it (`Node.name`).
+pub fn anchorName(names: ?*const syntax.Values, name: usize) []const u8 {
+    if (names) |values| {
+        const token = values.items()[name - 1];
+        return values.string(token.value);
+    }
+    const kept: [*:0]const u8 = @ptrFromInt(name);
+    return std.mem.span(kept);
 }
 
 fn roundingName(rounding: Rounding) []const u8 {

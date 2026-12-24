@@ -332,6 +332,8 @@ pub const Scale = struct {
         e.text_stroke_width = s.px(e.text_stroke_width);
         if (!e.perspective.none) e.perspective.length = s.px(e.perspective.length);
         try s.pair(&e.perspective_origin);
+        // `clip`'s edges (1.42).
+        for (&e.clip.edges) |*v| v.* = s.px(v.*);
     }
 
     pub fn gridGroup(s: *const Scale, g: *css.Grid) Error!void {
@@ -355,6 +357,20 @@ pub const Scale = struct {
         c.width = s.px(c.width);
         c.height = s.px(c.height);
         c.rule_width = s.width(c.rule_width);
+    }
+
+    /// The rules' widths, snapped as a border's, and their ends' insets
+    /// (1.42).
+    pub fn gapsGroup(s: *const Scale, g: *css.Gaps) Error!void {
+        for ([_]*css.GapRules{ &g.column, &g.row }) |r| {
+            r.widths.items = try s.list(f32, r.widths.items, r.widths.count, gapWidth);
+            for (&r.cap) |*inset| try s.lp(&inset.value);
+            for (&r.junction) |*inset| try s.lp(&inset.value);
+        }
+    }
+
+    fn gapWidth(s: *const Scale, v: *f32) Error!void {
+        v.* = s.width(v.*);
     }
 
     pub fn animationsGroup(s: *const Scale, a: *css.Animations) Error!void {
@@ -391,6 +407,7 @@ pub fn scaleBuilder(b: *computed.Builder, factor: f64, snap: bool) Error!void {
     try s.containmentGroup(&b.containment);
     try s.columnsGroup(&b.columns);
     try s.animationsGroup(&b.animations);
+    try s.gapsGroup(&b.gaps);
 }
 
 /// The groups of a style unzoomed: `style` with its lengths multiplied
@@ -418,6 +435,7 @@ pub fn scaledStyle(context: *const computed.Context, style: *const css.Style, fa
     out.containment = try scaledGroup(memory, &s, css.Containment, style.containment, Scale.containmentGroup);
     out.columns = try scaledGroup(memory, &s, css.Columns, style.columns, Scale.columnsGroup);
     out.animations = try scaledGroup(memory, &s, css.Animations, style.animations, Scale.animationsGroup);
+    out.gaps = try scaledGroup(memory, &s, css.Gaps, style.gaps, Scale.gapsGroup);
     return out;
 }
 
@@ -460,6 +478,7 @@ fn scaleSlot(b: *computed.Builder, group: computed.Group, offset: usize, bytes: 
                 css.Containment => Scale.containmentGroup,
                 css.Columns => Scale.columnsGroup,
                 css.Animations => Scale.animationsGroup,
+                css.Gaps => Scale.gapsGroup,
                 else => null,
             };
             if (each) |f| {

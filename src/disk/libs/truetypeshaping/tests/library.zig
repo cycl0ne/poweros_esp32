@@ -371,10 +371,12 @@ test "ShapeText: a text's characters as the font's glyphs, shaped by its tables"
     try testing.expectEqual(@as(u32, 0xEEEE), room[3].glyph);
     try testing.expectEqual(@as(i32, -7), room[3].advance);
 
-    // From the end of the line: the same, turned around.
+    // From the end of the line: turned around, and shaped as it is
+    // drawn, as HarfBuzz shapes Latin read from right to left - `BA`,
+    // no ligature.
     run = runFor(&room);
     try testing.expectEqual(tts.TTS_OK, rig.sb.ShapeText(outline, "ABDE", 4, tts.TTS_RIGHT_TO_LEFT, tts.TTS_LANGUAGE_DEFAULT, null, &run));
-    try expectShaped(&run, &.{ .{ 5, 3, 600 }, .{ 4, 2, 600 }, .{ 3, 0, 550 } });
+    try expectShaped(&run, &.{ .{ 5, 3, 600 }, .{ 4, 2, 600 }, .{ 2, 1, 600 }, .{ 1, 0, 600 } });
 
     // A soft hyphen is no glyph of the run and the two join across it; a
     // character the font lacks is glyph 0.

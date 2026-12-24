@@ -384,6 +384,7 @@ fn rootStyleOf(page: *const Page) ?*const css.Style {
 pub fn builderFor(page: *Page, cascade: *css.Cascade) build_mod.Builder {
     var b = build_mod.Builder.init(page.memory, &page.boxes, page.options.styler, page.options.unicode_base, cascade, &page.options.settings, page.document.flags & sdk_html.HTMLDF_XML == 0);
     b.abort = &page.abort;
+    b.initial_letter = page.options.initial_letter;
     b.describer.user = page.user;
     b.describer.trees = &page.trees;
     b.describer.forms = &page.forms;
@@ -530,6 +531,8 @@ fn walkTo(page: *Page, b: *build_mod.Builder, flags: *PointerMap(u8), targets: *
             const in_within = if (parent) |p| p.within else false;
             const within = in_within or f & reached_within != 0;
             const own_changed = style != rec.style;
+            // Its fallbacks' styles are made as it is built (since 1.72).
+            if (page.options.anchors and own_changed and (style.position.try_count != 0 or rec.style.position.try_count != 0)) return .whole;
             // Not shown before, nor now: nothing of it or in it is drawn.
             if (style.box.display.box == .none and rec.style.box.display.box == .none) {
                 s.vtable.leave(s.context, cascade);
@@ -564,7 +567,7 @@ fn walkTo(page: *Page, b: *build_mod.Builder, flags: *PointerMap(u8), targets: *
                 if (o == n) continue;
                 // A pseudo-element that comes or goes, or a style that
                 // lays out otherwise.
-                if (!paintOnly(o orelse return .whole, n orelse return .whole)) return .whole;
+                if (!paintOnly(o orelse return .whole, n orelse return .whole, page.options.gaps, page.options.anchors)) return .whole;
                 changed = true;
             }
             // Two of its boxes' styles the same before and not after:
@@ -767,7 +770,7 @@ noinline fn enterInSvg(page: *Page, b: *build_mod.Builder, w: *walk.Walk, node: 
     if (box.node != node) return false;
     const rec = page.records.get(node) orelse return false;
     const own_changed = style != rec.style;
-    if (own_changed and !(paintOnly(rec.style, style) and samePlace(rec.style, style))) return false;
+    if (own_changed and !(paintOnly(rec.style, style, page.options.gaps, page.options.anchors) and samePlace(rec.style, style))) return false;
     // The SVG elements between, placing it as they did.
     const chain = again.svg.ancestors();
     if (chain.len != fo.chain.len) return false;
@@ -801,7 +804,7 @@ noinline fn enterInSvg(page: *Page, b: *build_mod.Builder, w: *walk.Walk, node: 
     var changed = own_changed;
     for (change.old, change.new) |o, n| {
         if (o == n) continue;
-        if (!paintOnly(o orelse return false, n orelse return false)) return false;
+        if (!paintOnly(o orelse return false, n orelse return false, page.options.gaps, page.options.anchors)) return false;
         changed = true;
     }
     for (0..4) |i| {
@@ -1164,8 +1167,15 @@ fn ownerOf(box: *const Box) ?*const Node {
 /// pointer, custom properties, `visibility` but `collapse`, a column
 /// rule -, and nothing the builder makes boxes of: whether it is a
 /// stacking context (`opacity` below 1 or not, a transform or none, a
-/// filter or none) stays.
-pub fn paintOnly(old: *const css.Style, new: *const css.Style) bool {
+/// filter or none) stays. Gap decorations (`gaps`: the styles have them,
+/// since 1.72) are worked out as the container is laid out: one that
+/// changes lays it out again. So does an anchor's transform (`anchors`:
+/// the styles have anchor positioning, since 1.72).
+pub fn paintOnly(old: *const css.Style, new: *const css.Style, gaps: bool, anchors: bool) bool {
+    if (gaps and old.gaps != new.gaps) return false;
+    // An anchor's transform: the boxes placed by it are laid out by
+    // where it lands (`anchor.rectOf`, since 1.72).
+    if (anchors and old.position.anchor_name.count > 0 and !sameTransform(old, new)) return false;
     if (old.font != new.font or old.list != new.list or old.position != new.position or old.shape != new.shape or
         old.generated != new.generated or old.layout != new.layout or old.grid != new.grid or old.containment != new.containment) return false;
     // A column rule is drawn alone.
@@ -1231,6 +1241,17 @@ pub fn movesOnly(old: *const css.Style, new: *const css.Style) bool {
     if (old.effects != new.effects and !sameBut(css.Effects, old.effects, new.effects, &.{ "translate", "rotate", "scale" })) return false;
     if (old.ui != new.ui and !sameBut(css.UI, old.ui, new.ui, &.{ "cursor", "cursor_image_count", "cursor_images" })) return false;
     return true;
+}
+
+/// Whether two styles transform a box alike: `transform`, `translate`,
+/// `rotate`, `scale` and the origin.
+fn sameTransform(old: *const css.Style, new: *const css.Style) bool {
+    const a = old.box;
+    const z = new.box;
+    if (a != z and !(a.transform_count == z.transform_count and a.transforms == z.transforms and same(css.TransformOrigin, &a.transform_origin, &z.transform_origin))) return false;
+    const e = old.effects;
+    const f = new.effects;
+    return e == f or (same(@TypeOf(e.translate), &e.translate, &f.translate) and same(@TypeOf(e.rotate), &e.rotate, &f.rotate) and same(@TypeOf(e.scale), &e.scale, &f.scale));
 }
 
 fn sameGroup(comptime T: type, a: *const T, z: *const T) bool {

@@ -255,3 +255,31 @@ css/css-properties-values-api/registered-property-computation.html	("<color>", "
 css/css-properties-values-api/registered-property-computation.html	("<color>", "light-dark(currentcolor, red)",	Chrome 158: light-dark()'s branch of currentcolor kept as currentcolor
 css/css-properties-values-api/registered-property-computation.html	("<color>", "color-mix(in srgb, currentcolor	Chrome 158: color-mix() of currentcolor kept, its other colours computed
 css/css-properties-values-api/registered-property-computation.html	("<color>", "color(from currentcolor	Chrome 158: a relative colour of currentcolor kept
+
+# Round 34's folders (scripts/fetch-wpt.sh): box alignment's values
+# Chrome 159 does not read either - `safe` or `unsafe` before `normal`,
+# `last baseline` in align-content -, and anchor positioning's and the
+# customizable select's, which css.library has not yet (the round's
+# proposals: anchor(), anchor-size(), container-type: anchored;
+# ::picker(), ::picker-icon, ::checkmark).
+css/css-align/parsing/align-items-valid.html	safe normal	Chrome 159: align-items does not take safe or unsafe before normal (CSS.supports false)
+css/css-align/parsing/align-items-computed.html	safe normal	Chrome 159: align-items does not take safe or unsafe before normal (CSS.supports false)
+css/css-align/parsing/align-self-valid.html	safe normal	Chrome 159: align-self does not take safe or unsafe before normal (CSS.supports false)
+css/css-align/parsing/align-self-computed.html	safe normal	Chrome 159: align-self does not take safe or unsafe before normal (CSS.supports false)
+css/css-align/parsing/justify-items-valid.html	safe normal	Chrome 159: justify-items does not take safe or unsafe before normal (CSS.supports false)
+css/css-align/parsing/justify-items-computed.html	safe normal	Chrome 159: justify-items does not take safe or unsafe before normal (CSS.supports false)
+css/css-align/parsing/justify-self-valid.html	safe normal	Chrome 159: justify-self does not take safe or unsafe before normal (CSS.supports false)
+css/css-align/parsing/justify-self-computed.html	safe normal	Chrome 159: justify-self does not take safe or unsafe before normal (CSS.supports false)
+css/css-align/parsing/place-items-valid.html	safe normal	Chrome 159: place-items does not take safe or unsafe before normal (CSS.supports false)
+css/css-align/parsing/place-items-computed.html	safe normal	Chrome 159: place-items does not take safe or unsafe before normal (CSS.supports false)
+css/css-align/parsing/place-self-valid.html	safe normal	Chrome 159: place-self does not take safe or unsafe before normal (CSS.supports false)
+css/css-align/parsing/place-self-computed.html	safe normal	Chrome 159: place-self does not take safe or unsafe before normal (CSS.supports false)
+css/css-align/parsing/align-content-valid.html	last baseline	Chrome 159: align-content does not take last baseline (CSS.supports false)
+css/css-align/parsing/align-content-computed.html	last baseline	Chrome 159: align-content does not take last baseline (CSS.supports false)
+css/css-align/parsing/place-content-valid.html	last baseline	Chrome 159: place-content does not take last baseline (CSS.supports false)
+css/css-align/parsing/place-content-computed.html	last baseline	Chrome 159: place-content does not take last baseline (CSS.supports false)
+css/css-anchor-position/anchor-ident-function.html	*	CSS Values 5's ident(), which css.library does not read yet; the anchors' used values, which only the layout knows (row 4)
+css/css-anchor-position/position-anchor-match-parent.html	*	Chrome 159: position-anchor does not take match-parent (CSS.supports false)
+css/css-forms/parsing/checkmark-pseudo-element.html	*	customizable select: ::checkmark, which css.library does not read yet (round 33's proposal P11)
+css/css-forms/parsing/picker-icon-pseudo-element.html	*	customizable select: ::picker-icon, which css.library does not read yet (round 33's proposal P11)
+css/css-forms/parsing/picker-select-pseudo-element.html	*	customizable select: ::picker(select), which css.library does not read yet (round 33's proposal P11)

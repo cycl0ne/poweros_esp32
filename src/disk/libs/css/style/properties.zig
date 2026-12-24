@@ -24,6 +24,8 @@ const List = memory_module.List;
 const syntax = @import("syntax.zig");
 const grammar = @import("grammar.zig");
 const values_module = @import("values.zig");
+const calc = @import("calc.zig");
+const anchors = @import("anchors.zig");
 const compile = grammar.compile;
 const Node = grammar.Node;
 
@@ -125,6 +127,13 @@ const radii: []const []const u8 = &.{ "border-top-left-radius", "border-top-righ
 const sizes: []const []const u8 = &.{ "width", "height" };
 const min_sizes: []const []const u8 = &.{ "min-width", "min-height" };
 const max_sizes: []const []const u8 = &.{ "max-width", "max-height" };
+/// `rule`'s longhands, both axes' rules (1.42).
+const gap_rule_longhands: []const []const u8 = &.{ "column-rule-width", "column-rule-style", "column-rule-color", "row-rule-width", "row-rule-style", "row-rule-color" };
+/// `rule-inset`'s, both axes' four insets (1.42).
+const gap_inset_longhands: []const []const u8 = &.{
+    "column-rule-inset-cap-start", "column-rule-inset-cap-end", "column-rule-inset-junction-start", "column-rule-inset-junction-end",
+    "row-rule-inset-cap-start",    "row-rule-inset-cap-end",    "row-rule-inset-junction-start",    "row-rule-inset-junction-end",
+};
 const mask_longhands: []const []const u8 = &.{
     "mask-image", "mask-position", "mask-size", "mask-repeat", "mask-origin", "mask-clip", "mask-composite", "mask-mode",
 };
@@ -519,15 +528,20 @@ pub const table = [_]Property{
     long("content-visibility", false, "visible", "visible | auto | hidden"),
     long("contain-intrinsic-width", false, "none", "auto? [ none | <length [0,∞]> ]"),
     long("contain-intrinsic-height", false, "none", "auto? [ none | <length [0,∞]> ]"),
-    long("container-type", false, "normal", "normal | size | inline-size"),
+    // `anchored` (CSS Anchor Positioning 2) with a size type or alone,
+    // written last, as Chrome 159 reads it (1.42).
+    long("container-type", false, "normal", "normal | [ [ size | inline-size ] || anchored ]"),
     long("container-name", false, "none", "none | <custom-ident !none !and !not !or>+"),
     // Columns and breaks (CSS Multi-column Layout 1, CSS Fragmentation
     // 3): row 14 (E51).
     long("column-count", false, "auto", "auto | <integer [1,∞]>"),
     long("column-width", false, "auto", "auto | <length [0,∞]>"),
-    long("column-rule-width", false, "medium", "<line-width>"),
-    long("column-rule-style", false, "none", border_style_grammar),
-    long("column-rule-color", false, "currentcolor", "<color>"),
+    // Lists since 1.42 (CSS Gap Decorations 1), as Chrome 159 reads
+    // them: by commas, with `repeat()` of a count or - once at most -
+    // `auto` (`gapListValid`); the row rules' at the end of the table.
+    long("column-rule-width", false, "medium", "<gap-width-or-repeat>#"),
+    long("column-rule-style", false, "none", "<gap-style-or-repeat>#"),
+    long("column-rule-color", false, "currentcolor", "<gap-color-or-repeat>#"),
     long("column-span", false, "none", "none | all"),
     long("column-fill", false, "balance", "auto | balance | balance-all"),
     long("break-before", false, "auto", break_between_grammar),
@@ -606,6 +620,48 @@ pub const table = [_]Property{
     long("text-box-trim", false, "none", "none | trim-start | trim-end | trim-both"),
     long("text-box-edge", true, "auto", "auto | text | [ text | cap | ex ] [ text | alphabetic ]"),
     long("baseline-source", false, "auto", "auto | first | last"),
+    // `initial-letter` (1.42), not inherited, as Chrome 159 reads it: a
+    // size of 1 or more with a sink - a whole number of 1 or more, `drop`
+    // or `raise`, either keyword before the size too - or none; written
+    // back size first (`drop 3` is `3 drop`).
+    long("initial-letter", false, "normal", "normal | <number [1,∞]> <integer [1,∞]> | <number [1,∞]> && [ drop | raise ]?"),
+    // CSS Anchor Positioning 1's (1.42), none inherited, as Chrome 159
+    // reads them: `position-area`'s two keywords of axes that go
+    // together (`anchors.areaValid`); `position-visibility`'s
+    // `anchors-visible` written `anchor-visible`, `anchor-valid` first;
+    // `position-try-fallbacks`' options a name and tactics, or a
+    // `position-area`.
+    long("anchor-name", false, "none", "none | <dashed-ident>#"),
+    long("position-anchor", false, "normal", "normal | auto | none | <dashed-ident>"),
+    long("anchor-scope", false, "none", "none | all | <dashed-ident>#"),
+    long("position-area", false, "none", "none | <area-keyword>{1,2}"),
+    long("position-visibility", false, "anchor-visible", "always | [ anchor-valid || [ anchor-visible | anchors-visible ] || no-overflow ]"),
+    long("position-try-fallbacks", false, "none", "none | [ [ <dashed-ident> || <try-tactic> ] | <area-keyword>{1,2} ]#"),
+    long("position-try-order", false, "normal", "normal | <try-size>"),
+    // `clip` (CSS 2 §11.1.2, 1.42), not inherited, as Chrome 159 reads
+    // it: `rect()` of four lengths or `auto`s, by commas or by spaces,
+    // no percentages; written back with commas.
+    long("clip", false, "auto", "auto | rect( [ <length> | auto ]#{4} ) | rect( [ <length> | auto ]{4} )"),
+    // CSS Gap Decorations 1's (1.42), none inherited, as Chrome 159
+    // reads them: the rules between rows - lists, as the columns' are -,
+    // where the rules break, their ends' insets, which stretches of a
+    // gap they are drawn in, which axis's are drawn over the other's.
+    long("row-rule-width", false, "medium", "<gap-width-or-repeat>#"),
+    long("row-rule-style", false, "none", "<gap-style-or-repeat>#"),
+    long("row-rule-color", false, "currentcolor", "<gap-color-or-repeat>#"),
+    long("column-rule-break", false, "normal", "normal | none | intersection"),
+    long("row-rule-break", false, "normal", "normal | none | intersection"),
+    long("column-rule-inset-cap-start", false, "0px", "<gap-inset>"),
+    long("column-rule-inset-cap-end", false, "0px", "<gap-inset>"),
+    long("column-rule-inset-junction-start", false, "0px", "<gap-inset>"),
+    long("column-rule-inset-junction-end", false, "0px", "<gap-inset>"),
+    long("row-rule-inset-cap-start", false, "0px", "<gap-inset>"),
+    long("row-rule-inset-cap-end", false, "0px", "<gap-inset>"),
+    long("row-rule-inset-junction-start", false, "0px", "<gap-inset>"),
+    long("row-rule-inset-junction-end", false, "0px", "<gap-inset>"),
+    long("column-rule-visibility-items", false, "normal", "normal | all | around | between"),
+    long("row-rule-visibility-items", false, "normal", "normal | all | around | between"),
+    long("rule-overlap", false, "row-over-column", "row-over-column | column-over-row"),
 
     // Logical properties (CSS Logical 1): each one of a physical set.
     logicalSides("margin-", "", "margin-top", margins)[0],
@@ -685,9 +741,41 @@ pub const table = [_]Property{
     short("caret", "<'caret-color'> || <'caret-animation'> || <'caret-shape'>", &.{ "caret-color", "caret-animation", "caret-shape" }, .parts),
     short("contain-intrinsic-size", "<'contain-intrinsic-width'>{1,2}", intrinsic_sizes, .pair),
     short("container", "<'container-name'> [ / <'container-type'> ]?", &.{ "container-name", "container-type" }, .parts),
+    // CSS Anchor Positioning 1's (1.42).
+    short("position-try", "<'position-try-order'>? <'position-try-fallbacks'>", &.{ "position-try-order", "position-try-fallbacks" }, .parts),
     // `column-wrap` is reset to its initial value (Multi-column Layout 2).
     short("columns", "[ <'column-width'> || <'column-count'> ] [ / <'column-height'> ]?", &.{ "column-width", "column-count", "column-height", "column-wrap" }, .parts),
-    short("column-rule", "<'column-rule-width'> || <'column-rule-style'> || <'column-rule-color'>", &.{ "column-rule-width", "column-rule-style", "column-rule-color" }, .parts),
+    // Lists of rules since 1.42 (CSS Gap Decorations 1): each rule's
+    // width, style and colour to the three lists (`expandGapRules`).
+    short("column-rule", "<gap-rule-or-repeat>#", &.{ "column-rule-width", "column-rule-style", "column-rule-color" }, .special),
+    short("row-rule", "<gap-rule-or-repeat>#", &.{ "row-rule-width", "row-rule-style", "row-rule-color" }, .special),
+    short("rule", "<gap-rule-or-repeat>#", gap_rule_longhands, .special),
+    mapped("rule-width", "<'column-rule-width'>", &.{ "column-rule-width", "row-rule-width" }, &.{.{ .from = "column-rule-width", .to = &.{ "column-rule-width", "row-rule-width" } }}),
+    mapped("rule-style", "<'column-rule-style'>", &.{ "column-rule-style", "row-rule-style" }, &.{.{ .from = "column-rule-style", .to = &.{ "column-rule-style", "row-rule-style" } }}),
+    mapped("rule-color", "<'column-rule-color'>", &.{ "column-rule-color", "row-rule-color" }, &.{.{ .from = "column-rule-color", .to = &.{ "column-rule-color", "row-rule-color" } }}),
+    mapped("rule-break", "<'column-rule-break'>", &.{ "column-rule-break", "row-rule-break" }, &.{.{ .from = "column-rule-break", .to = &.{ "column-rule-break", "row-rule-break" } }}),
+    mapped("rule-visibility-items", "<'column-rule-visibility-items'>", &.{ "column-rule-visibility-items", "row-rule-visibility-items" }, &.{.{ .from = "column-rule-visibility-items", .to = &.{ "column-rule-visibility-items", "row-rule-visibility-items" } }}),
+    // The insets of the rules' ends (1.42): at the container's edges
+    // (`cap`) and where they meet a crossing gap (`junction`), start
+    // then end, the second where not given the first; `-start` and
+    // `-end` both of an end's, the `rule-` ones both axes', and
+    // `column-rule-inset` the caps then after a slash the junctions -
+    // the caps' where not given (`expandGapInsets`).
+    short("column-rule-inset-cap", "<gap-inset>{1,2}", &.{ "column-rule-inset-cap-start", "column-rule-inset-cap-end" }, .special),
+    short("column-rule-inset-junction", "<gap-inset>{1,2}", &.{ "column-rule-inset-junction-start", "column-rule-inset-junction-end" }, .special),
+    short("row-rule-inset-cap", "<gap-inset>{1,2}", &.{ "row-rule-inset-cap-start", "row-rule-inset-cap-end" }, .special),
+    short("row-rule-inset-junction", "<gap-inset>{1,2}", &.{ "row-rule-inset-junction-start", "row-rule-inset-junction-end" }, .special),
+    short("rule-inset-cap", "<gap-inset>{1,2}", &.{ "column-rule-inset-cap-start", "column-rule-inset-cap-end", "row-rule-inset-cap-start", "row-rule-inset-cap-end" }, .special),
+    short("rule-inset-junction", "<gap-inset>{1,2}", &.{ "column-rule-inset-junction-start", "column-rule-inset-junction-end", "row-rule-inset-junction-start", "row-rule-inset-junction-end" }, .special),
+    short("column-rule-inset-start", "<gap-inset>", &.{ "column-rule-inset-cap-start", "column-rule-inset-junction-start" }, .special),
+    short("column-rule-inset-end", "<gap-inset>", &.{ "column-rule-inset-cap-end", "column-rule-inset-junction-end" }, .special),
+    short("row-rule-inset-start", "<gap-inset>", &.{ "row-rule-inset-cap-start", "row-rule-inset-junction-start" }, .special),
+    short("row-rule-inset-end", "<gap-inset>", &.{ "row-rule-inset-cap-end", "row-rule-inset-junction-end" }, .special),
+    short("rule-inset-start", "<gap-inset>", &.{ "column-rule-inset-cap-start", "column-rule-inset-junction-start", "row-rule-inset-cap-start", "row-rule-inset-junction-start" }, .special),
+    short("rule-inset-end", "<gap-inset>", &.{ "column-rule-inset-cap-end", "column-rule-inset-junction-end", "row-rule-inset-cap-end", "row-rule-inset-junction-end" }, .special),
+    short("column-rule-inset", "<gap-inset>{1,2} [ / <gap-inset>{1,2} ]?", &.{ "column-rule-inset-cap-start", "column-rule-inset-cap-end", "column-rule-inset-junction-start", "column-rule-inset-junction-end" }, .special),
+    short("row-rule-inset", "<gap-inset>{1,2} [ / <gap-inset>{1,2} ]?", &.{ "row-rule-inset-cap-start", "row-rule-inset-cap-end", "row-rule-inset-junction-start", "row-rule-inset-junction-end" }, .special),
+    short("rule-inset", "<gap-inset>{1,2} [ / <gap-inset>{1,2} ]?", gap_inset_longhands, .special),
     // An item of each list a list's shorthand gives (row 15).
     short("animation", "<single-animation>#", animation_longhands, .special),
     short("transition", "<single-transition>#", transition_longhands, .special),
@@ -1106,6 +1194,19 @@ const named_table = [_]struct { []const u8, Node }{
     .{ "transition-behavior-value", compile("normal | allow-discrete") },
     // The property last, as the name above.
     .{ "single-transition", compile("<time [0s,∞]> || <easing-function> || <time> || <transition-behavior-value> || [ none | <single-transition-property> ]") },
+    // CSS Anchor Positioning 1's (1.42).
+    .{ "area-keyword", compile("center | span-all | left | right | span-left | span-right | x-start | x-end | span-x-start | span-x-end | self-x-start | self-x-end | span-self-x-start | span-self-x-end | top | bottom | span-top | span-bottom | y-start | y-end | span-y-start | span-y-end | self-y-start | self-y-end | span-self-y-start | span-self-y-end | block-start | block-end | span-block-start | span-block-end | inline-start | inline-end | span-inline-start | span-inline-end | self-block-start | self-block-end | span-self-block-start | span-self-block-end | self-inline-start | self-inline-end | span-self-inline-start | span-self-inline-end | start | end | span-start | span-end | self-start | self-end | span-self-start | span-self-end") },
+    .{ "try-tactic", compile("flip-block || flip-inline || flip-start || flip-x || flip-y") },
+    .{ "try-size", compile("most-width | most-height | most-block-size | most-inline-size") },
+    // CSS Gap Decorations 1's (1.42): a list's item, a value or a
+    // `repeat()` of a count or `auto`; a rule of the shorthands; an end's
+    // inset.
+    .{ "gap-width-or-repeat", compile("<line-width> | repeat( [ <integer [1,∞]> | auto ] , <line-width># )") },
+    .{ "gap-style-or-repeat", compile("<line-style> | repeat( [ <integer [1,∞]> | auto ] , <line-style># )") },
+    .{ "gap-color-or-repeat", compile("<color> | repeat( [ <integer [1,∞]> | auto ] , <color># )") },
+    .{ "gap-rule", compile("<line-width> || <line-style> || <color>") },
+    .{ "gap-rule-or-repeat", compile("<gap-rule> | repeat( [ <integer [1,∞]> | auto ] , <gap-rule># )") },
+    .{ "gap-inset", compile("<length-percentage> | overlap-join") },
 };
 
 const named_map = std.StaticStringMap(u16).initComptime(blk: {
@@ -1320,7 +1421,7 @@ pub fn parseWith(memory: Memory, values: *const syntax.Values, store: *grammar.S
     }
     if (std.mem.eql(u8, p.name, "all")) return false;
     if (!options.user_agent and hasInternalKeyword(values, range)) return false;
-    var matcher = grammar.Matcher{ .values = values, .store = store, .memory = memory, .lookup = grammars, .unitless = options.unitless };
+    var matcher = grammar.Matcher{ .values = values, .store = store, .memory = memory, .lookup = grammars, .unitless = options.unitless, .anchors = anchorsOf(target) };
     const start: u32 = @intCast(store.matches.len);
     if (!try matcher.matchAll(&p.grammar, range)) return false;
     const count: u32 = @intCast(store.matches.len - start);
@@ -1339,6 +1440,10 @@ pub fn parseWith(memory: Memory, values: *const syntax.Values, store: *grammar.S
             namesValid(values, store.matches.items()[start..][0..count])
         else if (std.mem.eql(u8, p.name, "list-style-type") or std.mem.eql(u8, p.name, "content"))
             symbolsValid(values, store.matches.items()[start..][0..count])
+        else if (std.mem.eql(u8, p.name, "position-area") or std.mem.eql(u8, p.name, "position-try-fallbacks"))
+            anchors.areasValid(store.matches.items()[start..][0..count])
+        else if (isGapList(p.name))
+            gapListValid(store.matches.items()[start..][0..count])
         else
             true;
         if (!valid) {
@@ -1347,12 +1452,18 @@ pub fn parseWith(memory: Memory, values: *const syntax.Values, store: *grammar.S
         }
         if (std.mem.eql(u8, p.name, "ruby-overhang")) legacyAlias(&p.grammar, store.matches.items()[start..][0..count], "none", "spaces");
         if (std.mem.eql(u8, p.name, "text-justify")) legacyAlias(&p.grammar, store.matches.items()[start..][0..count], "distribute", "inter-character");
+        if (std.mem.eql(u8, p.name, "position-visibility")) legacyAlias(&p.grammar, store.matches.items()[start..][0..count], "anchors-visible", "anchor-visible");
         try add(memory, out, .{ .property = target, .important = important, .value = .{ .matches = .{ .start = start, .count = count } } });
         return true;
     }
     if ((std.mem.eql(u8, p.name, "animation") or std.mem.eql(u8, p.name, "transition")) and
         !(easingsValid(values, store.matches.items()[start..][0..count]) and namesValid(values, store.matches.items()[start..][0..count])))
     {
+        store.matches.len = start;
+        return false;
+    }
+    // `rule-width` and the others: one `repeat(auto, ...)` at most (1.42).
+    if (isGapList(p.name) and !gapListValid(store.matches.items()[start..][0..count])) {
         store.matches.len = start;
         return false;
     }
@@ -1366,6 +1477,31 @@ pub fn parseWith(memory: Memory, values: *const syntax.Values, store: *grammar.S
     }
     return true;
 }
+
+/// The anchor functions a property takes in its lengths, as Chrome 159
+/// reads them (1.42): `anchor()` in the insets, `anchor-size()` there,
+/// in the sizes and in the margins - their shorthands and logical ones
+/// too -, neither in the paddings nor anywhere else.
+pub fn anchorsOf(property: Id) calc.Anchors {
+    return anchor_table[property];
+}
+
+const anchor_table: [table.len]calc.Anchors = build: {
+    @setEvalBranchQuota(200_000);
+    var list: [table.len]calc.Anchors = @splat(.{});
+    for (table, 0..) |p, i| {
+        const n = p.name;
+        const inset = std.mem.eql(u8, n, "top") or std.mem.eql(u8, n, "right") or std.mem.eql(u8, n, "bottom") or
+            std.mem.eql(u8, n, "left") or std.mem.eql(u8, n, "inset") or std.mem.startsWith(u8, n, "inset-");
+        const margin = std.mem.eql(u8, n, "margin") or (std.mem.startsWith(u8, n, "margin-") and !std.mem.eql(u8, n, "margin-trim"));
+        var size = false;
+        for ([_][]const u8{ "width", "height", "min-width", "min-height", "max-width", "max-height", "inline-size", "block-size", "min-inline-size", "min-block-size", "max-inline-size", "max-block-size" }) |s| {
+            if (std.mem.eql(u8, n, s)) size = true;
+        }
+        list[i] = .{ .anchor = inset, .size = inset or margin or size };
+    }
+    break :build list;
+};
 
 /// A keyword of a property's grammar read as the one it stands for, as
 /// Chrome 159 reads it: serialized and computed so. `ruby-overhang`'s
@@ -1693,6 +1829,10 @@ fn expandSpecial(memory: Memory, values: *const syntax.Values, store: *grammar.S
         }
         given[0] = try xs.value(memory, store);
         given[1] = try ys.value(memory, store);
+    } else if (std.mem.eql(u8, name, "column-rule") or std.mem.eql(u8, name, "row-rule") or std.mem.eql(u8, name, "rule")) {
+        if (!try expandGapRules(memory, store, p, matches, &given)) return false;
+    } else if (std.mem.indexOf(u8, name, "rule-inset") != null) {
+        expandGapInsets(p, start, matches, &given);
     } else if (std.mem.eql(u8, name, "background")) {
         if (!try expandBackground(memory, store, p, start, matches, &given)) return false;
     } else if (std.mem.eql(u8, name, "mask")) {
@@ -2008,6 +2148,122 @@ fn innerOf(match: grammar.Match) usize {
         .function, .property, .group, .part => match.inner,
         else => 0,
     };
+}
+
+// --- gap decorations (1.42) ----------------------------------------------------------
+
+/// Whether a property is one of the rules' lists (`column-rule-width`
+/// ...) or their shorthands, whose `repeat(auto, ...)` is had once at
+/// most.
+fn isGapList(name: []const u8) bool {
+    return std.mem.endsWith(u8, name, "rule-width") or std.mem.endsWith(u8, name, "rule-style") or
+        std.mem.endsWith(u8, name, "rule-color") or std.mem.eql(u8, name, "column-rule") or
+        std.mem.eql(u8, name, "row-rule") or std.mem.eql(u8, name, "rule");
+}
+
+/// Whether a list of rules has one `repeat(auto, ...)` at most, as
+/// Chrome 159 reads it.
+fn gapListValid(matches: []const grammar.Match) bool {
+    var autos: u32 = 0;
+    for (matches, 0..) |m, i| {
+        if (m.role != .function or !std.ascii.eqlIgnoreCase(m.node.text, "repeat") or i + 1 >= matches.len) continue;
+        const first = matches[i + 1];
+        if (first.role == .leaf and first.node.kind == .keyword and std.ascii.eqlIgnoreCase(first.node.text, "auto")) autos += 1;
+    }
+    return autos <= 1;
+}
+
+/// `column-rule`, `row-rule` and `rule` (1.42): each rule's width, style
+/// and colour - its longhand's initial value where it gives none - to
+/// the three lists, their `repeat()`s and commas as the shorthand's.
+fn expandGapRules(memory: Memory, store: *grammar.Store, p: *const Property, matches: []const grammar.Match, given: *[24]?Specified) Error!bool {
+    if (!gapListValid(matches)) return false;
+    var lists: [3]List(grammar.Match) = .{ .{}, .{}, .{} };
+    defer for (&lists) |*list| list.deinit(memory);
+    var i: usize = 0;
+    // Where the `repeat()` open is, in each list.
+    var open: ?[3]usize = null;
+    var open_end: usize = 0;
+    while (i < matches.len) {
+        if (open) |at| if (i >= open_end) {
+            for (&lists, at) |*list, k| list.items()[k].inner = @intCast(list.len - k - 1);
+            open = null;
+        };
+        const m = matches[i];
+        switch (m.role) {
+            .group => {
+                // A rule: its parts by kind - width, style, colour.
+                var parts: [3]?[]const grammar.Match = .{ null, null, null };
+                var j = i + 1;
+                const end = i + 1 + m.inner;
+                while (j < end) : (j += 1 + innerOf(matches[j])) {
+                    const part = matches[j];
+                    if (part.role != .part or part.payload > 2) continue;
+                    parts[part.payload] = matches[j + 1 ..][0..part.inner];
+                }
+                for (&lists, parts) |*list, given_part| {
+                    if (given_part) |inner| {
+                        for (inner) |x| if (!list.append(memory, x)) return error.OutOfMemory;
+                    } else if (!list.append(memory, .{ .node = &grammar.initial_item, .role = .leaf, .start = m.start, .end = m.start })) return error.OutOfMemory;
+                }
+                i = end;
+                continue;
+            },
+            .function => {
+                var at: [3]usize = undefined;
+                for (&lists, &at) |*list, *k| {
+                    k.* = list.len;
+                    if (!list.append(memory, m)) return error.OutOfMemory;
+                }
+                open = at;
+                open_end = i + 1 + m.inner;
+            },
+            else => for (&lists) |*list| {
+                if (!list.append(memory, m)) return error.OutOfMemory;
+            },
+        }
+        i += 1;
+    }
+    if (open) |at| for (&lists, at) |*list, k| {
+        list.items()[k].inner = @intCast(list.len - k - 1);
+    };
+    for (p.longhands, 0..) |_, k| given[k] = try valueOf(memory, store, lists[k % 3].items());
+    return true;
+}
+
+/// The insets' shorthands (1.42): `-cap` and `-junction` a start and an
+/// end - the start's where not given -; `-start` and `-end` the cap's and
+/// the junction's; `column-rule-inset` and the others the caps, then
+/// after a slash the junctions, the caps' where not given; a `rule-`
+/// one both axes' alike.
+fn expandGapInsets(p: *const Property, start: u32, matches: []const grammar.Match, given: *[24]?Specified) void {
+    var values: [2][2]?Specified = .{ .{ null, null }, .{ null, null } };
+    var side: usize = 0;
+    var n: usize = 0;
+    for (matches, 0..) |m, i| {
+        if (m.role == .separator and m.node.kind == .literal and m.node.text[0] == '/') {
+            side = 1;
+            n = 0;
+            continue;
+        }
+        if (m.role != .leaf or n == 2) continue;
+        values[side][n] = .{ .matches = .{ .start = start + @as(u32, @intCast(i)), .count = 1 } };
+        n += 1;
+    }
+    for (&values) |*pair| if (pair[1] == null) {
+        pair[1] = pair[0];
+    };
+    if (values[1][0] == null) values[1] = values[0];
+    // Each longhand by its name: which end, cap or junction.
+    for (p.longhands, 0..) |name, k| {
+        const end: usize = if (std.mem.endsWith(u8, name, "-end")) 1 else 0;
+        const junction = std.mem.indexOf(u8, name, "junction") != null;
+        const whole = std.mem.endsWith(u8, p.name, "rule-inset");
+        const ends = std.mem.endsWith(u8, p.name, "-start") or std.mem.endsWith(u8, p.name, "-end");
+        // `-start` and `-end` give one value to both; `-cap` and
+        // `-junction` theirs, as the caps of the whole.
+        given[k] = if (ends) values[0][0] else if (whole) values[if (junction) 1 else 0][end] else values[0][end];
+    }
 }
 
 /// A list longhand's value made item by item from a shorthand's: each

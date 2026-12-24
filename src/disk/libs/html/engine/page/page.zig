@@ -163,6 +163,23 @@ pub const Options = struct {
     /// later, since 1.71); false for an older one: an inline block is
     /// aligned by the baseline `auto` gives it.
     baseline_source: bool = true,
+    /// Whether the styles keep `initial-letter` (css.library 1.42 and
+    /// later, since 1.72); false for an older one, whose `css.Layout`
+    /// ends before it: a `::first-letter` is an inline box as before.
+    initial_letter: bool = true,
+    /// Whether the styles keep anchor positioning (css.library 1.42 and
+    /// later, since 1.72: `css.Position.anchor_name` on, `CalcValueWith`,
+    /// `StylePositionTry`); false for an older one, whose `css.Position`
+    /// ends before them: nothing is placed by an anchor.
+    anchors: bool = true,
+    /// Whether the styles keep `clip` (css.library 1.42 and later, since
+    /// 1.72); false for an older one, whose `css.Effects` ends before
+    /// it: no box is clipped by one.
+    clip_rect: bool = true,
+    /// Whether the styles keep gap decorations (css.library 1.42 and
+    /// later, since 1.72: `css.Style.gaps`); false for an older one: a
+    /// multi-column container's column rule alone is drawn.
+    gaps: bool = true,
 };
 
 /// What a state given an element did to what is drawn (`setState`):
@@ -415,7 +432,7 @@ pub const Page = struct {
             .forms = forms_mod.Forms.init(memory),
         };
         page.forms.patterns = options.patterns;
-        page.layout = .{ .memory = memory, .pool = &page.results, .fonts = options.fonts, .unicode_base = options.unicode_base, .styler = options.styler, .hyphenation = options.hyphenation, .text_justify = options.text_justify, .text_box = options.text_box, .baseline_source = options.baseline_source, .quirks = document.quirks == sdk_html.HTMLQ_QUIRKS, .abort = &page.abort };
+        page.layout = .{ .memory = memory, .pool = &page.results, .fonts = options.fonts, .unicode_base = options.unicode_base, .styler = options.styler, .hyphenation = options.hyphenation, .text_justify = options.text_justify, .text_box = options.text_box, .baseline_source = options.baseline_source, .initial_letter = options.initial_letter, .anchors = options.anchors, .clip_rect = options.clip_rect, .gaps = options.gaps, .quirks = document.quirks == sdk_html.HTMLQ_QUIRKS, .abort = &page.abort };
         errdefer page.destroy();
         try page.readSheets();
         return page;
@@ -674,6 +691,8 @@ pub const Page = struct {
         var b = build_mod.Builder.init(page.memory, &page.boxes, s, page.options.unicode_base, page.cascade.?, &settings, page.document.flags & sdk_html.HTMLDF_XML == 0);
         defer b.deinit();
         b.abort = &page.abort;
+        b.initial_letter = page.options.initial_letter;
+        b.anchors = page.options.anchors;
         b.media = &page.media;
         b.describer.media = &page.media;
         b.describer.user = page.user;
@@ -845,6 +864,9 @@ pub const Page = struct {
         // The boxes in a language whose script has generic families of
         // its own given them (since 1.64).
         try page.lang_fonts.apply(page.memory, &page.boxes, root, page.document.node);
+        page.layout.kept_scrolls = page.kept.items();
+        // In the layout's coordinates: the page's lead not yet added.
+        page.layout.kept_view = .{ page.view[0] - page.lead, page.view[1] };
         try flow.layoutRoot(&page.layout, root, width, height);
         // A box whose writing mode is vertical met as a page laid out as
         // one that holds none: laid out again, its boxes in their frames
@@ -1674,6 +1696,10 @@ pub const Page = struct {
             if (to[0] == page.view[0] and to[1] == page.view[1]) return null;
             page.view = to;
             if (page.lazy and !page.stale) page.stale = page.anyNear(null);
+            // Boxes placed by anchors laid out again where their anchors
+            // went, where the page's scroll moves those and not them
+            // (since 1.72).
+            if (page.layout.anchored_view) page.stale = true;
             if (timelines.follow(page)) page.timelines_moved = true;
             return .{ .x = to[0], .y = to[1], .width = v[2], .height = v[3] };
         };
@@ -1691,6 +1717,7 @@ pub const Page = struct {
         s.y = to[1];
         try page.keepScroll(n, to[0] - s.lead, to[1] - s.lead_down);
         if (page.lazy and !page.stale) page.stale = page.anyNear(null);
+        if (page.layout.anchored_scrolls) page.stale = true;
         if (timelines.follow(page)) page.timelines_moved = true;
         return page.drawnArea(box);
     }
@@ -2522,7 +2549,7 @@ pub const Moves = struct {
 
 /// Where an element's box that scrolls was scrolled to, in 64ths: `x`
 /// from its scroll origin (`Page.kept`).
-pub const Kept = struct { node: *const Node, x: i32, y: i32 };
+pub const Kept = flow.KeptScroll;
 
 /// Where a box that scrolls, or the viewport, is scrolled to and how far
 /// it may be (`nodeScroll`), in 64ths: what `NodeScroll` gives.
@@ -2622,6 +2649,7 @@ fn forgetLaid(box: *Box) void {
     box.clamp_mark = std.math.maxInt(u32);
     box.clamp_ellipsis = null;
     box.multicol = null;
+    box.gap_rules = &.{};
     // A MathML box's marks are in the results forgotten too (1.53).
     box.marks = &.{};
     if (box.marker) |m| forgetLaid(m);

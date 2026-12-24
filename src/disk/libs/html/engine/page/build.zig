@@ -273,6 +273,10 @@ const Waiting = struct {
     to: usize = std.math.maxInt(usize),
 };
 
+/// The options of a `position-try-fallbacks` a box keeps the styles of
+/// (`Builder.tryStyles`).
+pub const max_tries = 32;
+
 pub const Builder = struct {
     memory: Memory,
     pool: *Pool,
@@ -313,6 +317,14 @@ pub const Builder = struct {
     tops: List(TopBox) = .{},
     /// Where an open select's list goes (`Page.picker_place`).
     picker_place: ?[3]i32 = null,
+    /// Whether the styles keep `initial-letter` (`page.Options.
+    /// initial_letter`): a `::first-letter` of one is made an initial
+    /// letter (`makeLetter`).
+    initial_letter: bool = true,
+    /// Whether the styles keep anchor positioning (`page.Options.
+    /// anchors`): a box positioned absolutely keeps the styles of its
+    /// `position-try-fallbacks` (`Box.try_styles`).
+    anchors: bool = true,
     /// The elements whose `content-visibility: auto` the page has shown
     /// near the view (`Page.near`): what they hold is laid out, what any
     /// other's holds skipped. None, and all are skipped.
@@ -1078,6 +1090,9 @@ pub const Builder = struct {
         if (made) |box| {
             b.box_depth += if (box.part == .table) 2 else 1;
             if (box.flags.list_item) try b.makeMarker(box, node);
+            // Its fallbacks' styles, while it is the element entered last
+            // (css.library 1.42's `StylePositionTry`, since 1.72).
+            if (b.anchors and (box.out == .absolute or box.out == .fixed) and box.style.position.try_count > 0) try b.tryStyles(box);
             if (tag == .details and node.space == tree.NS_HTML and box.kind != .@"inline") try b.detailsContent(&opened, node);
         }
         // Its pseudo-elements' styles, on the first line too, while it is
@@ -1441,12 +1456,19 @@ pub const Builder = struct {
         const length = firstLetterLength(b.unicode_base, run.text[run.text_from..], preservesBreaks(run.style), &state);
         if (length == 0) return;
         const end: u32 = run.text_from + @as(u32, @intCast(length));
-        const box = try b.newBox(.@"inline", b.open.items()[block].node, style);
+        // One of `initial-letter` an initial letter (since 1.72): an
+        // inline block of its own - its text in a font of the size
+        // `line.sizeLetter` gives it once its paragraph is known -, as
+        // Blink makes only a `::first-letter` one (`IsInitialLetterBox`).
+        const initial = b.initial_letter and style.layout.initial_letter.size >= 1 and style.layout.float == .none;
+        const box = try b.newBox(if (initial) .inline_block else .@"inline", b.open.items()[block].node, style);
         box.pseudo = .first_letter;
+        // The initial letter's text is its one line.
+        if (initial) box.flags.lines = true;
         // A stacking context of its own where its style makes one:
         // less opaque, say (CSS Pseudo 4's 3.6 lets it have `opacity`).
         layerFlags(box, style, false, false);
-        const letter = try b.newBox(.text, run.node, style);
+        const letter = try b.newBox(.text, run.node, if (initial) try b.letterTextStyle(style) else style);
         letter.flags.anonymous = true;
         letter.pseudo = run.pseudo;
         letter.selection = run.selection;
@@ -1456,6 +1478,24 @@ pub const Builder = struct {
         box.append(letter);
         run.text_from = end;
         insertBefore(run, box);
+    }
+
+    /// The style an initial letter's text is drawn in (since 1.72): its
+    /// box's, in a font of its own whose size is not known yet - less
+    /// than 0 until `line.sizeLetter` sizes it -, standing on the
+    /// baseline, as Blink's `StyleForInitialLetterText` makes it.
+    fn letterTextStyle(b: *Builder, style: *const css.Style) Error!*const css.Style {
+        const own = b.pool.create(css.Style) orelse return error.OutOfMemory;
+        const font = b.pool.create(css.Font) orelse return error.OutOfMemory;
+        const boxed = b.pool.create(css.Box) orelse return error.OutOfMemory;
+        own.* = style.*;
+        font.* = style.font.*;
+        font.size = -1;
+        boxed.* = style.box.*;
+        boxed.vertical_align = .{};
+        own.font = font;
+        own.box = boxed;
+        return own;
     }
 
     /// The element last entered left: its `::after` made, its block's
@@ -2398,6 +2438,24 @@ pub const Builder = struct {
         }
     }
 
+    /// The styles of the options of a box's `position-try-fallbacks`, its
+    /// element entered last (`seam`'s `stylePositionTry`): what the
+    /// layout tries where the box overflows (`anchor.zig`); an option no
+    /// rule makes a style of left out, as Chrome passes it over. At most
+    /// `max_tries`.
+    fn tryStyles(b: *Builder, box: *Box) Error!void {
+        const ask = b.styler.vtable.stylePositionTry orelse return;
+        const count = @min(box.style.position.try_count, max_tries);
+        const list = b.pool.alloc(*const css.Style, count) orelse return error.OutOfMemory;
+        var n: usize = 0;
+        for (0..count) |i| {
+            const st = ask(b.styler.context, b.cascade, box.style, @intCast(i)) orelse continue;
+            list[n] = st;
+            n += 1;
+        }
+        box.try_styles = list[0..n];
+    }
+
     /// A list item's marker: its `::marker`'s content where it has one,
     /// else the counter in the item's `list-style-type`.
     fn makeMarker(b: *Builder, item: *Box, node: *const Node) Error!void {
@@ -3163,6 +3221,9 @@ fn placeOutOfFlow(box: *Box, style: *const css.Style, parent: ?*const css.Style,
         box.out = .none;
         box.flags.flow_root = true;
         if (!l.z_index_auto) box.flags.stacking = true;
+        // And so does `will-change: z-index`, as a `z-index` would
+        // (CSS Will Change 1's 3; Chrome 159, 1.72).
+        if (willChangeNames(style, "z-index")) box.flags.stacking = true;
     }
     // A math box's child floats not either: it is in its row (MathML
     // Core's 2.1, since 1.53); `<math>` itself may.
@@ -3179,6 +3240,16 @@ fn placeOutOfFlow(box: *Box, style: *const css.Style, parent: ?*const css.Style,
     // 4): a box it contains - not a table's.
     box.flags.skipped = style.containment.content_visibility == .hidden and box.part == .none and
         box_mod.containOf(box) & css.CSSCN_PAINT != 0;
+}
+
+/// Whether `will-change` names the property `name` (1.72).
+pub fn willChangeNames(style: *const css.Style, name: []const u8) bool {
+    const names = std.mem.span(style.layout.will_change.names orelse return false);
+    var words = std.mem.tokenizeAny(u8, names, ", ");
+    while (words.next()) |word| {
+        if (std.ascii.eqlIgnoreCase(word, name)) return true;
+    }
+    return false;
 }
 
 /// What a box's style makes of it beside its place: positioned; a
@@ -3207,7 +3278,11 @@ pub fn layerFlags(box: *Box, style: *const css.Style, root: bool, overflows: boo
         style.effects.mask_image_count > 0 and style.effects.mask_images.?[0].kind != .none or
         b.isolation == .isolate or b.mix_blend_mode != .normal or
         b.clip_path != null or b.mask_image != null or
-        l.will_change.stacking or contained & (css.CSSCN_LAYOUT | css.CSSCN_PAINT) != 0;
+        l.will_change.stacking or contained & (css.CSSCN_LAYOUT | css.CSSCN_PAINT) != 0 or
+        // `will-change` naming `position`, which made fixed or sticky
+        // makes one, or `z-index` of a box positioned, where it would
+        // (CSS Will Change 1's 3; Chrome 159, 1.72).
+        willChangeNames(style, "position") or (box.flags.positioned and willChangeNames(style, "z-index"));
     if (root or !overflows) return;
     // Overflow is a block container's or an inline block's - not a
     // table's rows', row groups' or columns', as Chrome 158 has it (CSS

@@ -673,6 +673,10 @@ pub const Box = struct {
     /// where the pieces of its flow are shown, and its rules; null where
     /// it holds nothing.
     multicol: ?*Multicol = null,
+    /// A grid, flex or multi-column container's gap decorations as laid
+    /// out (`gaps.zig`, since 1.72): in its border box, in the order they
+    /// are painted; in the layout's pool.
+    gap_rules: []GapRule = &.{},
     /// A drawn `<foreignObject>`'s box (since 1.59): where it is in the
     /// `<svg>` it is drawn in (`Foreign`); null for any other box.
     foreign: ?*Foreign = null,
@@ -685,6 +689,16 @@ pub const Box = struct {
     /// the pointer finds them, kept by the page's pictures while a box
     /// has it (`pictures.SvgHit`); null for any other box.
     svg_hit: ?*pictures.SvgHit = null,
+    /// A box positioned absolutely: the styles of its
+    /// `position-try-fallbacks`' options (`build.tryStyles`, since 1.72),
+    /// which the layout tries in turn where it overflows (`anchor.zig`).
+    try_styles: []const *const css.Style = &.{},
+    /// Where it is in the tree, as the layout that asked for an anchor
+    /// last counted the boxes (`anchor.Map`).
+    order: u32 = 0,
+    /// Not drawn, nor anything in it: its `position-visibility` hides it
+    /// (`anchor.zig`, since 1.72).
+    anchor_hidden: bool = false,
 
     pub fn append(parent: *Box, child: *Box) void {
         child.parent = parent;
@@ -1058,6 +1072,49 @@ pub const Piece = struct {
 /// A column rule (`column-rule`) between two columns: its rectangle in
 /// the container's border box.
 pub const Rule = struct { x: i32, y: i32, width: i32, height: i32 };
+
+/// A row of a multi-column container's columns as laid out, for the
+/// rules in its gaps (`gaps.ofMulticol`, since 1.72): from `y` down,
+/// `height` high, in the column set `set`; `count` columns `width` wide
+/// a `gap` apart across `room` from `x0` - from its right where `rtl` -,
+/// the first `used` of them holding its flow; `given`: its
+/// `column-count` is not `auto`; `continues`: a multi-column container
+/// it is in breaks it, its columns going on in the next row - no gap
+/// between them.
+pub const ColumnRow = struct {
+    y: i32,
+    height: i32,
+    set: u32,
+    used: u32,
+    count: u32,
+    given: bool,
+    x0: i32,
+    room: i32,
+    width: i32,
+    gap: i32,
+    rtl: bool,
+    continues: bool = false,
+};
+
+/// A rule in a gap of a grid, flex or multi-column container (CSS Gap
+/// Decorations 1, `gaps.zig`; since 1.72): its rectangle in the
+/// container's border box, its style and colour, and whether it runs
+/// `down` the page - its width then across it.
+pub const GapRule = struct {
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    style: css.BorderStyle,
+    colour: css.Colour,
+    down: bool,
+    /// How far its gap reaches beyond it across it, before and after:
+    /// what a break of the flow splits, or comes right after, which
+    /// takes a rule across the flow away (`columns.breakGapRules`). 0
+    /// for a frame turned.
+    gap_before: i32 = 0,
+    gap_after: i32 = 0,
+};
 
 /// The piece a place (`x`, `y`) in a multi-column container's flow is
 /// in - `y` down it, or `x` across it where it runs across

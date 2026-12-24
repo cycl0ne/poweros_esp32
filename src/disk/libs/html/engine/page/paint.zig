@@ -1729,6 +1729,11 @@ pub const Link = struct {
     kind: enum(u8) { clip, scroll, fixed, sticky, round, transform, shape },
     area: Area = .{ .x = 0, .y = 0, .width = 0, .height = 0 },
     effect: u32 = 0,
+    /// A `clip` of a box positioned absolutely (`clipRectArea`, 1.72): it
+    /// cuts off every box inside it, those positioned absolutely or fixed
+    /// whose containing block is outside it too, as Chrome 159's does -
+    /// unlike what an overflow cuts off -, and makes no stacking context.
+    css_clip: bool = false,
 };
 
 /// A band of a multi-column container `m`'s flow down the page painted
@@ -2709,6 +2714,16 @@ pub const Painter = struct {
             .colour = colour,
         } });
         try p.add(.{ .kind = .effect, .box = box, .x = l *| seam.unit, .y = t *| seam.unit, .width = (r -| l) *| seam.unit, .height = (b -| t) *| seam.unit, .effect = index });
+    }
+
+    /// A container's gap decorations (`gaps.zig`, since 1.72), over its
+    /// background and borders, within its clip and scrolled with what it
+    /// holds, as column rules are drawn.
+    fn gapRules(p: *Painter, box: *const Box, x: i32, y: i32) Error!void {
+        if (box.flags.hidden) return;
+        for (box.gap_rules) |r| {
+            try p.sideRule(box, x +| r.x, y +| r.y, r.width, r.height, colourOf(box.style, r.colour), ruleStroke(r.style), r.down);
+        }
     }
 
     /// A column rule or a table's collapsed border `w` by `h` in
@@ -3745,7 +3760,8 @@ pub const Painter = struct {
         // The root's has nothing under it within the root element group.
         const backdrop: [2]u32 = if (box.parent == null) .{ 0, 0 } else try p.filtersOf(store, st.effects.backdrop_filters, st.effects.backdrop_filter_count, st);
         const blend = blendOf(st.box.mix_blend_mode);
-        const clip_path = try p.clipPathOf(store, box, x, y);
+        // `clip` where no `clip-path` cuts it (1.72).
+        const clip_path = try p.clipPathOf(store, box, x, y) orelse p.clipRectOf(box, x, y);
         const masks = try p.masksOf(store, box, x, y);
         if (opacity >= 1 and matrix == null and placed.seen == null and !placed.turned_away and space_at == 0 and filters[1] == 0 and backdrop[1] == 0 and blend == vector.BLEND_NORMAL and st.box.isolation != .isolate and clip_path == null and masks[1] == 0 and !backdropRoot(st)) return null;
         // What is under it filtered within its border box.
@@ -3782,6 +3798,30 @@ pub const Painter = struct {
         };
         if (g.matrix == null and g.seen == null and g.space == 0 and !g.turned_away) return;
         try p.context_links.append(p.memory, .{ .box = box, .kind = .transform, .area = .{ .x = fx_mod.pixels(x) * seam.unit, .y = fx_mod.pixels(y) * seam.unit, .width = box.width, .height = box.height }, .effect = index });
+    }
+
+    /// A box's `clip` (`clipRectOf`) as a link of what is in it, where
+    /// it is laid out - after its transform's, which takes a point back
+    /// there -: nothing is found outside it (1.72).
+    fn clipLink(p: *Painter, box: *const Box, x: i32, y: i32) Error!void {
+        if (p.units == null or p.coverage != null) return;
+        const area = p.clipRectArea(box, x, y) orelse return;
+        try p.context_links.append(p.memory, .{ .box = box, .kind = .clip, .area = area });
+    }
+
+    /// The rectangle a box's `clip` cuts it and what it holds to, its
+    /// border box at (`x`, `y`) - an `auto` edge the border box's own -;
+    /// none where its `clip` is `auto`, or the box is not positioned
+    /// absolutely (1.72).
+    fn clipRectArea(p: *const Painter, box: *const Box, x: i32, y: i32) ?Area {
+        if (!p.layout.clip_rect or !box.out.absolutely()) return null;
+        const c = box.style.effects.clip;
+        if (c.auto) return null;
+        const t = if (c.edge_auto[0]) y else y +| seam.fromPx(c.edges[0]);
+        const r = if (c.edge_auto[1]) x +| box.width else x +| seam.fromPx(c.edges[1]);
+        const b = if (c.edge_auto[2]) y +| box.height else y +| seam.fromPx(c.edges[2]);
+        const l = if (c.edge_auto[3]) x else x +| seam.fromPx(c.edges[3]);
+        return .{ .x = l, .y = t, .width = @max(0, r -| l), .height = @max(0, b -| t) };
     }
 
     /// What a block's own group does as its style is now (`fx.Group.own`):
@@ -3913,6 +3953,28 @@ pub const Painter = struct {
                 return .{ .kind = .polygon, .points = .{ start, @intCast(s.points.len) }, .evenodd = so.fill_rule == .evenodd, .bounds = .{ lo[0], lo[1], hi[0] - lo[0], hi[1] - lo[1] } };
             },
         }
+    }
+
+    /// A box's `clip` (CSS 2's 11.1.2, CSS Masking 1's 8; 1.72): the
+    /// rectangle of an absolutely positioned box's - its edges from its
+    /// border box's top and left, an `auto` one the border box's own -
+    /// in pixels from its group's corner, its border box's at (`x`, `y`);
+    /// none where its `clip` is `auto`, or the box is not positioned so.
+    fn clipRectOf(p: *const Painter, box: *const Box, x: i32, y: i32) ?fx_mod.ClipShape {
+        if (!p.layout.clip_rect or !box.out.absolutely()) return null;
+        const c = box.style.effects.clip;
+        if (c.auto) return null;
+        const w = toPx(box.width);
+        const h = toPx(box.height);
+        // From the group's corner, as `clipPathOf`'s.
+        const ox = toPx(x - fx_mod.pixels(x) * seam.unit);
+        const oy = toPx(y - fx_mod.pixels(y) * seam.unit);
+        const t = oy + if (c.edge_auto[0]) 0 else c.edges[0];
+        const r = ox + if (c.edge_auto[1]) w else c.edges[1];
+        const b = oy + if (c.edge_auto[2]) h else c.edges[2];
+        const l = ox + if (c.edge_auto[3]) 0 else c.edges[3];
+        const round = fx_mod.Round{ .x = l, .y = t, .width = @max(0, r - l), .height = @max(0, b - t) };
+        return .{ .kind = .round, .round = round, .bounds = .{ round.x, round.y, round.width, round.height } };
     }
 
     /// A box's mask's layers (CSS Masking 1's §6) kept in the store, its
@@ -4213,6 +4275,9 @@ pub const Painter = struct {
     /// (`blend`, one of vector's `BLEND_*`), its corner at a box's.
     fn openPlainGroup(p: *Painter, box: *const Box, own: Area, blend: u32) Error!void {
         const store = p.fx orelse return;
+        // One that blends: the group it is in a layer of its own
+        // (`fx.drawnBare`), the text it clips to kept apart from the page.
+        if (blend != vector.BLEND_NORMAL) store.backdrops = true;
         const index = try store.add(p.memory, .{ .group = .{ .blend = blend } });
         try p.add(.{ .kind = .group, .box = box, .x = fx_mod.pixels(own.x) * seam.unit, .y = fx_mod.pixels(own.y) * seam.unit, .width = own.width, .height = own.height, .effect = index });
     }
@@ -4623,6 +4688,7 @@ pub const Painter = struct {
         }
         const opened = try p.openLinksOf(box, x, y);
         const outlined = p.outlines.len;
+        try p.gapRules(box, x, y);
         if (box.multicol) |m| {
             try p.columns(box, m, x, y, .all);
         } else {
@@ -4908,6 +4974,7 @@ pub const Painter = struct {
             try p.decorate(c, c.style, cx, cy, c.width, c.height, all_sides, null);
             try p.bars(c, cx, cy);
             const opened = try p.openLinksOf(c, cx, cy);
+            try p.gapRules(c, cx, cy);
             if (c.multicol) |m| try p.columns(c, m, cx, cy, .blocks) else try p.blocks(c, cx, cy);
             try p.closeLinks(opened);
         }
@@ -5146,6 +5213,8 @@ pub const Painter = struct {
         var child = box.first;
         while (child) |c| : (child = c.next) {
             if (c.kind == .text or c.kind == .line_break or c.flags.clamped) continue;
+            // Hidden by its `position-visibility` (`anchor.zig`, 1.72).
+            if (c.anchor_hidden) continue;
             // A drawn `<foreignObject>` is painted where its `<svg>` draws
             // it (`svgItems`), nowhere else (since 1.59).
             if (c.foreign != null) continue;
@@ -5193,14 +5262,24 @@ pub const Painter = struct {
                 if (c.out.absolutely()) {
                     const cb = position.containingBlockOf(c);
                     if (c.out == .fixed and cb == null) {
+                        // Where the page has them: the `clip`s around it
+                        // (1.72), then the viewport's place.
+                        for (p.walk.items()) |link| {
+                            if (link.css_clip) try p.links.append(p.memory, link);
+                        }
                         try p.links.append(p.memory, .{ .box = c, .kind = .fixed });
                     } else {
                         for (p.walk.items()) |link| {
-                            if (cb != null and isAncestorOrSelf(link.box, cb.?)) try p.links.append(p.memory, link);
+                            if (link.css_clip or (cb != null and isAncestorOrSelf(link.box, cb.?))) try p.links.append(p.memory, link);
                         }
                     }
                 } else {
                     try p.links.appendSlice(p.memory, p.walk.items());
+                }
+                // Its own `clip`, where it makes no stacking context whose
+                // group it cuts (`clipRectOf`): around it and what it holds.
+                if (!c.flags.stacking) {
+                    if (p.clipRectArea(c, at[0], at[1])) |area| try p.links.append(p.memory, .{ .box = c, .kind = .clip, .area = area, .css_clip = true });
                 }
                 if (c.style.layout.position == .sticky and c.sticky != null) try p.links.append(p.memory, .{ .box = c, .kind = .sticky });
                 const chain = [2]usize{ start, p.links.len - start };
@@ -5329,6 +5408,7 @@ pub const Painter = struct {
             const group = try p.openGroup(l.box, l.x, l.y, l.lines_of != null, null);
             const grouped = group != null;
             if (group) |index| try p.turnLink(l.box, l.x, l.y, index);
+            try p.clipLink(l.box, l.x, l.y);
             try p.unit(l.box, l.x, l.y, l.lines_of, &.{});
             const own = p.blending();
             try p.context(l.box, l.x, l.y, l.lines_of);
@@ -7611,6 +7691,36 @@ pub const Painter = struct {
         });
     }
 
+    /// How thick the lines of a text decoration are, in 64ths of a pixel,
+    /// as Blink has them (1.72): `auto` a tenth of the font size, a
+    /// pixel at least, unrounded; `from-font` the font's underline
+    /// thickness, unrounded; a length - a percentage of the font size -
+    /// rounded to whole pixels, a pixel at least. Drawn as many whole
+    /// pixels as it covers, one at least.
+    fn decorationThickness(p: *Painter, deco: *const css.Style, m: seam.Metrics, em: i32) i32 {
+        const given = deco.box.text_decoration_thickness;
+        const auto_thickness = @max(seam.unit, @divTrunc(em, 10));
+        return switch (given.kind) {
+            .auto => auto_thickness,
+            .from_font => if (m.underline_thickness > 0) @max(seam.unit, m.underline_thickness) else auto_thickness,
+            .length => @max(seam.unit, seam.roundPixels(p.layout.length(given.value, em))),
+        };
+    }
+
+    /// How far below the baseline an underline `thickness` thick begins,
+    /// in whole pixels, as Blink puts it (1.72): `text-underline-offset`
+    /// `auto` half its thickness rounded up, a pixel at least; one given
+    /// that far, rounded; with `text-underline-position: from-font`
+    /// from the font's underline position.
+    fn underlineBelow(p: *Painter, deco: *const css.Style, m: seam.Metrics, em: i32, thickness: i32) i32 {
+        const offset = deco.text.text_underline_offset;
+        const from_font = deco.text.text_underline_position.from_font;
+        const gap = @max(seam.unit, @divFloor(@divTrunc(thickness, 2) + seam.unit - 1, seam.unit) * seam.unit);
+        const base: i32 = if (from_font) m.underline_offset else if (offset.auto) gap else 0;
+        const by: i32 = if (offset.auto) 0 else p.layout.length(offset.value, em);
+        return seam.roundPixels(base + by);
+    }
+
     /// The lines `lines_` names beside a text set down a column, in
     /// `colour` (CSS Text Decoration 3's 2.2 and 2.6): an underline as
     /// `text-underline-position` puts it - beside a mixed or upright
@@ -7620,13 +7730,16 @@ pub const Painter = struct {
     /// overline at the over
     /// side of the font's line, a line through its middle - a sideways
     /// one's by the font -, as Blink draws them.
-    fn columnDecorationLines(p: *Painter, b: *const Box, lines_: css.DecorationLine, colour: u32, face: *const box_mod.Face, run: ColumnRun) Error!void {
+    /// As thick as across (`decorationThickness`, 1.72); a sideways
+    /// text's underline `below` its baseline as across
+    /// (`underlineBelow`).
+    fn columnDecorationLines(p: *Painter, b: *const Box, deco: *const css.Style, lines_: css.DecorationLine, colour: u32, face: *const box_mod.Face, run: ColumnRun, thickness: i32, below: i32) Error!void {
         const m = face.metrics;
-        const t = @max(seam.unit, seam.roundPixels(m.underline_thickness));
+        const t = @max(seam.unit, @divFloor(thickness, seam.unit) * seam.unit);
         if (lines_.underline) {
-            const pos = b.style.text.text_underline_position;
+            const pos = deco.text.text_underline_position;
             const from = if (!run.orientation.central())
-                (if (pos.under) -run.under else -(seam.roundPixels(m.underline_offset) + t))
+                (if (pos.under) -run.under else -(below + t))
             else if (if (underlineRight(b)) !pos.left else pos.right)
                 run.over - t
             else
@@ -8139,21 +8252,27 @@ pub const Painter = struct {
         // The blocks walked are those whose first line this is.
         var chain = first;
         var line_style: ?*const css.Style = null;
+        // The root inline box of the block whose line this is: what a
+        // block's lines are drawn by, as Blink propagates them to it
+        // (its font the lines' measures, 1.72).
+        var root_style: ?*const css.Style = null;
         while (at) |b| : (at = b.parent) {
             if (b.kind == .@"inline") {
                 if (!b.flags.anonymous) {
                     const st = if (first) b.line orelse b.style else b.style;
-                    if (try p.decorationLines(b, st.box.text_decoration_line, colourOf(st, st.box.text_decoration_color), face, x, baseline, w)) named = true;
+                    if (try p.decorationLines(b, st, st.font, st.box.text_decoration_line, colourOf(st, st.box.text_decoration_color), face, x, baseline, w)) named = true;
                 }
             } else {
                 if (chain and line_style == null) line_style = b.line;
                 const colours = if (chain) line_style orelse b.style else b.style;
+                if (root_style == null) root_style = if (first) b.line orelse b.style else b.style;
+                const root_font = root_style.?.font;
                 if (!b.flags.anonymous) {
-                    if (try p.decorationLines(b, b.style.box.text_decoration_line, colourOf(colours, b.style.box.text_decoration_color), face, x, baseline, w)) named = true;
+                    if (try p.decorationLines(b, b.style, root_font, b.style.box.text_decoration_line, colourOf(colours, b.style.box.text_decoration_color), face, x, baseline, w)) named = true;
                 }
                 if (chain and b.flags.first_line_rules) {
                     if (b.line) |ln| {
-                        if (try p.decorationLines(b, ln.box.text_decoration_line, colourOf(colours, ln.box.text_decoration_color), face, x, baseline, w)) named = true;
+                        if (try p.decorationLines(b, ln, root_font, ln.box.text_decoration_line, colourOf(colours, ln.box.text_decoration_color), face, x, baseline, w)) named = true;
                     }
                 }
                 chain = chain and (b.flags.continues_line or (b.flags.anonymous and b.line != null));
@@ -8165,21 +8284,42 @@ pub const Painter = struct {
         p.bare_next = (p.bare_next + 1) % p.bare.len;
     }
 
-    /// The lines `lines_` names on a piece of text, in `colour`: whether
-    /// it names any.
-    fn decorationLines(p: *Painter, b: *const Box, lines_: css.DecorationLine, colour: u32, face: *const box_mod.Face, x: i32, baseline: i32, w: i32) Error!bool {
+    /// The lines `lines_` names on a piece of text, in `colour`, its
+    /// decorating box `b` in the style `deco` - its own, or its first
+    /// line's -, measured by the font `font_of`: an inline box's own, a
+    /// block's that of the root inline box of the block whose line it is,
+    /// which Blink propagates them to. Whether it names any.
+    ///
+    /// As Chrome 159 draws them across a line (Blink's
+    /// `TextDecorationInfo`, since 1.72), by the decorating box's style
+    /// and that font, not the text's: as thick as its
+    /// `text-decoration-thickness` - `auto` a tenth of its font size,
+    /// `from-font` its font's underline's thickness, a length - or a
+    /// percentage of its font size - rounded to whole pixels -, a pixel
+    /// at least, and drawn as many whole pixels thick as that holds; an
+    /// underline its `text-underline-offset` below the baseline, rounded,
+    /// or for `auto` half its thickness rounded up, a pixel at least -
+    /// from the font's own underline where `text-underline-position` is
+    /// `from-font` -; a line through centred a third of its font's ascent
+    /// above the baseline, its top on the nearest pixel, the half down;
+    /// an overline growing up from the text's top, as Blink's
+    /// `ComputeUnderlineOffsetForUnder` puts it (`kTextTop`).
+    fn decorationLines(p: *Painter, b: *const Box, deco: *const css.Style, font_of: *const css.Font, lines_: css.DecorationLine, colour: u32, face: *const box_mod.Face, x: i32, baseline: i32, w: i32) Error!bool {
         if (!(lines_.underline or lines_.overline or lines_.line_through)) return false;
+        const m = (try p.layout.face(font_of)).metrics;
+        const em = seam.fromPx(font_of.size);
+        const thickness = p.decorationThickness(deco, m, em);
+        const rows = @max(seam.unit, @divFloor(thickness, seam.unit) * seam.unit);
         if (p.column_run) |run| {
-            try p.columnDecorationLines(b, lines_, colour, face, run);
+            try p.columnDecorationLines(b, deco, lines_, colour, face, run, thickness, p.underlineBelow(deco, m, em, thickness));
             return true;
         }
-        const m = face.metrics;
-        const thickness = @max(seam.unit, seam.roundPixels(m.underline_thickness));
-        if (lines_.underline) try p.rect(b, x, baseline + seam.roundPixels(m.underline_offset), w, thickness, colour);
-        // An overline grows up from the text's top, as Blink's
-        // `ComputeUnderlineOffsetForUnder` puts it (`kTextTop`).
-        if (lines_.overline) try p.rect(b, x, baseline - m.ascent - thickness, w, thickness, colour);
-        if (lines_.line_through) try p.rect(b, x, baseline - seam.roundPixels(m.strikeout_offset) - thickness, w, thickness, colour);
+        if (lines_.underline) try p.rect(b, x, baseline + p.underlineBelow(deco, m, em, thickness), w, rows, colour);
+        if (lines_.overline) try p.rect(b, x, baseline - m.ascent - rows, w, rows, colour);
+        if (lines_.line_through) {
+            const high = baseline - @divTrunc(m.ascent, 3) - @divTrunc(thickness, 2);
+            try p.rect(b, x, @divFloor(high + seam.unit / 2, seam.unit) * seam.unit, w, rows, colour);
+        }
         return true;
     }
 };

@@ -50,7 +50,15 @@ wpt=08726d104863f84b97b28e4f83973e03442ca084 # web-platform-tests/wpt, 01.12.202
 # scripts of /common/ they load. Row 22, SVG's foreignObject laid out:
 # svg/extensibility's reftests, and the two files of svg/render's
 # reftests that blend into a foreignObject. Round 24, `zoom`:
-# css-viewport's tests (its zoom/ reftests).
+# css-viewport's tests (its zoom/ reftests). Round 34, what Chrome does
+# without script: the reftests of anchor positioning, gap decorations,
+# box alignment, will-change, CSS1, style attributes, namespaces, motion
+# paths and form controls' base appearance; and two references tests
+# fetched already name - quirks' green square (css-grid's percentage
+# quirk tests) and svg/struct's green 100x100 (svg/extensibility's).
+# And the harness check-layout tests load, which htmlcompare does not
+# run but Chrome does where tools/htmlcompare/chrome/ asks it for its
+# verdicts (wpt-chrome-fail.txt).
 paths="
 /LICENSE.md
 /css/support/
@@ -152,6 +160,20 @@ paths="
 /svg/render/reftests/blending-svg-foreign-object.html
 /svg/render/reftests/blending-svg-foreign-object-ref.html
 /css/css-viewport/
+/css/css-anchor-position/
+/css/css-gaps/
+/css/css-align/
+/css/css-will-change/
+/css/CSS1/
+/css/css-style-attr/
+/css/css-namespaces/
+/css/css-motion-path/
+/css/css-forms/
+/quirks/reference/green-100px-square-no-red.html
+/svg/struct/reftests/reference/green-100x100.html
+/resources/testharness.js
+/resources/testharnessreport.js
+/resources/check-layout-th.js
 "
 
 root=$(cd "$(dirname "$0")/.." && pwd)

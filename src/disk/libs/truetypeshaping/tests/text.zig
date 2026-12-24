@@ -168,10 +168,20 @@ test "the characters a text does not show are taken out" {
     // bytes too, and the one behind it keeps its own cluster: as
     // HarfBuzz keeps the clusters of the glyphs around one it draws
     // invisible, and a zero width joiner part of the one before it.
+    // Hebrew, which is written that way.
+    run = shapeText(.{}, "\u{5D0}\u{AD}\u{5D1}", .{ .backward = true });
+    try expectShaped(&run, &.{ 0x5D1, 0x5D0 }, &.{ 4, 0 });
+    run = shapeText(.{}, "\u{5D0}\u{AD}\u{200B}\u{5D1}\u{200D}", .{ .backward = true });
+    try expectShaped(&run, &.{ 0x5D1, 0x5D0 }, &.{ 7, 0 });
+    run = shapeText(.{}, "\u{AD}\u{5D0}\u{5D1}", .{ .backward = true });
+    try expectShaped(&run, &.{ 0x5D1, 0x5D0 }, &.{ 4, 0 });
+    // Latin read so is turned round and shaped from the left first
+    // (`text_turned_graphemes.zig`): one taken out goes with the glyph
+    // before it as drawn, as HarfBuzz 15.2 has it.
     run = shapeText(.{}, "a\u{AD}b", .{ .backward = true });
-    try expectShaped(&run, &.{ 'b', 'a' }, &.{ 3, 0 });
+    try expectShaped(&run, &.{ 'b', 'a' }, &.{ 1, 0 });
     run = shapeText(.{}, "a\u{AD}\u{200B}b\u{200D}", .{ .backward = true });
-    try expectShaped(&run, &.{ 'b', 'a' }, &.{ 6, 0 });
+    try expectShaped(&run, &.{ 'b', 'a' }, &.{ 1, 0 });
     run = shapeText(.{}, "\u{AD}ab", .{ .backward = true });
     try expectShaped(&run, &.{ 'b', 'a' }, &.{ 3, 0 });
 }
@@ -242,13 +252,23 @@ test "a mark's advance is 0, and without GPOS it moves back by it" {
     try run.expectAdvances(&.{ 1000, 0, 1000 });
     try run.expectOffsets(&.{ .{ 0, 0 }, .{ -200, 0 }, .{ 0, 0 } });
 
-    // Read from right to left it stays where it is.
-    var leftward = options;
-    leftward.backward = true;
-    run = shapeText(.{}, "e\u{301}x", leftward);
-    try expectShaped(&run, &.{ 'x', 0x301, 'e' }, &.{ 3, 1, 0 });
+    // Read from right to left it stays where it is - in Hebrew, which
+    // is written that way.
+    var leftward: harness.TextOptions = .{ .advances = &.{.{ 0x5B8, 200 }}, .backward = true };
+    run = shapeText(.{}, "\u{5D0}\u{5B8}\u{5D1}", leftward);
+    try expectShaped(&run, &.{ 0x5D1, 0x5B8, 0x5D0 }, &.{ 4, 2, 0 });
     try run.expectAdvances(&.{ 1000, 0, 1000 });
     try run.expectOffsets(&.{ .{ 0, 0 }, .{ 0, 0 }, .{ 0, 0 } });
+    // Latin read so is turned round a letter and its marks at a time
+    // and shaped from the left, the mark after its letter as drawn and
+    // moved back by its advance, of its letter's cluster - as HarfBuzz
+    // 15.2 turns it (`text_turned_graphemes.zig`).
+    leftward = options;
+    leftward.backward = true;
+    run = shapeText(.{}, "e\u{301}x", leftward);
+    try expectShaped(&run, &.{ 'x', 'e', 0x301 }, &.{ 3, 0, 0 });
+    try run.expectAdvances(&.{ 1000, 1000, 0 });
+    try run.expectOffsets(&.{ .{ 0, 0 }, .{ 0, 0 }, .{ -200, 0 } });
 
     // And with a GPOS, which is then the one to place it.
     var lookup: File = .{};
@@ -495,8 +515,11 @@ test "a text read from right to left is answered turned around as a whole" {
     });
     var run = shapeText(.{}, "ab \u{3B1}\u{3B2}", .{ .backward = true });
     try expectShaped(&run, &.{ 0x3B2, 0x3B1, ' ', 'b', 'a' }, &.{ 5, 3, 2, 1, 0 });
+    // Its Latin shaped as it is drawn, as HarfBuzz shapes a script
+    // written from left to right read the other way
+    // (`hb_ensure_native_direction`): `ba`, which is no ligature.
     run = shapeText(.{ .gsub = table.written() }, "ab \u{3B1}\u{3B2}ab", .{ .backward = true });
-    try expectShaped(&run, &.{ 400, 0x3B2, 0x3B1, ' ', 400 }, &.{ 7, 5, 3, 2, 0 });
+    try expectShaped(&run, &.{ 'b', 'a', 0x3B2, 0x3B1, ' ', 'b', 'a' }, &.{ 8, 7, 5, 3, 2, 1, 0 });
     run = shapeText(.{ .gsub = table.written() }, "ab \u{3B1}\u{3B2}ab", .{});
     try expectShaped(&run, &.{ 400, ' ', 0x3B1, 0x3B2, 400 }, &.{ 0, 2, 3, 5, 7 });
 }

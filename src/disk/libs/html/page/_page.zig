@@ -157,6 +157,23 @@ pub const TEXT_BOX_REVISION = 41;
 /// before it, and an inline block is aligned by the baseline `auto`
 /// gives it.
 pub const BASELINE_SOURCE_REVISION = 41;
+/// The first css.library whose styles keep `initial-letter`
+/// (`css.Layout.initial_letter`, 1.42); one before ends its struct
+/// before it, and a `::first-letter` is an inline box.
+pub const INITIAL_LETTER_REVISION = 42;
+/// The first css.library that positions by anchors (1.42): the anchor
+/// fields of `css.Position`, `CalcValueWith`, `StylePositionTry`; one
+/// before ends its struct before them, and nothing is placed by an
+/// anchor.
+pub const ANCHOR_REVISION = 42;
+/// The first css.library whose styles keep `clip` (`css.Effects.clip`,
+/// 1.42); one before ends its struct before it, and no box is clipped by
+/// one.
+pub const CLIP_RECT_REVISION = 42;
+/// The first css.library whose styles keep gap decorations
+/// (`css.Style.gaps`, 1.42); one before has `css.Columns`' one column
+/// rule, for multi-column containers only.
+pub const GAPS_REVISION = 42;
 /// The first exec that tells how many cores it runs on (`CoreCount`).
 pub const EXEC_CORES_REVISION = 33;
 pub const DISKFONT_REVISION = 19;
@@ -503,6 +520,8 @@ const styler_vtable = seam.Styler.VTable{
     .styleCue = styleCue,
     .attachCueSheets = attachCueSheets,
     .counterStyle = counterStyle,
+    .calcWith = calcWith,
+    .stylePositionTry = stylePositionTry,
 };
 
 /// How many tasks may style a page's cascade at once (`CSSA_Workers`):
@@ -633,6 +652,20 @@ fn counterStyle(context: *anyopaque, c: *css.Cascade, name: [*:0]const u8, found
     if (cb.lib().version == css.CSS_VERSION and cb.lib().revision < COUNTER_STYLE_REVISION) return false;
     found.* = cb.CounterStyle(c, name);
     return true;
+}
+/// css.library 1.42's: an older one has no anchors (`ANCHOR_REVISION`).
+fn calcWith(context: *anyopaque, e: *const css.Calc, basis: f32, query: *const css.AnchorQuery) f32 {
+    const cb = cssOf(context);
+    if (!anchorsKept(cb)) return std.math.nan(f32);
+    return cb.CalcValueWith(e, basis, query);
+}
+fn stylePositionTry(context: *anyopaque, c: *css.Cascade, own: *const css.Style, index: u32) ?*const css.Style {
+    const cb = cssOf(context);
+    if (!anchorsKept(cb)) return null;
+    return cb.StylePositionTry(c, own, index);
+}
+fn anchorsKept(cb: *CSSBase) bool {
+    return !(cb.lib().version == css.CSS_VERSION and cb.lib().revision < ANCHOR_REVISION);
 }
 fn leave(context: *anyopaque, c: *css.Cascade) void {
     cssOf(context).LeaveElement(c);
@@ -1505,6 +1538,33 @@ pub fn baselineSource(h: *const Held) bool {
     return !(cb.version == css.CSS_VERSION and cb.revision < BASELINE_SOURCE_REVISION);
 }
 
+/// Whether the styles of `h`'s css.library keep anchor positioning
+/// (`ANCHOR_REVISION`).
+pub fn anchors(h: *const Held) bool {
+    return anchorsKept(h.cb);
+}
+
+/// Whether the styles of `h`'s css.library keep `clip`
+/// (`CLIP_RECT_REVISION`).
+pub fn clipRect(h: *const Held) bool {
+    const cb = h.cb.lib();
+    return !(cb.version == css.CSS_VERSION and cb.revision < CLIP_RECT_REVISION);
+}
+
+/// Whether the styles of `h`'s css.library keep gap decorations
+/// (`GAPS_REVISION`).
+pub fn gaps(h: *const Held) bool {
+    const cb = h.cb.lib();
+    return !(cb.version == css.CSS_VERSION and cb.revision < GAPS_REVISION);
+}
+
+/// Whether the styles of `h`'s css.library keep `initial-letter`
+/// (`INITIAL_LETTER_REVISION`).
+pub fn initialLetter(h: *const Held) bool {
+    const cb = h.cb.lib();
+    return !(cb.version == css.CSS_VERSION and cb.revision < INITIAL_LETTER_REVISION);
+}
+
 /// The script of the language `font`'s text is shaped in
 /// (`css.Font.script`), as css.library 1.38 and later keep it; none
 /// from an older one (`FONT_SCRIPT_REVISION`), whose struct has its
@@ -1869,13 +1929,21 @@ fn widthOf(context: *anyopaque, font: *anyopaque, text: []const u8, spacing: sea
 /// How far `text` moves the point in `face` shaped with the text
 /// `before` and `after` it (`seam.Fonts.VTable.around`, since 1.57): as
 /// `measureIn`, with graphics.library 0.68's `RPTAG_TextContext` set on
-/// the page's RastPort while it is measured, and kept by no measure -
-/// in a page's own font, in the part that draws it and the text around
-/// it (1.67). False - the seam joins it - in a face graphics cannot
+/// the page's RastPort while it is measured - in a page's own font, in
+/// the part that draws it and the text around it (1.67). Kept in a face
+/// the page keeps by the text with what is around it (`aroundKey`,
+/// 1.72). False - the seam joins it - in a face graphics cannot
 /// shape so (`_runs.aroundRun`).
 fn widthAround(context: *anyopaque, font: *anyopaque, before: []const u8, text: []const u8, after: []const u8, spacing: seam.Spacing, rtl: bool, width: *i32) bool {
     const h: *Held = @ptrCast(@alignCast(context));
     const face: *const Face = @ptrCast(@alignCast(font));
+    var room: [_measures.most_bytes]u8 = undefined;
+    const key = if (face.kept) aroundKey(&room, before, text, after) else null;
+    const how = _measures.way(rtl, 0) | around_way;
+    if (key) |k| if (h.measures.get(face, k, spacing, how)) |kept| {
+        width.* = kept;
+        return true;
+    };
     const run = _runs.aroundRun(h, face, before, text, after, false) orelse return false;
     if (before.len > std.math.maxInt(u32) or after.len > std.math.maxInt(u32)) return false;
     const around = graphics.TextContext{
@@ -1887,7 +1955,29 @@ fn widthAround(context: *anyopaque, font: *anyopaque, before: []const u8, text: 
     h.gb.SetRPAttrs(h.rp, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_TextContext, .data = @intFromPtr(&around) }, .{} });
     defer h.gb.SetRPAttrs(h.rp, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_TextContext, .data = 0 }, .{} });
     width.* = measureIn(h, run.font, run.soft, text, spacing, rtl);
+    if (key) |k| h.measures.put(_base.memoryOf(h.hb), face, k, spacing, how, width.*);
     return true;
+}
+
+/// The bit of a measure's way (`_measures.way`) that says it was shaped
+/// with the text around it (`widthAround`, `columnAround`; since 1.72).
+const around_way: u8 = 0x80;
+
+/// What a measure shaped with the text around it is kept by in a kept
+/// face (`widthAround`, since 1.72): `before`, `text` and `after` in
+/// `room` with 0xFF, a byte no UTF-8 has, between them. A piece beside
+/// an inline box's edge, shaped with what is beside it, is measured
+/// once, not on each layout of the page again; null where it is longer
+/// than is kept.
+fn aroundKey(room: []u8, before: []const u8, text: []const u8, after: []const u8) ?[]const u8 {
+    const length = before.len + text.len + after.len + 2;
+    if (length > room.len) return null;
+    @memcpy(room[0..before.len], before);
+    room[before.len] = 0xFF;
+    @memcpy(room[before.len + 1 ..][0..text.len], text);
+    room[before.len + 1 + text.len] = 0xFF;
+    @memcpy(room[before.len + text.len + 2 ..][0..after.len], after);
+    return room[0..length];
 }
 
 /// `widthAround` down a column of vertical text set as `orientation`
@@ -1896,11 +1986,18 @@ fn widthAround(context: *anyopaque, font: *anyopaque, before: []const u8, text: 
 /// the page's RastPort together while it is measured, as `measureColumn`
 /// sets the one - graphics lays the text and the text around it out as
 /// one, cut into the stretches that stand upright and those turned, and
-/// keeps the text's own clusters. Kept by no measure. False where
+/// keeps the text's own clusters. Kept as `widthAround`'s. False where
 /// graphics cannot shape it so (`_runs.aroundRun`).
 fn columnAround(context: *anyopaque, font: *anyopaque, before: []const u8, text: []const u8, after: []const u8, spacing: seam.Spacing, orientation: seam.Orientation, rtl: bool, length: *i32) bool {
     const h: *Held = @ptrCast(@alignCast(context));
     const face: *const Face = @ptrCast(@alignCast(font));
+    var room: [_measures.most_bytes]u8 = undefined;
+    const key = if (face.kept) aroundKey(&room, before, text, after) else null;
+    const how = _measures.way(rtl, @intFromEnum(orientation)) | around_way;
+    if (key) |k| if (h.measures.get(face, k, spacing, how)) |kept| {
+        length.* = kept;
+        return true;
+    };
     const run = _runs.aroundRun(h, face, before, text, after, false) orelse return false;
     if (before.len > std.math.maxInt(u32) or after.len > std.math.maxInt(u32)) return false;
     const around = graphics.TextContext{
@@ -1920,6 +2017,7 @@ fn columnAround(context: *anyopaque, font: *anyopaque, before: []const u8, text:
         .{},
     });
     length.* = measureIn(h, run.font, run.soft, text, spacing, rtl);
+    if (key) |k| h.measures.put(_base.memoryOf(h.hb), face, k, spacing, how, length.*);
     return true;
 }
 

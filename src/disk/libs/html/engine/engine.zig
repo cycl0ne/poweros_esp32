@@ -105,6 +105,7 @@ test {
     _ = @import("tests/cue_sheets.zig");
     _ = @import("tests/caption_prefs.zig");
     _ = @import("tests/text_joining.zig");
+    _ = @import("tests/review34a.zig");
     _ = @import("tests/justify_block.zig");
     _ = @import("tests/flow_start.zig");
     _ = @import("tests/align_content_block.zig");
@@ -150,6 +151,11 @@ test {
     _ = @import("tests/justify_cjk.zig");
     _ = @import("tests/text_justify.zig");
     _ = @import("tests/text_box_trim.zig");
+    _ = @import("tests/initial_letter.zig");
+    _ = @import("tests/review34b.zig");
+    _ = @import("tests/anchor_position.zig");
+    _ = @import("tests/gap_decorations.zig");
+    _ = @import("tests/review34c.zig");
     _ = @import("tests/text_around_unseen.zig");
     _ = @import("tests/text_column_around.zig");
     _ = @import("tests/justify_order.zig");

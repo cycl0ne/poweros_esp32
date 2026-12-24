@@ -445,6 +445,8 @@ pub const Matcher = struct {
     /// A number without a unit is a `<length>` too, in pixels: a
     /// presentational hint's (`properties.Options`).
     unitless: bool = false,
+    /// The anchor functions the property takes in its lengths (1.42).
+    anchors: calc.Anchors = .{},
     steps: u32 = 0,
     /// Where the last stand-alone match of a repetition ended.
     stopped_at: u32 = 0,
@@ -734,9 +736,12 @@ pub const Matcher = struct {
         const items = m.values.items();
         const token = items[at];
         var match = Match{ .node = node, .role = .leaf, .start = at, .end = token.end };
-        if (token.kind == .function and node.basic != .colour and node.basic != .url and calc.isMathFunction(m.values.string(token.value))) {
+        const anchor_function = token.kind == .function and m.anchors.any() and (node.basic == .length_percentage or node.basic == .length) and
+            calc.isAnchorFunction(m.values.string(token.value));
+        if (anchor_function or (token.kind == .function and node.basic != .colour and node.basic != .url and calc.isMathFunction(m.values.string(token.value)))) {
             const want = wantOf(node.basic) orelse return null;
-            const parsed = try calc.parse(&m.store.tree, m.memory, m.values, at, .{ .want = want }) orelse return null;
+            const anchors: calc.Anchors = if (node.basic == .length_percentage or node.basic == .length) m.anchors else .{};
+            const parsed = try calc.parse(&m.store.tree, m.memory, m.values, at, .{ .want = want, .anchors = anchors }) orelse return null;
             match.payload = parsed.root;
             match.is_calc = true;
             _ = try m.record(match);

@@ -49,7 +49,7 @@
 //! bold be made and the face is lighter -, a family's own face
 //! falls back only to the families after it, and a face whose font has
 //! tables a text is shaped by is shaped, with the face's features and
-//! language - not kerned, as a system face is not here (`shapingOf`).
+//! language, kerned as the face it falls back from is (`shapingOf`).
 //! As graphics.library 0.67 picks the font of a cluster, an emoji is
 //! drawn by the first face that draws it in the form it asks for - a
 //! picture or the pen -, any other cluster by the first that has each of
@@ -70,9 +70,12 @@
 //! shaped by truetypeshaping's code with the features, language and
 //! palette of its look (`page/_look.zig`), and glyphs in colour
 //! (`COLR`) are painted as `DrawPage` paints them
-//! (`page/colourglyph.zig`). A system face is shaped only where its look
-//! asks for features or a language, unkerned unless it asks for that
-//! too, and small capitals a font has none of are made of its capitals.
+//! (`page/colourglyph.zig`). A system face is shaped as diskfont.library
+//! 1.10 shapes one whose outline has a `GSUB`, `GPOS` or `kern` table -
+//! its text kerned and ligated as truetypeshaping's `ShapeText` does
+//! with no features asked, as Chrome shapes it - with its look's
+//! features and language, and small capitals a font has none of are
+//! made of its capitals.
 //! What each character is and where a text breaks the layout asks
 //! unicode.library, made on the ROM's exec brought up on the host
 //! (`host_rom`).
@@ -161,8 +164,8 @@
 //!   [--sizes]]` - each
 //!   page of the corpus (scripts/fetch-html-corpus.py) laid out at the
 //!   size Chrome laid it out at, its text measured as Chrome measured it
-//!   there - its advances as the outline has them, added up and rounded
-//!   up to a 64th once, not kerned - and its elements' boxes held
+//!   there - its advances as the outline and its kerning have them,
+//!   added up and rounded up to a 64th once - and its elements' boxes held
 //!   against Chrome's: how many are within a pixel of them on every
 //!   side, and how much of what a later row lays out - floats, flex,
 //!   grid, tables - the page uses. With `--detail`, the first boxes that
@@ -369,6 +372,8 @@ const Styler = struct {
         .styleCue = styleCue,
         .attachCueSheets = attachCueSheets,
         .counterStyle = counterStyle,
+        .calcWith = calcWith,
+        .stylePositionTry = stylePositionTry,
     };
 
     fn cascadeOf(c: *css.Cascade) *style_.cascade.Cascade {
@@ -499,6 +504,12 @@ const Styler = struct {
     fn calc(_: *anyopaque, e: *const css.Calc, basis: f32) f32 {
         return @floatCast(style_.computed.calcValue(e, basis, css_memory));
     }
+    fn calcWith(_: *anyopaque, e: *const css.Calc, basis: f32, query: *const css.AnchorQuery) f32 {
+        return @floatCast(style_.anchors.calcValueWith(e, basis, query, css_memory));
+    }
+    fn stylePositionTry(_: *anyopaque, c: *css.Cascade, own: *const css.Style, index: u32) ?*const css.Style {
+        return cascadeOf(c).stylePositionTry(own, index) catch null;
+    }
     fn systemColour(_: *anyopaque, c: *css.Cascade, element: *const css.Style, colour: css.SystemColour) u32 {
         const settings = cascadeOf(c).settings;
         const dark = style_.computed.usedDarkOf(element.text.color_scheme, settings.dark);
@@ -589,15 +600,16 @@ const Face = struct {
     /// pixels: as graphics.library 0.67 sets text for html.library 1.50
     /// (`RPTAG_FractionalText`), and as Chrome does.
     fractional: bool = false,
-    /// Text that shapes nothing measured as Blink measures it, for the
-    /// corpus: its advances added up exact and the sum rounded up to a
-    /// 64th once, not each advance to a 64th as graphics does.
+    /// Text measured as Blink measures it, for the corpus: its
+    /// advances - shaped, where it is - added up exact and the sum
+    /// rounded up to a 64th once, not each advance to a 64th as
+    /// graphics does.
     snapped: bool = false,
     /// What it was opened with beyond its file and em: its look's.
     key: u64 = 0,
     /// Its text shaped - a page's own font's always, the system's where
-    /// the look asks for features or a language; null for glyph after
-    /// glyph.
+    /// its font has layout tables or the look asks for features or a
+    /// language; null for glyph after glyph.
     shaping: ?*const Shaping = null,
     /// Its glyphs have layers in colour (`COLR`), painted.
     colour: bool = false,
@@ -752,17 +764,32 @@ fn hasLayout(font: *const tt.outline.Font) bool {
     return false;
 }
 
-/// How a fallback face of a face shaped by nothing here is shaped: as a
-/// system face whose look asks nothing (`shapingOf`), its kerning off,
-/// in its script's default language.
-const plain_features = [_]tts.Feature{.{ .tag = truetype.tableTag("kern"), .value = 0 }};
-const plain_shaping = Shaping{ .features = &plain_features, .language = tts.TTS_LANGUAGE_DEFAULT };
+/// How a system face whose look asks nothing is shaped where its font
+/// has layout tables (`hasLayout`), and a fallback face of a face shaped
+/// by nothing here: as diskfont.library's `shape` hook asks
+/// truetypeshaping's `ShapeText`, with no features - kerned and ligated
+/// as the font's tables say - in its script's default language.
+const plain_shaping = Shaping{ .features = &.{}, .language = tts.TTS_LANGUAGE_DEFAULT };
+
+/// `plain_shaping` for the corpus (`Face.snapped`), whose boxes Chrome
+/// gave with its text's kerning off (scripts/fetch-html-corpus.py's
+/// `font-kerning: none`): a system face shaped only where its look asks
+/// for features or a language, and then with its kerning off first, as
+/// a fallback face of one shaped by nothing is.
+const unkerned_features = [_]tts.Feature{.{ .tag = truetype.tableTag("kern"), .value = 0 }};
+const unkerned_shaping = Shaping{ .features = &unkerned_features, .language = tts.TTS_LANGUAGE_DEFAULT };
+
+/// How a face shaped by nothing here is shaped where its font has
+/// layout tables: kerned, or for the corpus not (`unkerned_shaping`).
+fn plainOf(face: *const Face) *const Shaping {
+    return if (face.snapped) &unkerned_shaping else &plain_shaping;
+}
 
 /// How a face is shaped where graphics.library asks a size of its font
 /// on the machine: as it is here, or - not shaped here, its font with
 /// layout tables - as a fallback face is.
 fn machineShaping(face: *const Face) ?*const Shaping {
-    return face.shaping orelse if (hasLayout(&face.font)) &plain_shaping else null;
+    return face.shaping orelse if (hasLayout(&face.font)) plainOf(face) else null;
 }
 
 /// What a cluster asks of the glyphs it is drawn with, as
@@ -1077,8 +1104,8 @@ const Fonts = struct {
     /// Text set from its advances in 64ths, as graphics.library 0.67
     /// sets html.library 1.50's (`RPTAG_FractionalText`).
     fractional: bool = true,
-    /// Text that shapes nothing measured as Blink measures it (the
-    /// corpus: `Face.snapped`).
+    /// Text measured as Blink measures it (the corpus:
+    /// `Face.snapped`).
     snapped: bool = false,
     /// The cascade's hook for a font's units (`ex`, `ch` ...).
     hook: css.FontHook = .{ .function = fontHook },
@@ -1291,7 +1318,7 @@ const Fonts = struct {
         // Shaped where a size of its font shapes on the machine (a face
         // of diskfont's whose outline has layout tables), with the
         // features and the language of the face it falls back from.
-        const shaped_by = face.shaping orelse if (hasLayout(&file.font)) &plain_shaping else null;
+        const shaped_by = face.shaping orelse if (hasLayout(&file.font)) plainOf(face) else null;
         made.* = .{ .file = file, .font = file.font, .em = face.em, .metrics = .{ .ascent = 0, .descent = 0 }, .fractional = face.fractional, .snapped = face.snapped, .key = face.key, .shaping = shaped_by, .bolder = bolder, .fallback_weight = weight, .fallback_bold = face.fallback_bold };
         made.fallback = f.fallbackOf(made);
         f.measureFace(made);
@@ -1736,21 +1763,25 @@ const Fonts = struct {
         const file = f.fileOf(font) orelse return null;
         const em = seam.fromPx(size);
         const look = look_mod.of(font, null, &.{}, &.{}, font.script);
-        const shaped = look.feature_count != 0 or look.has_language;
-        const key: u64 = if (shaped) look.key() else 0;
+        const asked = look.feature_count != 0 or look.has_language;
+        const key: u64 = if (asked) look.key() else 0;
         // Made bold as Blink makes one of a system's font: more than 200
         // heavier asked than the face is (`font_cache_skia.cc`), as
         // html.library 1.63 opens it.
-        const asked: f32 = std.math.clamp(font.weight, 1, 1000);
-        const bolder: f32 = if (font.synthesis_weight == .auto and asked > @as(f32, @floatFromInt(file.font.weight)) + 200) bolderOf(em) else 0;
-        const fallback_weight: u16 = @intFromFloat(asked);
+        const weight: f32 = std.math.clamp(font.weight, 1, 1000);
+        const bolder: f32 = if (font.synthesis_weight == .auto and weight > @as(f32, @floatFromInt(file.font.weight)) + 200) bolderOf(em) else 0;
+        const fallback_weight: u16 = @intFromFloat(weight);
         const fallback_bold = font.synthesis_weight == .auto;
         for (f.faces.items) |face| {
             if (face.file == file and face.em == em and face.key == key and face.bolder == bolder and face.fallback_weight == fallback_weight and face.fallback_bold == fallback_bold) return face;
         }
         const face = gpa.create(Face) catch return null;
         face.* = .{ .file = file, .font = file.font, .em = em, .metrics = .{ .ascent = 0, .descent = 0 }, .fractional = f.fractional, .snapped = f.snapped, .key = key, .bolder = bolder, .fallback_weight = fallback_weight, .fallback_bold = fallback_bold };
-        if (shaped) face.shaping = shapingOf(&look, .system);
+        // Shaped where a size of its font shapes on the machine (a face
+        // of diskfont's whose outline has layout tables), with its look's
+        // features and language where it asks for them; for the corpus
+        // only where it asks, its kerning off (`unkerned_shaping`).
+        if (asked) face.shaping = shapingOf(&look, f.snapped) else if (!f.snapped and hasLayout(&file.font)) face.shaping = &plain_shaping;
         face.fallback = f.fallbackOf(face);
         f.measureFace(face);
         f.faces.append(gpa, face) catch return null;
@@ -1803,6 +1834,11 @@ const Fonts = struct {
         face.metrics.average = widths[0];
         face.metrics.widest = widths[1];
         face.metrics.units_per_em = @intCast(@min(font.units_per_em, std.math.maxInt(i32)));
+        // Its text's measures kerned ones where they are in 64ths, as
+        // html.library 1.51 has a face's (`page/_page.zig`'s
+        // `metrics.kerned`): a space's kerning with what is next to it
+        // counted - not for the corpus (`unkerned_shaping`).
+        face.metrics.kerned = face.fractional and !face.snapped;
         face.metrics.space = measure(face, " ", .{});
         // Measured as the machine measures them, through its fallback
         // where the font has none.
@@ -1890,7 +1926,7 @@ const Fonts = struct {
             face.bolder = opened.bolder;
             break;
         }
-        // Kerned, as a system face is not (`shapingOf`).
+        // Kerned, as a system face is (`measureFace`).
         face.metrics.kerned = true;
         face.metrics.space = measure(face, " ", .{});
         face.metrics.zero = measure(face, "0", .{});
@@ -1958,7 +1994,7 @@ const Fonts = struct {
             };
             const face = gpa.create(Face) catch return null;
             const em: i32 = @intFromFloat(std.math.clamp(@as(f32, @floatFromInt(c.em)) * @max(rule.size_adjust, 0), @as(f32, unit), @as(f32, 1 << 24)));
-            face.* = .{ .file = file, .font = file.font, .em = em, .metrics = .{ .ascent = 0, .descent = 0 }, .fractional = f.fractional, .snapped = f.snapped, .key = look.key(), .shaping = shapingOf(&look, .web) };
+            face.* = .{ .file = file, .font = file.font, .em = em, .metrics = .{ .ascent = 0, .descent = 0 }, .fractional = f.fractional, .snapped = f.snapped, .key = look.key(), .shaping = shapingOf(&look, false) };
             // In the palette asked for, its colours replaced.
             face.font.palette = tt.colour.paletteOf(&face.font, look.palette);
             if (look.colour_count > 0) face.font.overrides = gpa.dupe(truetype.PaletteColour, look.colours[0..look.colour_count]) catch &.{};
@@ -3128,23 +3164,20 @@ fn keepFaces(faces: []*const css.FontFace, value: f32, axis: FaceAxis) usize {
     return m;
 }
 
-/// A look's features and language as a face keeps them.
-/// How a face of `look` is shaped. A system face is shaped here only
-/// where its look asks for features or a language, and is not kerned
-/// where it is not: its kerning off first, unless the look's say
-/// otherwise, so that it measures as the same face's text that is not
-/// shaped does.
-fn shapingOf(look: *const look_mod.Look, whose: enum { system, web }) ?*const Shaping {
+/// How a face of `look` is shaped: with the look's features and its
+/// language, a page's own face and the system's alike - kerned unless
+/// the features say otherwise (`font-kerning: none`), as diskfont.library
+/// 1.19 shapes a face asked with them. `unkerned` (a system face of the
+/// corpus, `unkerned_shaping`): its kerning off first, unless the
+/// look's features say otherwise.
+fn shapingOf(look: *const look_mod.Look, unkerned: bool) ?*const Shaping {
     const s = gpa.create(Shaping) catch return null;
     const own = look.features[0..look.feature_count];
-    const features: []tts.Feature = switch (whose) {
-        .web => gpa.dupe(tts.Feature, own) catch &.{},
-        .system => made: {
-            const all = gpa.alloc(tts.Feature, own.len + 1) catch break :made &.{};
-            all[0] = .{ .tag = truetype.tableTag("kern"), .value = 0 };
-            @memcpy(all[1..], own);
-            break :made all;
-        },
+    const features: []tts.Feature = if (!unkerned) gpa.dupe(tts.Feature, own) catch &.{} else made: {
+        const all = gpa.alloc(tts.Feature, own.len + 1) catch break :made &.{};
+        all[0] = unkerned_features[0];
+        @memcpy(all[1..], own);
+        break :made all;
     };
     s.* = .{
         .features = features,
@@ -3337,6 +3370,18 @@ fn cursiveScript(script: u32) bool {
 fn shapedWidth(face: *const Face, glyphs: []const tts.ShapedGlyph, text: []const u8, spacing: seam.Spacing) i32 {
     var x: i32 = 0;
     var total: i64 = 0;
+    if (face.snapped) {
+        // As Blink's text is measured (`measureOne`): the advances, as
+        // shaping placed them, added up as they are, the sum rounded up
+        // to a 64th once.
+        const upem: i64 = face.font.units_per_em;
+        var exact: i64 = 0;
+        for (glyphs, 0..) |g, i| {
+            exact += @as(i64, g.advance) * face.em;
+            x += spaced(face, glyphs, i, text, spacing, &total);
+        }
+        return @intCast(@divFloor(exact + upem - 1, upem) + x);
+    }
     for (glyphs, 0..) |g, i| x += face.advanceOf(g.advance) + spaced(face, glyphs, i, text, spacing, &total);
     return x;
 }
@@ -3494,9 +3539,17 @@ fn measureOne(face: *const Face, whole: []const u8, spacing: seam.Spacing, rtl: 
     const own = ownOf(whole);
     const text = whole[own[0]..own[1]];
     if (face.shaping) |how| {
+        // Kept for the face and the text, unspaced: a page's words
+        // shaped once each, as a face of diskfont's measures its text
+        // at the speed it measures it on the machine, not each word
+        // shaped again (html.library 1.72's kerned system faces).
+        const kept = spacing.letter == 0 and spacing.word == 0 and whole.len <= Measured.Lines.room;
+        if (kept) if (Measured.find(face, whole, own, rtl)) |width| return width;
         const all = shape(face, how, whole, spacing, rtl) orelse return 0;
         defer gpa.free(all);
-        return shapedWidth(face, ownGlyphs(all, own), text, spacing);
+        const width = shapedWidth(face, ownGlyphs(all, own), text, spacing);
+        if (kept) Measured.keep(face, whole, own, rtl, width);
+        return width;
     }
     var walk = Walk{ .text = text, .spacing = spacing, .rtl = rtl };
     if (face.snapped) {
@@ -3517,6 +3570,67 @@ fn measureOne(face: *const Face, whole: []const u8, spacing: seam.Spacing, rtl: 
     while (walk.next(face)) |step| x += step.advance;
     return x;
 }
+
+/// The widths of texts a shaped face measured unspaced (`measureOne`),
+/// each thread's own: a face is never freed, and its address, the
+/// text's bytes - its own part of them (`ownOf`) -, read as `rtl` says,
+/// give the width. A word's in one table, a line's - as long as
+/// html.library's `_measures.most_bytes` keeps on the machine - in
+/// another (`Kept`): a page laid out again measures its lines again.
+const Measured = struct {
+    const Words = Kept(54, 1 << 15);
+    const Lines = Kept(512, 1 << 12);
+
+    fn find(face: *const Face, text: []const u8, own: [2]usize, rtl: bool) ?i32 {
+        return if (text.len <= Words.room) Words.find(face, text, own, rtl) else Lines.find(face, text, own, rtl);
+    }
+
+    fn keep(face: *const Face, text: []const u8, own: [2]usize, rtl: bool, width: i32) void {
+        if (text.len <= Words.room) Words.keep(face, text, own, rtl, width) else Lines.keep(face, text, own, rtl, width);
+    }
+
+    /// A table of `count` texts as long as `room` bytes.
+    fn Kept(comptime room_: usize, comptime count: usize) type {
+        return struct {
+            face: ?*const Face = null,
+            len: u16 = 0,
+            own: [2]u16 = .{ 0, 0 },
+            rtl: bool = false,
+            text: [room]u8 = undefined,
+            width: i32 = 0,
+
+            const Entry = @This();
+            const room = room_;
+            threadlocal var kept: ?[]Entry = null;
+
+            fn slot(face: *const Face, text: []const u8, own: [2]usize, rtl: bool) usize {
+                var h: u64 = std.hash.Wyhash.hash(@intFromPtr(face), text);
+                h ^= @intFromBool(rtl) | own[0] << 8 | own[1] << 24;
+                h = std.hash.int(h);
+                return @intCast(h % count);
+            }
+
+            fn find(face: *const Face, text: []const u8, own: [2]usize, rtl: bool) ?i32 {
+                const all = kept orelse return null;
+                const m = &all[slot(face, text, own, rtl)];
+                if (m.face != face or m.rtl != rtl or m.own[0] != own[0] or m.own[1] != own[1] or !mem.eql(u8, m.text[0..m.len], text)) return null;
+                return m.width;
+            }
+
+            fn keep(face: *const Face, text: []const u8, own: [2]usize, rtl: bool, width: i32) void {
+                const all = kept orelse made: {
+                    const made = gpa.alloc(Entry, count) catch return;
+                    @memset(made, .{});
+                    kept = made;
+                    break :made made;
+                };
+                const m = &all[slot(face, text, own, rtl)];
+                m.* = .{ .face = face, .len = @intCast(text.len), .own = .{ @intCast(own[0]), @intCast(own[1]) }, .rtl = rtl, .width = width };
+                @memcpy(m.text[0..text.len], text);
+            }
+        };
+    }
+};
 
 // --- drawing --------------------------------------------------------------------------
 
@@ -3769,7 +3883,7 @@ fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *con
     var group_beyond: usize = 0;
     defer while (group_depth > 0) {
         group_depth -= 1;
-        groups[group_depth].raster.deinit();
+        if (groups[group_depth].straight == null) groups[group_depth].raster.deinit();
     };
     // The 3D rendering contexts open, their planes on rasters of their
     // own, as DrawPage has them (`fx.Depth`).
@@ -3875,6 +3989,17 @@ fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *con
                 // Drawn on pens as large as what can show of it, as
                 // DrawPage draws it.
                 var grp = store.effects.items()[item.effect].group;
+                // Doing nothing of its own, or moved by whole pixels alone
+                // at the page's scale: what it holds drawn straight on
+                // what it is in, that much along, as DrawPage draws it
+                // (`fx.drawnStraight`, html.library 1.72).
+                if (zoom == null) if (effects.drawnStraight(grp, store.backdrops)) |t| {
+                    groups[group_depth] = .{ .raster = undefined, .under = r, .left = 0, .top = 0, .group = grp, .effect = item.effect, .source = undefined, .ox = ox, .oy = oy, .straight = r.depth };
+                    group_depth += 1;
+                    ox += t[0];
+                    oy += t[1];
+                    continue;
+                };
                 // Of a 3D rendering context: all it holds, unturned, laid
                 // down with the context's planes at its end - a plane none
                 // holds a group of its own, seen flat.
@@ -3947,6 +4072,12 @@ fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *con
                 if (group_depth == 0) continue;
                 group_depth -= 1;
                 const g = &groups[group_depth];
+                if (g.straight) |clips| {
+                    while (r.depth > clips) r.popClip();
+                    ox = g.ox;
+                    oy = g.oy;
+                    continue;
+                }
                 const in_depth = planes3d.isOpen(group_depth);
                 defer if (!in_depth) g.raster.deinit();
                 while (g.raster.depth > 0) g.raster.popClip();
@@ -4189,6 +4320,9 @@ const Group = struct {
     pre: ?vector.Matrix = null,
     scale: f32 = 1,
     at: ?[2]f32 = null,
+    /// Drawn straight on `under` (`fx.drawnStraight`): no raster, the
+    /// clips `under` had open as it opened.
+    straight: ?usize = null,
 
     fn pensAt(g: *const Group) [2]f32 {
         return g.at orelse .{ @floatFromInt(g.source[0]), @floatFromInt(g.source[1]) };
@@ -5052,8 +5186,9 @@ fn drawDoc(ctx: *Context, doc: *tree.Doc, path: []const u8, r: *Raster) !void {
     // take the picture.
     try marksOf(doc).media.apply(doc, page);
     // Animations on scroll or view timelines the scrolls moved shown
-    // where they are now, as `LayoutPage` shows them.
-    if (page.timelines_moved) try page.layOutAsked(r.width, r.height);
+    // where they are now, boxes placed by anchors where those went, as
+    // `LayoutPage` shows them.
+    if (page.timelines_moved or page.stale) try page.layOutAsked(r.width, r.height);
     if (ctx.act) |list| try act(doc, page, list);
     @memset(r.pens, 0xFFFFFFFF);
     drawList(r, &ctx.fonts, page.display.items(), &page.fx, page.view, .{ page.target_marks.items(), page.marks.items() });

@@ -22,6 +22,7 @@ const values = @import("../values.zig");
 const calc = @import("../calc.zig");
 const matrix = @import("../matrix.zig");
 const memory_module = @import("../memory.zig");
+const anchors = @import("../anchors.zig");
 
 pub const Error = Writer.Error || error{OutOfMemory};
 
@@ -870,6 +871,22 @@ fn perspective(out: *Writer, style: *const css.Style) Error!Written {
     return .written;
 }
 
+/// `clip` (1.42): `auto`, or `rect()` of its edges in pixels by commas.
+fn clipRect(out: *Writer, style: *const css.Style) Error!Written {
+    const c = style.effects.clip;
+    if (c.auto) {
+        try out.writeAll("auto");
+        return .written;
+    }
+    try out.writeAll("rect(");
+    for (0..4) |i| {
+        if (i > 0) try out.writeAll(", ");
+        if (c.edge_auto[i]) try out.writeAll("auto") else try px(out, c.edges[i]);
+    }
+    try out.writeByte(')');
+    return .written;
+}
+
 /// The used origin in pixels, as `transform-origin`'s.
 fn perspectiveOrigin(out: *Writer, style: *const css.Style) Error!Written {
     const o = style.effects.perspective_origin;
@@ -1274,6 +1291,24 @@ fn textOverflow(out: *Writer, style: *const css.Style) Error!Written {
     if (l.text_overflow_pair) {
         try out.writeByte(' ');
         try textOverflowSide(out, l.text_overflow[1]);
+    }
+    return .written;
+}
+
+/// `initial-letter` (1.42) as Chrome 159 answers it: `normal`, the size,
+/// then the sink given or the keyword (`3 2`, `2.5 drop`).
+fn initialLetter(out: *Writer, style: *const css.Style) Error!Written {
+    const il = style.layout.initial_letter;
+    if (il.size == 0) {
+        try out.writeAll("normal");
+        return .written;
+    }
+    try number(out, il.size);
+    switch (il.sink_keyword) {
+        .none => {},
+        .given => try out.print(" {d}", .{il.sink}),
+        .drop => try out.writeAll(" drop"),
+        .raise => try out.writeAll(" raise"),
     }
     return .written;
 }
@@ -1759,9 +1794,76 @@ fn columnHeight(out: *Writer, style: *const css.Style) Error!Written {
     return .written;
 }
 
-fn columnRuleWidth(out: *Writer, style: *const css.Style) Error!Written {
-    try px(out, style.columns.rule_width);
-    return .written;
+/// A rule list of the gaps group (1.42): its items a comma apart, its
+/// `repeat(auto, ...)` as written; an integer `repeat()` is kept written
+/// out, which Chrome 159 writes back as it was given. The initial value
+/// for none.
+fn gapList(comptime axis: []const u8, comptime kind: enum { width, style, colour }) Fn {
+    return struct {
+        fn item(out: *Writer, style: *const css.Style, v: anytype) Error!void {
+            switch (kind) {
+                .width => try px(out, v),
+                .style => try keyword(out, v),
+                .colour => {
+                    var c = v;
+                    computed.resolveCurrent(&c, style.text.color);
+                    try colourText(out, c);
+                },
+            }
+        }
+        fn f(out: *Writer, style: *const css.Style) Error!Written {
+            const rules = @field(style.gaps.*, axis);
+            const list = switch (kind) {
+                .width => rules.widths,
+                .style => rules.styles,
+                .colour => rules.colours,
+            };
+            if (list.count == 0) {
+                switch (kind) {
+                    .width => try px(out, 3),
+                    .style => try out.writeAll("none"),
+                    .colour => try colourText(out, style.text.color),
+                }
+                return .written;
+            }
+            const items = list.items.?[0..list.count];
+            var i: usize = 0;
+            while (i < items.len) : (i += 1) {
+                if (i > 0) try out.writeAll(", ");
+                if (list.auto_count > 0 and i == list.auto_at) {
+                    try out.writeAll("repeat(auto, ");
+                    for (items[i..][0..list.auto_count], 0..) |v, k| {
+                        if (k > 0) try out.writeAll(", ");
+                        try item(out, style, v);
+                    }
+                    try out.writeByte(')');
+                    i += list.auto_count - 1;
+                    continue;
+                }
+                try item(out, style, items[i]);
+            }
+            return .written;
+        }
+    }.f;
+}
+
+fn gapKeyword(comptime axis: []const u8, comptime field: []const u8) Fn {
+    return struct {
+        fn f(out: *Writer, style: *const css.Style) Error!Written {
+            try keyword(out, @field(@field(style.gaps.*, axis), field));
+            return .written;
+        }
+    }.f;
+}
+
+fn gapInset(comptime axis: []const u8, comptime which: []const u8, comptime end: usize) Fn {
+    return struct {
+        fn f(out: *Writer, style: *const css.Style) Error!Written {
+            const given = @field(@field(style.gaps.*, axis), which)[end];
+            if (given.overlap_join) try out.writeAll("overlap-join") else try lengthPercentage(out, given.value);
+            return .written;
+        }
+    }.f;
 }
 
 fn columnSpan(out: *Writer, style: *const css.Style) Error!Written {
@@ -1834,6 +1936,65 @@ fn containerNameText(out: *Writer, style: *const css.Style) Error!Written {
         if (i > 0) try out.writeByte(' ');
         try serialize.identifier(out, std.mem.span(name));
     }
+    return .written;
+}
+
+fn containerType(out: *Writer, style: *const css.Style) Error!Written {
+    const c = style.containment;
+    if (c.container_type != .normal) try keyword(out, c.container_type);
+    if (c.container_anchored) {
+        if (c.container_type != .normal) try out.writeByte(' ');
+        try out.writeAll("anchored");
+    } else if (c.container_type == .normal) try out.writeAll("normal");
+    return .written;
+}
+
+// --- anchor positioning (1.42) ---------------------------------------------------------
+
+fn anchorNames(out: *Writer, names: css.AnchorNames) Error!void {
+    for (names.names.?[0..names.count], 0..) |name, i| {
+        if (i > 0) try out.writeAll(", ");
+        try serialize.identifier(out, std.mem.span(name));
+    }
+}
+
+fn anchorName(out: *Writer, style: *const css.Style) Error!Written {
+    const names = style.position.anchor_name;
+    if (names.count == 0) try out.writeAll("none") else try anchorNames(out, names);
+    return .written;
+}
+
+fn positionAnchor(out: *Writer, style: *const css.Style) Error!Written {
+    const a = style.position.position_anchor;
+    if (a.kind == .name) try serialize.identifier(out, std.mem.span(a.name.?)) else try keyword(out, a.kind);
+    return .written;
+}
+
+fn anchorScope(out: *Writer, style: *const css.Style) Error!Written {
+    const s = style.position.anchor_scope;
+    if (s.all) try out.writeAll("all") else if (s.names.count == 0) try out.writeAll("none") else try anchorNames(out, s.names);
+    return .written;
+}
+
+fn positionArea(out: *Writer, style: *const css.Style) Error!Written {
+    try anchors.writeArea(out, style.position.position_area);
+    return .written;
+}
+
+fn positionVisibility(out: *Writer, style: *const css.Style) Error!Written {
+    const v = style.position.position_visibility;
+    if (!v.anchor_valid and !v.anchors_visible and !v.no_overflow) try out.writeAll("always");
+    if (v.anchor_valid) try out.writeAll("anchor-valid");
+    if (v.anchors_visible) try out.writeAll(if (v.anchor_valid) " anchor-visible" else "anchor-visible");
+    if (v.no_overflow) try out.writeAll(if (v.anchor_valid or v.anchors_visible) " no-overflow" else "no-overflow");
+    return .written;
+}
+
+/// `none`; a list's options a style does not keep - only how many
+/// there are, which `StylePositionTry` styles the element with.
+fn positionTryFallbacks(out: *Writer, style: *const css.Style) Error!Written {
+    if (style.position.try_count != 0) return .not_kept;
+    try out.writeAll("none");
     return .written;
 }
 
@@ -2469,6 +2630,7 @@ const writers = std.StaticStringMap(Fn).initComptime(.{
     .{ "text-box-edge", &textBoxEdge },
     .{ "text-box-trim", keywordOf("layout", "text_box_trim") },
     .{ "baseline-source", keywordOf("layout", "baseline_source") },
+    .{ "initial-letter", &initialLetter },
     // Lists.
     .{ "list-style-type", &listStyleType },
     .{ "list-style-position", keywordOf("list", "list_style_position") },
@@ -2647,13 +2809,14 @@ const writers = std.StaticStringMap(Fn).initComptime(.{
     .{ "content-visibility", keywordOf("containment", "content_visibility") },
     .{ "contain-intrinsic-width", intrinsicOf(0) },
     .{ "contain-intrinsic-height", intrinsicOf(1) },
-    .{ "container-type", keywordOf("containment", "container_type") },
+    .{ "container-type", &containerType },
     .{ "container-name", &containerNameText },
     .{ "column-count", &columnCount },
     .{ "column-width", &columnWidth },
-    .{ "column-rule-width", &columnRuleWidth },
-    .{ "column-rule-style", keywordOf("columns", "rule_style") },
-    .{ "column-rule-color", colourOf("columns", "rule_color") },
+    // Lists of the gaps group since 1.42.
+    .{ "column-rule-width", gapList("column", .width) },
+    .{ "column-rule-style", gapList("column", .style) },
+    .{ "column-rule-color", gapList("column", .colour) },
     .{ "column-span", &columnSpan },
     .{ "column-fill", keywordOf("columns", "fill") },
     .{ "break-before", keywordOf("columns", "break_before") },
@@ -2664,6 +2827,23 @@ const writers = std.StaticStringMap(Fn).initComptime(.{
     .{ "box-decoration-break", &decorationBreak },
     .{ "column-height", &columnHeight },
     .{ "column-wrap", keywordOf("columns", "wrap") },
+    // Gap decorations (1.42).
+    .{ "row-rule-width", gapList("row", .width) },
+    .{ "row-rule-style", gapList("row", .style) },
+    .{ "row-rule-color", gapList("row", .colour) },
+    .{ "column-rule-break", gapKeyword("column", "rule_break") },
+    .{ "row-rule-break", gapKeyword("row", "rule_break") },
+    .{ "column-rule-inset-cap-start", gapInset("column", "cap", 0) },
+    .{ "column-rule-inset-cap-end", gapInset("column", "cap", 1) },
+    .{ "column-rule-inset-junction-start", gapInset("column", "junction", 0) },
+    .{ "column-rule-inset-junction-end", gapInset("column", "junction", 1) },
+    .{ "row-rule-inset-cap-start", gapInset("row", "cap", 0) },
+    .{ "row-rule-inset-cap-end", gapInset("row", "cap", 1) },
+    .{ "row-rule-inset-junction-start", gapInset("row", "junction", 0) },
+    .{ "row-rule-inset-junction-end", gapInset("row", "junction", 1) },
+    .{ "column-rule-visibility-items", gapKeyword("column", "visibility") },
+    .{ "row-rule-visibility-items", gapKeyword("row", "visibility") },
+    .{ "rule-overlap", keywordOf("gaps", "overlap") },
     // Animations and transitions (1.17).
     .{ "animation-name", animationList(?[*:0]const u8, "name_count", "names", "none", animationName) },
     .{ "animation-duration", animationList(f32, "duration_count", "durations", "0s", duration) },
@@ -2747,6 +2927,15 @@ const writers = std.StaticStringMap(Fn).initComptime(.{
     .{ "perspective-origin", &perspectiveOrigin },
     .{ "transform-style", keywordOf("effects", "transform_style") },
     .{ "backface-visibility", keywordOf("effects", "backface_visibility") },
+    .{ "clip", &clipRect },
+    // Anchor positioning (1.42).
+    .{ "anchor-name", &anchorName },
+    .{ "position-anchor", &positionAnchor },
+    .{ "anchor-scope", &anchorScope },
+    .{ "position-area", &positionArea },
+    .{ "position-visibility", &positionVisibility },
+    .{ "position-try-fallbacks", &positionTryFallbacks },
+    .{ "position-try-order", keywordOf("position", "try_order") },
 });
 
 comptime {

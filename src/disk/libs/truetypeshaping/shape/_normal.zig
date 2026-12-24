@@ -271,6 +271,18 @@ pub const List = struct {
     /// the marks of Arabic that change their letter go before the
     /// others of their run (`raiseModifiers`).
     joining: bool = false,
+    /// Where the stretch is turned round before it is read
+    /// (`_text.turnedInto`): for each byte of the turned copy, the place
+    /// in the text of the first byte of its letter, the cluster each of
+    /// its characters starts with. Null where the bytes read are the
+    /// text's own.
+    places: ?[]const u32 = null,
+
+    /// The cluster a character that starts at `at` in the bytes read
+    /// starts with.
+    fn placeOf(list: *const List, at: usize) u32 {
+        return if (list.places) |places| places[at] else @intCast(at);
+    }
 
     /// A list for a stretch of `chars` characters, with none in it yet.
     /// Null without the memory.
@@ -386,22 +398,22 @@ pub const List = struct {
                     var glyph: u32 = 0;
                     if (font.variantFn) |variantFn| glyph = variantFn(font.context, read.char, behind.char);
                     if (glyph != 0) {
-                        list.add(read.char, @intCast(at), glyph, space_none);
+                        list.add(read.char, list.placeOf(at), glyph, space_none);
                     } else {
-                        list.nominal(read.char, @intCast(at));
-                        list.nominal(behind.char, @intCast(next));
+                        list.nominal(read.char, list.placeOf(at));
+                        list.nominal(behind.char, list.placeOf(next));
                     }
                     at = next + behind.length;
                     while (at < end) {
                         const more = utf8.read(bytes[at..end]);
                         if (!_scripts.selects(more.char)) break;
-                        list.nominal(more.char, @intCast(at));
+                        list.nominal(more.char, list.placeOf(at));
                         at += more.length;
                     }
                     continue;
                 }
             }
-            list.nominal(read.char, @intCast(at));
+            list.nominal(read.char, list.placeOf(at));
             at = next;
         }
     }
@@ -557,7 +569,7 @@ pub const List = struct {
                 cluster_end += behind.length;
             }
             if (cluster_end == at + read.length) {
-                list.current(read.char, @intCast(at), !list.model);
+                list.current(read.char, list.placeOf(at), !list.model);
             } else if (selector) {
                 list.simple = false;
                 list.selected(bytes, at, cluster_end);
@@ -566,7 +578,7 @@ pub const List = struct {
                 var part = at;
                 while (part < cluster_end) {
                     const within = utf8.read(bytes[part..cluster_end]);
-                    list.current(within.char, @intCast(part), false);
+                    list.current(within.char, list.placeOf(part), false);
                     part += within.length;
                 }
             }

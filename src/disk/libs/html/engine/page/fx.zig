@@ -3372,6 +3372,29 @@ pub fn drawnBare(g: Group, backdrops: bool) bool {
     return isBare(g) and (!backdrops or !g.isolates);
 }
 
+/// How far a group drawn as it comes moves what it holds, in whole
+/// pixels: one drawn as if it were none (`drawnBare`), (0, 0), or one a
+/// 2D translate by whole pixels alone moves - opaque, cut by nothing,
+/// filtering nothing, blended normally, drawn at the page's scale and
+/// not moving apart (`moving`) -, what it holds drawn straight on what
+/// it is in, that much along, as Chrome draws a box a 2D transform alone
+/// moves, which is not composited: no layer whose pens round twice where
+/// its glyphs overlap (since html.library 1.72). Null where it is drawn
+/// on a layer of its own.
+pub fn drawnStraight(g: Group, backdrops: bool) ?[2]i32 {
+    if (drawnBare(g, backdrops)) return .{ 0, 0 };
+    if (g.moving or g.raster != 1 or (backdrops and g.isolates)) return null;
+    const m = g.matrix orelse return null;
+    var unmoved = g;
+    unmoved.matrix = null;
+    if (!isBare(unmoved)) return null;
+    const near = 1.0 / 4096.0;
+    if (@abs(m.b) > near or @abs(m.c) > near or @abs(m.a - 1) > near or @abs(m.d - 1) > near) return null;
+    if (@abs(m.e - @round(m.e)) > 1.0 / 256.0 or @abs(m.f - @round(m.f)) > 1.0 / 256.0) return null;
+    if (@abs(m.e) > 1 << 24 or @abs(m.f) > 1 << 24) return null;
+    return .{ @intFromFloat(@round(m.e)), @intFromFloat(@round(m.f)) };
+}
+
 /// Whether a group has nothing of its own to do to what it holds: one
 /// isolated (`isolation: isolate`), or a backdrop's root (`will-change`),
 /// that is all. Where nothing in it blends or filters what is under it

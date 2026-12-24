@@ -815,6 +815,26 @@ pub fn perspective(b: *Builder, s: Source) Error!void {
     b.effects.perspective = .{ .none = false, .length = @floatCast(@max(0, try computed.pixels(b, s, m, &env))) };
 }
 
+/// `clip` (1.42): `auto`, or `rect()`'s four edges - top, right,
+/// bottom, left -, each a length in pixels or `auto`.
+pub fn clipRect(b: *Builder, s: Source) Error!void {
+    var r = css.ClipRect{};
+    var function = false;
+    var n: usize = 0;
+    const env = b.environment();
+    for (s.matches) |m| {
+        if (m.role == .function) function = true;
+        if (m.role != .leaf or !function or n == 4) continue;
+        if (m.node.kind == .keyword) {
+            r.edge_auto[n] = true;
+        } else r.edges[n] = @floatCast(try computed.pixels(b, s, m, &env));
+        n += 1;
+    }
+    r.auto = n != 4;
+    if (r.auto) r = .{};
+    b.effects.clip = r;
+}
+
 /// `perspective-origin`: a position, as `object-position`'s.
 pub fn perspectiveOrigin(b: *Builder, s: Source) Error!void {
     var r = computed.ShapeReader{ .b = b, .s = s, .items = s.matches };

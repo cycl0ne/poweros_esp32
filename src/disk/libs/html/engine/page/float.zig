@@ -47,6 +47,10 @@ pub const Float = struct {
     side: Side,
     /// What lines wrap around in place of its margin box.
     shape: ?*const shape_mod.Shape = null,
+    /// An initial letter's room (`addLetter`, since 1.72): what lines
+    /// wrap around as around a float, cleared only by what clears
+    /// initial letters (`letterClearance`).
+    letter: bool = false,
 
     /// It reaches into the band from `top` to `bottom`.
     fn meets(f: Float, top: i32, bottom: i32) bool {
@@ -174,6 +178,7 @@ pub const Context = struct {
     pub fn clearanceFrom(c: *const Context, which: Clear, from: usize) ?i32 {
         var low: ?i32 = null;
         for (c.floats.items()[@min(from, c.floats.len)..]) |f| {
+            if (f.letter) continue;
             const counts = switch (which) {
                 .none => false,
                 .left => f.side == .left,
@@ -185,10 +190,43 @@ pub const Context = struct {
         return low;
     }
 
-    /// The bottom of the lowest float of all: what a flow root's height
-    /// reaches to.
+    /// The bottom of the lowest float of all, and of the lowest
+    /// initial letter: what a flow root's height reaches to, as Blink's
+    /// `ClearanceOffsetIncludingInitialLetter` has it.
     pub fn lowest(c: *const Context) ?i32 {
-        return c.clearance(.both);
+        var low: ?i32 = null;
+        for (c.floats.items()) |f| {
+            if (low == null or f.bottom > low.?) low = f.bottom;
+        }
+        return low;
+    }
+
+    /// The bottom of the lowest initial letter on the side `which`
+    /// clears, or on both (since 1.72): Blink's `InitialLetterClearance
+    /// Offset`, which a float on that side, a flow root and a paragraph
+    /// that begins with an initial letter of its own go below. Null
+    /// where there is none.
+    pub fn letterClearance(c: *const Context, which: Clear) ?i32 {
+        var low: ?i32 = null;
+        for (c.floats.items()) |f| {
+            if (!f.letter) continue;
+            const counts = switch (which) {
+                .none => false,
+                .left => f.side == .left,
+                .right => f.side == .right,
+                .both => true,
+            };
+            if (counts and (low == null or f.bottom > low.?)) low = f.bottom;
+        }
+        return low;
+    }
+
+    /// An initial letter's room (since 1.72): from `x0` to `x1` across,
+    /// `y0` to `y1` down - none where it comes to nothing -, on its
+    /// side. No float placed later is kept below its top, as Blink adds
+    /// its exclusion.
+    pub fn addLetter(c: *Context, memory: Memory, side: Side, x0: i32, y0: i32, x1: i32, y1: i32) Error!void {
+        try c.floats.append(memory, .{ .left = x0, .top = y0, .right = @max(x0, x1), .bottom = @max(y0, y1), .side = side, .letter = true });
     }
 
     /// Where a float whose margin box is `width` by `height`, floated to

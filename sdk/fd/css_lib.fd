@@ -105,3 +105,8 @@ bool AttachCueSheets(*css.Cascade cascade, ?[*]const *css.Sheet sheets, u32 coun
 // Since 1.41: counter styles
 /// The counter style `name` names for the cascade - its last `@counter-style` rule of that name that holds, else the predefined style of that name -, or the anonymous style of a `symbols()` function as `ListStyleType.name` and `ContentItem.style` hold it; null for a name nothing defines (the caller takes decimal) and without the memory. The cascade's until its sheets are put in order again.
 ?*const css.CounterStyle CounterStyle(*css.Cascade cascade, [*:0]const u8 name)
+// Since 1.42: anchor positioning
+/// `calc` worked out with its percentages of `basis` and its `anchor()` and `anchor-size()` of the boxes `anchors` answers: each asked once with its name (null for the box's default anchor, `position-anchor`) and what it asks; one `anchors` answers null for takes its fallback, and with none the whole is NaN (an inset then `auto`, a size its initial value). With `anchors` null as `CalcValue`.
+f32 CalcValueWith(*const css.Calc calc, f32 basis, ?*const css.AnchorQuery anchors)
+/// The style of the element entered last - `style` as the cascade answered it - with the `index`th option of its `position-try-fallbacks` applied: an `@position-try` rule's declarations (only those the rule keeps) cascaded over the page's normal ones, its tactics flipping the insets, margins, sizes and self-alignment, a `position-area` put in place of its own; null past the last option, for a name no `@position-try` rule holds, and without the memory. The cascade's until its sheets are put in order again.
+?*const css.Style StylePositionTry(*css.Cascade cascade, *const css.Style style, u32 index)

@@ -96,6 +96,7 @@ const box_mod = @import("box.zig");
 const flow = @import("flow.zig");
 const position = @import("position.zig");
 const frame_mod = @import("frame.zig");
+const gaps_mod = @import("gaps.zig");
 
 const Box = box_mod.Box;
 const Layout = flow.Layout;
@@ -631,6 +632,7 @@ pub fn layout(l: *Layout, box: *Box, inner: Containing, height_in: ?i32, least: 
     }
     alignTracks(&g, row, content_height);
     try layOutItems(&g, inner.width);
+    try decorateGaps(&g, inner.width);
     baselines(&g);
     try waitAbsolute(&g, mark, inner.width, content_height);
     return .{ .height = rows_total, .reach = .{ g.axes[column].end(), g.axes[row].end() } };
@@ -2852,6 +2854,54 @@ fn layOutItems(g: *Grid, width: i32) Error!void {
             c.y +|= d[1];
         }
     }
+}
+
+/// The rules in its gaps (`gaps.zig`, since 1.72): from its tracks shown
+/// and its items' areas in them.
+noinline fn decorateGaps(g: *Grid, width: i32) Error!void {
+    const l = g.l;
+    const box = g.box;
+    box.gap_rules = &.{};
+    if (!l.gaps or !gaps_mod.any(box.style)) return;
+    const memory = l.memory;
+    var shown: [2]List(gaps_mod.Track) = .{ .{}, .{} };
+    defer for (&shown) |*s| s.deinit(memory);
+    // Each track's place among those shown: a collapsed one's the next's.
+    var index: [2]List(u32) = .{ .{}, .{} };
+    defer for (&index) |*s| s.deinit(memory);
+    for (0..2) |a| {
+        for (g.axes[a].tracks.items()) |t| {
+            try index[a].append(memory, @intCast(shown[a].len));
+            if (t.collapsed) continue;
+            try shown[a].append(memory, .{ .at = t.at, .size = t.base });
+        }
+        try index[a].append(memory, @intCast(shown[a].len));
+    }
+    var areas: List(gaps_mod.Area) = .{};
+    defer areas.deinit(memory);
+    var boxes: List(*Box) = .{};
+    defer boxes.deinit(memory);
+    for (g.items.items()) |it| {
+        if (it.virtual != null) continue;
+        try boxes.append(memory, it.box);
+        const ends = [2][2]u32{
+            .{ placeIn(index[column].items(), it.start[column]), placeIn(index[column].items(), it.end(column)) },
+            .{ placeIn(index[row].items(), it.start[row]), placeIn(index[row].items(), it.end(row)) },
+        };
+        try areas.append(memory, .{ .c0 = ends[0][0], .c1 = ends[0][1], .r0 = ends[1][0], .r1 = ends[1][1] });
+    }
+    const x0 = box.border[left] +| box.padding[left];
+    const y0 = box.border[top] +| box.padding[top];
+    try gaps_mod.ofGrid(l, box, shown[column].items(), shown[row].items(), areas.items(), x0, y0, width, g.rtl);
+    // In a multi-column container's flow: kept for its rules where a
+    // break goes through it (`gaps.ofGridBroken`).
+    if (box.gap_rules.len > 0) try gaps_mod.plan(l, box, shown[column].items(), shown[row].items(), areas.items(), boxes.items(), x0, y0, width, g.rtl);
+}
+
+fn placeIn(index: []const u32, line: i32) u32 {
+    if (line <= 0) return 0;
+    const i: usize = @intCast(line);
+    return if (i < index.len) index[i] else index[index.len - 1];
 }
 
 /// Whether an item is as high as its area: it stretches, its height is

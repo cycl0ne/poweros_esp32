@@ -53,6 +53,8 @@ const StyleAheadTagList = @import("cascade/styleahead.zig").StyleAheadTagList;
 const StyleCue = @import("cascade/stylecue.zig").StyleCue;
 const AttachCueSheets = @import("cascade/attachcuesheets.zig").AttachCueSheets;
 const CounterStyle = @import("cascade/counterstyle.zig").CounterStyle;
+const CalcValueWith = @import("value/calcvaluewith.zig").CalcValueWith;
+const StylePositionTry = @import("cascade/stylepositiontry.zig").StylePositionTry;
 
 /// css.library's interface, as the SDK generates it from sdk/fd/css_lib.fd.
 const interface = sdk.interface.css;
@@ -116,6 +118,8 @@ const contract_files = [_][]const u8{
     @embedFile("cascade/stylecue.zig"),
     @embedFile("cascade/attachcuesheets.zig"),
     @embedFile("cascade/counterstyle.zig"),
+    @embedFile("value/calcvaluewith.zig"),
+    @embedFile("cascade/stylepositiontry.zig"),
 };
 
 fn lvoParseSheetTagList(cb: *CSSBase, text: [*]const u8, length: usize, tags: ?[*]const utility.TagItem) callconv(.c) ?*css.Sheet {
@@ -238,6 +242,12 @@ fn lvoAttachCueSheets(cb: *CSSBase, cascade: *css.Cascade, sheets: ?[*]const *cs
 fn lvoCounterStyle(cb: *CSSBase, cascade: *css.Cascade, name: [*:0]const u8) callconv(.c) ?*const css.CounterStyle {
     return CounterStyle(cb, cascade, name);
 }
+fn lvoCalcValueWith(cb: *CSSBase, calc: *const css.Calc, basis: f32, anchors: ?*const css.AnchorQuery) callconv(.c) f32 {
+    return CalcValueWith(cb, calc, basis, anchors);
+}
+fn lvoStylePositionTry(cb: *CSSBase, cascade: *css.Cascade, own: *const css.Style, index: u32) callconv(.c) ?*const css.Style {
+    return StylePositionTry(cb, cascade, own, index);
+}
 
 pub const vectors = [_]*const anyopaque{
     vec(css_init.openCSS),
@@ -284,6 +294,8 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoStyleCue),
     vec(lvoAttachCueSheets),
     vec(lvoCounterStyle),
+    vec(lvoCalcValueWith),
+    vec(lvoStylePositionTry),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------

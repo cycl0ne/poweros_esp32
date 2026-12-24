@@ -64,6 +64,8 @@ pub const HostStyler = struct {
         .styleCue = styleCue,
         .attachCueSheets = attachCueSheets,
         .counterStyle = counterStyle,
+        .calcWith = calcWith,
+        .stylePositionTry = stylePositionTry,
     };
 
     fn cascadeOf(c: *css.Cascade) *css_module.cascade.Cascade {
@@ -168,6 +170,12 @@ pub const HostStyler = struct {
     }
     fn calc(_: *anyopaque, e: *const css.Calc, basis: f32) f32 {
         return @floatCast(css_module.computed.calcValue(e, basis, cm));
+    }
+    fn calcWith(_: *anyopaque, e: *const css.Calc, basis: f32, query: *const css.AnchorQuery) f32 {
+        return @floatCast(css_module.anchors.calcValueWith(e, basis, query, cm));
+    }
+    fn stylePositionTry(_: *anyopaque, c: *css.Cascade, own: *const css.Style, index: u32) ?*const css.Style {
+        return cascadeOf(c).stylePositionTry(own, index) catch null;
     }
     fn systemColour(_: *anyopaque, c: *css.Cascade, element: *const css.Style, colour: css.SystemColour) u32 {
         const settings = cascadeOf(c).settings;
@@ -5688,7 +5696,8 @@ test "columns (row 17's C2): an underline beside a column - at the right in Japa
         \\<body><div lang=ja><u>ab</u></div><div><u>ab</u></div><div><span>ab</span></div><div id=o>abcdefghijklmn</div></body>
     , 400, 300);
     defer laid.deinit();
-    // The underlines: a pixel wide, 20 long, at the right of the font's
+    // The underlines: 2 pixels wide - a tenth of the font size, as
+    // Blink makes `auto` (1.72) -, 20 long, at the right of the font's
     // line in Japanese (its middle at 20, its over side at 30), at its
     // left otherwise (its under side at 50 - 40 + 10 = 50).
     var lines: [4][4]i32 = undefined;
@@ -5708,8 +5717,8 @@ test "columns (row 17's C2): an underline beside a column - at the right in Japa
         }
     }
     try testing.expectEqual(@as(usize, 2), n);
-    try testing.expectEqual([4]i32{ 29, 0, 1, 20 }, lines[0]);
-    try testing.expectEqual([4]i32{ 50, 0, 1, 20 }, lines[1]);
+    try testing.expectEqual([4]i32{ 28, 0, 2, 20 }, lines[0]);
+    try testing.expectEqual([4]i32{ 50, 0, 2, 20 }, lines[1]);
     // The span's borders: its top and bottom ends across its column -
     // 20 wide and 5 thick about the line's middle at 100 -, its sides
     // the whole of its length down it.

@@ -613,8 +613,53 @@ pub const LIBRARY_VERSION = 1;
 /// gathered in order, a block passing on a trim at its end laid out once
 /// where its last child holds something, as Blink guesses it; 8 counter
 /// styles kept, nothing asked for text that is no symbol marker.
-pub const LIBRARY_REVISION = 71;
-const BUILD_DATE = "16.12.2026";
+/// 72: initial-letter as Chrome 159 lays it out, on a `::first-letter`
+/// only: an inline block whose text's font is sized so its caps are
+/// the paragraph's cap height and size-1 of its lines, a pixel smaller
+/// at a time while taller; the box as wide as its text's ink and
+/// text-indent and as high as the ink; on the first line it counts
+/// nothing to the line's height, its baseline on the size-th line's,
+/// centred on its lines down a vertical block, the lines moved down
+/// where it sinks fewer lines than it is tall; a space after it
+/// collapses; the lines after wrap around its margin box or its sink
+/// as around a float; floats clear the initial letters on their side,
+/// flow roots all and grow to contain them. Boxes positioned
+/// absolutely placed by anchors as Chrome 159 places them: anchors
+/// found by name (anchor-scope worked out once per anchor, acceptable
+/// by their containing blocks), pseudo-elements' implicit anchors;
+/// anchor() and anchor-size() from the anchor's border box through
+/// transforms and scrolls; position-area cutting the containing block;
+/// anchor-center; fallbacks tried in order, position-try-order;
+/// position-visibility, `anchor-valid` hiding a box whose default
+/// anchor is missing; laid out again where a scroll or an anchor's
+/// transform moves an anchor and its box. Boxes fixed in fixed or
+/// absolute boxes laid out however deep. `clip` on boxes positioned
+/// absolutely: the box and all it holds cut to the rectangle, boxes
+/// fixed or positioned inside it too. Gap decorations as Chrome 159
+/// draws them in grid, flex and multi-column containers: rules in each
+/// gap by its lists in placement order, broken at intersections or
+/// joined, spanning items, empty cells and auto-fit tracks left out,
+/// insets at caps and junctions, overlap-join, rule-visibility-items,
+/// rule-overlap, all writing modes; where a multi-column container
+/// breaks a grid, a flex container or another multi-column container,
+/// the rules worked out piece by piece - a row gap a break is in
+/// neither ruled nor a junction but still counted. A column flex
+/// container of more lines than one broken line by line; a grid row
+/// after a break begun at its items' margin boxes. With a css.library
+/// before 1.42 a first letter is an inline box, nothing is anchored,
+/// clipped or ruled in gaps, and column rules are drawn as before.
+/// Words measured kerned as Blink shapes them: across the edges of
+/// inline boxes, kerned once, without the collapsible spaces taken out
+/// at a line's end, a space after another script not kerned with what
+/// follows, vertical `mixed` shaped per box; markers and option labels
+/// measured by bidi levels; a soft hyphen keeps its bidi level. Text
+/// decorations as thick and as far down as Blink draws them, by the
+/// decorating box's font, in columns too. `will-change: z-index` and
+/// `position` make stacking contexts. A group moved by a whole-pixel
+/// 2D translate alone drawn straight; `background-clip: text` kept on
+/// a layer of its own.
+pub const LIBRARY_REVISION = 72;
+const BUILD_DATE = "24.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++

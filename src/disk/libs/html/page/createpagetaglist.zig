@@ -293,6 +293,12 @@ pub fn CreatePageTagList(hb: *HTMLBase, document: *html.Document, tags: ?[*]cons
         // css.library keeps them (since 1.71).
         .text_box = _page.textBox(h),
         .baseline_source = _page.baselineSource(h),
+        .initial_letter = _page.initialLetter(h),
+        .anchors = _page.anchors(h),
+        // `clip` and gap decorations where css.library keeps them
+        // (since 1.72).
+        .clip_rect = _page.clipRect(h),
+        .gaps = _page.gaps(h),
     }) catch {
         undo(h);
         return null;

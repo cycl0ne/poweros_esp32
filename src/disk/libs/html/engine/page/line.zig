@@ -154,6 +154,7 @@ const ruby = @import("ruby.zig");
 const trim = @import("trim.zig");
 const justify_mod = @import("justify.zig");
 const emphasis = @import("emphasis.zig");
+const letter_mod = @import("letter.zig");
 const tree = @import("../tree.zig");
 const flat = @import("../flat.zig");
 const states = @import("../states.zig");
@@ -341,6 +342,14 @@ const Content = struct {
     sigma: ?u32 = null,
     /// A float is in the content.
     has_floats: bool = false,
+    /// How far down an initial letter before it puts the content's
+    /// first line (`layout`, since 1.72).
+    letter_clear: i32 = 0,
+    /// The item of the initial letter the content begins with
+    /// (`letter.zig`, since 1.72), or `none`: it counts nothing toward
+    /// its line's height, and is put where its size and sink put it
+    /// once that line is placed (`placeLetter`).
+    letter: u32 = none,
     /// The block's inside marker where Blink sets it as a symbol
     /// (`insideSymbol`): asked once, so that the text of no such marker
     /// costs a test of this alone (since 1.71).
@@ -629,7 +638,7 @@ const Content = struct {
         const joins = c.joinsAt(start, end);
         if (around.any()) {
             const rest = Joins{ .before = joins.before and around.before == 0, .after = joins.after and around.after == 0 };
-            if (shapedWidth(c.l, font, text[start - around.before .. start], text[start..end], text[end .. end + around.after], rest, spacing, column, rtl)) |width| return width;
+            if (shapedWidth(c.l, font, item.face.?.metrics.kerned, text[start - around.before .. start], text[start..end], text[end .. end + around.after], rest, spacing, column, rtl)) |width| return width;
         }
         if (joins.before or joins.after) return joinedWidth(c.l, font, text[start..end], joins, spacing, column, rtl);
         return c.l.fonts.lengthIn(font, text[start..end], spacing, column, rtl);
@@ -691,6 +700,65 @@ const Content = struct {
         return c.seen(start, end, around);
     }
 
+    /// The bidi level of the first or the last character from byte
+    /// `from` to `to` that the bidirectional algorithm does not take out
+    /// (`takenOut`) - the one a piece's text beside it is shaped with
+    /// where it is of that level, as Blink shapes a run of one level: an
+    /// override's start at a text's end has the level of the text after
+    /// it (`takeNextLevels`), which is not shaped with the text before
+    /// it (`a&#x202E;l&#x202D;<span>c</span>`). Null where all are
+    /// embeddings' and overrides' starts and ends: a piece that shows
+    /// nothing - an override's start alone, as `::before { content:
+    /// "\202E" }` makes one - is shaped with nothing beside it, as the
+    /// shaper gives what it takes out to the glyph beside it, which
+    /// would be drawn twice. Where all are taken out but not all of
+    /// those - a soft hyphen alone, a hyphen where a line ends at it -,
+    /// the level of the first or last of them.
+    fn shownLevel(c: *const Content, from: u32, to: u32, which: enum { first, last }) ?u8 {
+        const text = c.text.items();
+        const end = @min(to, @as(u32, @intCast(text.len)));
+        if (from >= end) return null;
+        switch (which) {
+            .first => {
+                var at: usize = from;
+                var shows = false;
+                while (at < end) {
+                    const char_at: u32 = @intCast(at);
+                    const char = utf8.next(text[0..end], &at);
+                    if (!takenOut(char)) return c.levelAt(char_at);
+                    if (!embedding(char)) shows = true;
+                }
+                return if (shows) c.levelAt(from) else null;
+            },
+            .last => {
+                var at: u32 = end;
+                var shows: ?u32 = null;
+                while (at > from) {
+                    const last = utf8.readLast(text[from..at]);
+                    at -= @intCast(last.length);
+                    if (!takenOut(last.char)) return c.levelAt(at);
+                    if (shows == null and !embedding(last.char)) shows = at;
+                }
+                return if (shows) |one| c.levelAt(one) else null;
+            },
+        }
+    }
+
+    /// Whether text item `it` is shaped by itself, with no letters of the
+    /// texts beside it (`aroundAt`): down a column of `text-orientation:
+    /// mixed`, where Blink shapes each inline box's text apart - with
+    /// the text about it as context, so that its letters still join
+    /// (`joinsAt`), but neither kerned nor ligated with it: `A<span>V
+    /// </span>A` down a column as long as `AVA` unkerned in Chrome 159,
+    /// `AV<span>A</span>` as `AV` kerned and `A`, where turned sideways
+    /// (`sideways`, `sideways-rl`) it is kerned as across (1.72). Not one
+    /// of no script (`scriptless`), shaped after its ideograph for its
+    /// script's forms.
+    fn shapedAlone(c: *const Content, it: Item) bool {
+        const o = c.columnOf(it.style) orelse return false;
+        return o == .mixed and !c.scriptless(it);
+    }
+
     /// How many bytes before byte `at`, which a text item begins at, the
     /// piece beginning there is shaped with (`aroundAt`).
     fn shapedBefore(c: *const Content, at: u32) u8 {
@@ -698,7 +766,8 @@ const Content = struct {
         if (at == 0 or at >= text.len or isSpace(text[at])) return 0;
         const items = c.items.items();
         const k = c.textItemAt(at, .starting) orelse return 0;
-        const level = c.levelAt(at);
+        if (c.shapedAlone(items[k])) return 0;
+        const level = c.shownLevel(at, c.items.items()[k].end, .first) orelse return 0;
         var from = at;
         var taken: u32 = 0;
         var j = k;
@@ -735,10 +804,25 @@ const Content = struct {
     /// piece ending there is shaped with (`aroundAt`).
     fn shapedAfter(c: *const Content, at: u32) u8 {
         const text = c.text.items();
-        if (at == 0 or at >= text.len or isSpace(text[at - 1])) return 0;
+        if (at == 0 or at >= text.len) return 0;
+        // A piece that ends in a space is shaped with the one character
+        // after it, which the space kerns with (`edgeKerning`), and one
+        // that ends in a letter with the one space after it but for one
+        // taken out at the end (`spacesTakenOut`): Blink shapes the run
+        // whole across the edges of inline boxes (`<span>FIRST</span> `
+        // kerned as `FIRST `).
+        const spaced = isSpace(text[at - 1]);
+        if (spaced and text[at - 1] != ' ') return 0;
         const items = c.items.items();
         const k = c.textItemAt(at, .ending) orelse return 0;
-        const level = c.levelAt(at - 1);
+        if (spaced) {
+            // Not where the space is of the script before it and what
+            // follows of another (`spaceScriptDiffers`, 1.72).
+            var next: usize = at;
+            if (c.spaceScriptDiffers(at - 1, utf8.next(text, &next))) return 0;
+        }
+        if (c.shapedAlone(items[k])) return 0;
+        const level = c.shownLevel(c.items.items()[k].start, at, .last) orelse return 0;
         var to = at;
         var taken: u32 = 0;
         var j = k + 1;
@@ -757,10 +841,14 @@ const Content = struct {
                     while (to < it.end and taken < most_around) {
                         var next: usize = to;
                         const char = utf8.next(text[0..it.end], &next);
-                        if (char < 0x80 and isSpace(@intCast(char))) return @intCast(to - at);
                         if (c.levelAt(to) != level) return @intCast(to - at);
+                        if (char < 0x80 and isSpace(@intCast(char))) {
+                            const kerns = !spaced and char == ' ' and taken == 0 and !c.spacesTakenOut(it, to);
+                            return @intCast((if (kerns) next else to) - at);
+                        }
                         to = @intCast(next);
                         taken += 1;
+                        if (spaced) return @intCast(to - at);
                     }
                     if (to < it.end) break;
                 },
@@ -936,9 +1024,53 @@ const Content = struct {
     /// AAAA` fits 61.36 pixels of Liberation Sans, its `A` and space 0.88
     /// closer).
     fn wordWidth(c: *const Content, item: Item, start: u32, word_end: u32, end: u32, spacing: seam.Spacing) i32 {
+        // A word that begins with spaces of the script before them -
+        // where the level changes after another script - shaped apart
+        // from them, as its fragment is (`scriptCut`, 1.72).
+        if (start < word_end and c.text.items()[start] == ' ') {
+            if (c.scriptCut(item, start, word_end)) |cut| {
+                if (cut == start + 1 or mem.allEqual(u8, c.text.items()[start .. cut - 1], ' ')) {
+                    return c.widthOf(item, start, cut, spacing) + c.wordWidth(item, cut, word_end, end, spacing);
+                }
+            }
+        }
         const word = c.widthOf(item, start, word_end, spacing);
         if (word_end == start or word_end == end) return word;
+        if (c.spacesTakenOut(item, word_end)) return word;
         return word + c.spaceKerning(item, word_end, .left);
+    }
+
+    /// Whether the spaces of text item `item` from byte `at` on are the
+    /// last of the block's text, or of its line before a forced break -
+    /// nothing after them but boxes ending, boxes out of the flow and
+    /// spaces - and collapse: Blink takes such spaces out of the text
+    /// before it shapes it (`NGInlineItemsBuilder`'s trailing
+    /// collapsible space), so the word before them is not kerned with
+    /// them - ` PA ` floated as wide as `PA` in Liberation Sans, where
+    /// the spaces a line wraps at hang and are shaped with it.
+    fn spacesTakenOut(c: *const Content, item: Item, at: u32) bool {
+        const collapse = item.style.text.white_space_collapse;
+        if (collapse != .collapse and collapse != .preserve_breaks) return false;
+        const text = c.text.items();
+        if (item.end > text.len or at > item.end) return false;
+        for (text[at..item.end]) |char| switch (char) {
+            ' ', '\t' => {},
+            '\n' => if (collapse == .preserve_breaks) return true,
+            else => return false,
+        };
+        const items = c.items.items();
+        const k = c.textItemAt(item.start, .starting) orelse return false;
+        for (items[k + 1 ..]) |next| switch (next.kind) {
+            .close, .out => {},
+            .line_break => return true,
+            .text => for (text[next.start..next.end]) |char| switch (char) {
+                ' ', '\t' => {},
+                '\n' => if (next.style.text.white_space_collapse == .preserve_breaks) return true,
+                else => return false,
+            },
+            else => return false,
+        };
+        return true;
     }
 
     /// How far the spaces from `word_end` to `end` of text item `item`
@@ -950,7 +1082,62 @@ const Content = struct {
         if (c.symbolLength(item, word_end, end)) |length| return length;
         if (c.column) return c.widthOf(item, word_end, end, spacing);
         const spaces: i32 = @intCast(end - word_end);
-        return spaces * (item.face.?.metrics.space + spacing.letter + spacing.word) + c.spaceKerning(item, end - 1, .right);
+        const edge = if (end == item.end) c.edgeKerning(item) else 0;
+        return spaces * (item.face.?.metrics.space + spacing.letter + spacing.word) + c.spaceKerning(item, end - 1, .right) + edge;
+    }
+
+    /// The text item shaped in one run with the text item `k` after it,
+    /// across the edges of inline boxes that do not break a run
+    /// (`shapedAfter`): the one starting where it ends; null for none.
+    fn runAfter(c: *const Content, k: u32) ?u32 {
+        const items = c.items.items();
+        const own = items[k];
+        var j: usize = k + 1;
+        while (j < items.len) : (j += 1) {
+            const it = items[j];
+            switch (it.kind) {
+                .open => if (breaksShaping(it.box, .start)) return null,
+                .close => if (breaksShaping(it.box, .end)) return null,
+                .text => {
+                    if (it.end == it.start) continue;
+                    if (it.start != own.end or !c.shapedAlike(it, own)) return null;
+                    return @intCast(j);
+                },
+                else => return null,
+            }
+        }
+        return null;
+    }
+
+    /// The kerning of the space text item `item` ends with with the
+    /// first character of the text item after it in the run
+    /// (`runAfter`), as `spaceKerning` has it inside an item and as the
+    /// piece is shaped with it (`shapedAfter`) - Blink shapes the run
+    /// whole, across the edges of inline boxes (` <span>Second` as
+    /// ` Second`). None where there is no such item, and where that
+    /// begins with a space too or the item does not end with one.
+    fn edgeKerning(c: *const Content, item: Item) i32 {
+        if (!item.face.?.metrics.kerned or c.column or c.combined(item) or item.end <= item.start) return 0;
+        const k = c.textItemAt(item.start, .starting) orelse return 0;
+        const next = c.items.items()[c.runAfter(k) orelse return 0];
+        const text = c.text.items();
+        const last = utf8.readLast(text[item.start..item.end]);
+        const from: u32 = item.end - @as(u32, @intCast(last.length));
+        var after: usize = next.start;
+        const first = utf8.next(text[0..next.end], &after);
+        const to: u32 = @intCast(after);
+        if (last.char != ' ' or first == ' ' or isSpace(text[next.start])) return 0;
+        if (c.levelAt(from) != c.levelAt(to - 1)) return 0;
+        if (c.spaceScriptDiffers(from, first)) return 0;
+        const unspaced: seam.Spacing = .{};
+        // The two together and each alone, none shaped with what is
+        // beside them: the space alone is shaped with the character
+        // after it (`shapedAfter`), which took the kerning out of both
+        // sides (`Y<span>A </span>Y` 0.72 pixels wider than Chrome's in
+        // 40 pixels of Liberation Sans), and the two together with what
+        // follows them, which counted its kerning twice (1.72).
+        const alone: Around = .{};
+        return c.widthWith(item, from, to, unspaced, alone) - c.widthWith(item, from, item.end, unspaced, alone) - c.widthWith(next, next.start, to, unspaced, alone);
     }
 
     /// The kerning of the space at `space` in text item `item` with the
@@ -959,9 +1146,12 @@ const Content = struct {
     /// whole (Chrome: `die Ausleihzah-` in 179.66 pixels of Liberation
     /// Sans, not 180.55, its space before `A` 0.88 narrower). 0 where the
     /// font's measures are not kerned ones (`Metrics.kerned`), down a
-    /// column, in text set upright as one.
+    /// column of text set upright (`text-orientation: upright`), in text
+    /// set upright as one. Down a column of text turned sideways - Latin
+    /// in one of `mixed` - as across (1.72): Chrome 159 kerns `Y ` before
+    /// a span there as `Y A`.
     fn spaceKerning(c: *const Content, item: Item, space: u32, side: enum { left, right }) i32 {
-        if (!item.face.?.metrics.kerned or c.column or c.combined(item)) return 0;
+        if (!item.face.?.metrics.kerned or c.columnOf(item.style) == .upright or c.combined(item)) return 0;
         const text = c.text.items();
         var from = space;
         var to = space + 1;
@@ -977,12 +1167,101 @@ const Content = struct {
                 if (next == ' ' or next == '\t' or next == '\n') return 0;
                 const size: u32 = std.unicode.utf8ByteSequenceLength(next) catch 1;
                 to = @min(to + size, item.end);
+                var after: usize = space + 1;
+                if (c.spaceScriptDiffers(space, utf8.next(text[0..to], &after))) return 0;
             },
         }
         if (c.levelAt(from) != c.levelAt(to - 1)) return 0;
         const unspaced: seam.Spacing = .{};
-        const other = if (side == .left) c.widthOf(item, from, space, unspaced) else c.widthOf(item, space + 1, to, unspaced);
-        return c.widthOf(item, from, to, unspaced) - other - c.widthOf(item, space, space + 1, unspaced);
+        // Kept with the layout for the bytes it was measured from and
+        // how, which make it (`flow.Layout.keptMeasure`): a page of
+        // words measures most of its pairs once, not each word's three
+        // times more (1.72).
+        const pieces = [3][2]u32{ .{ from, to }, if (side == .left) .{ from, space } else .{ space + 1, to }, .{ space, space + 1 } };
+        var key: [48]u8 = undefined;
+        var key_len: usize = 0;
+        var lo: u32 = from;
+        var hi: u32 = to;
+        var arounds: [3]Around = undefined;
+        // Pieces inside the item, none at its edges, are shaped with
+        // nothing around them (`aroundAt`), as no item begins or ends
+        // inside another.
+        const inside = from > item.start and to < item.end;
+        for (pieces, 0..) |piece, i| {
+            arounds[i] = if (inside) .{} else c.aroundAt(piece[0], piece[1]);
+            lo = @min(lo, piece[0] - arounds[i].before);
+            hi = @max(hi, piece[1] + arounds[i].after);
+        }
+        const how: u8 = @intFromBool(side == .left);
+        if (hi - lo <= key.len - 16) {
+            for (pieces, arounds) |piece, around| {
+                const joins = c.joinsAt(piece[0], piece[1]);
+                key[key_len..][0..5].* = .{ @intCast(piece[0] - lo), @intCast(piece[1] - lo), around.before, around.after, @as(u8, @intFromBool(joins.before)) | @as(u8, @intFromBool(joins.after)) << 1 | (c.levelAt(piece[0]) & 1) << 2 };
+                key_len += 5;
+            }
+            key[key_len] = if (c.columnOf(item.style)) |o| @intFromEnum(o) + 1 else 0;
+            key_len += 1;
+            @memcpy(key[key_len..][0 .. hi - lo], text[lo..hi]);
+            key_len += hi - lo;
+            if (c.l.keptMeasure(item.face.?, key[0..key_len], how)) |kern| return kern;
+        } else key_len = 0;
+        const other = c.widthWith(item, pieces[1][0], pieces[1][1], unspaced, arounds[1]);
+        const kern = c.widthWith(item, from, to, unspaced, arounds[0]) - other - c.widthWith(item, space, space + 1, unspaced, arounds[2]);
+        if (key_len > 0) c.l.keepMeasure(item.face.?, key[0..key_len], how, kern);
+        return kern;
+    }
+
+    /// Whether the space at `space` is of another script than the
+    /// character `after` it: Blink gives a space the script of the text
+    /// before it (`ScriptRunIterator`) and shapes it in that run, not
+    /// with what follows - `ם T` not kerned as ` T`, Chrome 159 0.73
+    /// pixels wider in 40 pixels of Liberation Sans (1.72). Not where
+    /// nothing before it has a script, nor before a character of none;
+    /// Han and kana go together.
+    fn spaceScriptDiffers(c: *const Content, space: u32, after: u32) bool {
+        const next = c.scriptOf(after);
+        if (next == unicode.SCRIPT_COMMON or next == unicode.SCRIPT_INHERITED) return false;
+        const text = c.text.items();
+        var at: usize = space;
+        var looked: u32 = 0;
+        while (at > 0 and looked < most_script_back) : (looked += 1) {
+            const last = utf8.readLast(text[0..at]);
+            at -= last.length;
+            const own = c.scriptOf(last.char);
+            if (own == unicode.SCRIPT_COMMON or own == unicode.SCRIPT_INHERITED) continue;
+            return own != next and !(ideographic(own) and ideographic(next));
+        }
+        return false;
+    }
+
+    /// The script of `char` (`unicode.CharScript`): an ASCII letter's
+    /// Latin and the rest of ASCII common, as Unicode has them, without
+    /// asking the library - a page of words asks for most of its spaces.
+    fn scriptOf(c: *const Content, char: u32) u32 {
+        if (char < 0x80) return if (std.ascii.isAlphabetic(@intCast(char))) script_latin else unicode.SCRIPT_COMMON;
+        return c.l.unicode_base.CharScript(char, unicode.UNICODE_SCRIPT);
+    }
+
+    /// The place after the first space from `from` to `to` of text item
+    /// `item` - not its last byte - that is of another script than what
+    /// follows it (`spaceScriptDiffers`); null for none, and where the
+    /// item's font's measures are not kerned ones, the space shaped
+    /// with it then changing nothing.
+    fn scriptCut(c: *const Content, item: Item, from: u32, to: u32) ?u32 {
+        if (!item.face.?.metrics.kerned or c.column or to <= from + 1) return null;
+        const text = c.text.items();
+        var at = from;
+        while (at + 1 < to) : (at += 1) {
+            if (text[at] != ' ') continue;
+            const next = text[at + 1];
+            if (next == ' ' or next == '\t' or next == '\n') continue;
+            // Letters of Latin on both sides are of one script.
+            const before: u8 = if (at > 0) text[at - 1] else ' ';
+            if (next < 0x80 and before < 0x80 and std.ascii.isAlphanumeric(before)) continue;
+            var after: usize = at + 1;
+            if (c.spaceScriptDiffers(at, utf8.next(text[0..to], &after))) return at + 1;
+        }
+        return null;
     }
 
     /// How far `text` in text item `item`'s font moves the point, read
@@ -1349,6 +1628,10 @@ const Content = struct {
             // Ruby: an annotation (`ruby.zig`).
             .inline_block => if (b.flags.ruby_annotation) try c.addAnnotation(b) else {
                 try c.reachSwitch();
+                // An initial letter, its text's font sized the first
+                // time (since 1.72).
+                const initial = letter_mod.isLetter(c.l, b);
+                if (initial) try letter_mod.size(c.l, b, c.block);
                 const at: u32 = @intCast(c.text.len);
                 try c.text.appendSlice(c.l.memory, "\u{FFFC}");
                 c.sigma = null;
@@ -1422,7 +1705,11 @@ const Content = struct {
                 }
                 const index = try c.addItem(.{ .kind = .atomic, .box = b, .style = b.style, .start = at, .end = @intCast(c.text.len), .width = width }, v);
                 c.least.items()[index] = least;
-                c.after_space = false;
+                // An initial letter is opaque to the white space about it:
+                // a space after it at the block's start goes, as Blink
+                // collapses it (`AppendOpaque`).
+                if (!initial) c.after_space = false;
+                if (initial and c.letter == none) c.letter = index;
             },
             .block => {},
         }
@@ -2207,6 +2494,48 @@ pub const Around = struct {
     }
 };
 
+/// How far `text`, a text of its own - a marker's, an option's label -,
+/// moves the point in `font`: each stretch of one bidirectional level
+/// measured read as that level is, as Blink shapes the text and the
+/// painter draws a marker's (`paint.Painter.markerRuns`) - an Arabic
+/// `ال` in a list read from left to right shaped from the right, joined,
+/// not turned as an override's (1.72). `rtl` its own direction; as one
+/// text where the seam gives no levels.
+pub fn widthInLevels(l: *Layout, font: *anyopaque, text: []const u8, spacing: seam.Spacing, rtl: bool) i32 {
+    if (!rtl) {
+        for (text) |ch| {
+            if (ch >= 0x80) break;
+        } else return l.fonts.width(font, text, spacing);
+    }
+    var levels: [256]u8 = undefined;
+    if (text.len > levels.len or !l.fonts.levels(text, if (rtl) .right_to_left else .left_to_right, levels[0..text.len])) return l.fonts.widthRead(font, text, spacing, rtl);
+    // UAX #9's L1: the white space that ends it at its own level.
+    var end = text.len;
+    while (end > 0 and (text[end - 1] == ' ' or text[end - 1] == '\t')) : (end -= 1) levels[end - 1] = @intFromBool(rtl);
+    var total: i32 = 0;
+    var at: usize = 0;
+    while (at < text.len) {
+        var e = at + 1;
+        while (e < text.len and levels[e] == levels[at]) e += 1;
+        total +|= l.fonts.widthRead(font, text[at..e], spacing, levels[at] & 1 != 0);
+        at = e;
+    }
+    return total;
+}
+
+/// How many characters before a space are looked through for its script
+/// (`Content.spaceScriptDiffers`).
+const most_script_back = 64;
+
+/// Latin's four letters, `Latn` (`Content.scriptOf`).
+const script_latin: u32 = 0x4C61_746E;
+
+/// Whether `script` is Han, Hiragana or Katakana, which Blink shapes in
+/// one run.
+fn ideographic(script: u32) bool {
+    return script == 0x48616E69 or script == 0x48697261 or script == 0x4B616E61;
+}
+
 /// The most characters of the texts beside a piece it is shaped with
 /// (`Around`): what a font's kerning, joining and ligatures look at.
 const most_around = 8;
@@ -2228,13 +2557,73 @@ fn breaksShaping(b: *const Box, side: enum { start, end }) bool {
 /// `column` says where there is one (since 1.69) -, and with the zero
 /// width joiners `joins` asks for on its other sides (`joinsOf`); null
 /// where the seam shapes no text with what is around it.
-fn shapedWidth(l: *Layout, font: *anyopaque, before: []const u8, text: []const u8, after: []const u8, joins: Joins, spacing: seam.Spacing, column: ?seam.Orientation, rtl: bool) ?i32 {
-    var room: [256]u8 = undefined;
-    var owned = false;
-    const joined = if (joins.before or joins.after) box_mod.joinedText(l.memory, text, joins.before, joins.after, &room, &owned) orelse text else text;
-    defer if (owned) l.memory.free(u8, @constCast(joined));
-    return l.fonts.lengthAround(font, before, joined, after, spacing, column, rtl);
+fn shapedWidth(l: *Layout, font: *anyopaque, kerned: bool, before: []const u8, text: []const u8, after: []const u8, joins: Joins, spacing: seam.Spacing, column: ?seam.Orientation, rtl: bool) ?i32 {
+    // Kept with the layout for its bytes and how they were shaped
+    // (`flow.Layout.keptMeasure`): a piece beside an inline box's edge
+    // measured once, not again as each line, each width tried and each
+    // layout after the first measures it (1.72).
+    var key: [64]u8 = undefined;
+    var key_len: usize = 0;
+    const how = shaped_width_how;
+    if (spacing.letter == 0 and spacing.word == 0 and before.len + text.len + after.len + 4 <= key.len) {
+        key[0..4].* = .{ @intCast(before.len), @intCast(text.len), @as(u8, @intFromBool(joins.before)) | @as(u8, @intFromBool(joins.after)) << 1 | @as(u8, @intFromBool(rtl)) << 2, if (column) |o| @intFromEnum(o) + 1 else 0 };
+        key_len = 4;
+        for ([_][]const u8{ before, text, after }) |part| {
+            @memcpy(key[key_len..][0..part.len], part);
+            key_len += part.len;
+        }
+        if (l.keptMeasure(font, key[0..key_len], how)) |width| return width;
+    }
+    const width = if (kerned and pairKerned(before, text, after, joins, column, rtl))
+        l.fonts.lengthIn(font, text, spacing, column, rtl) + pairKerning(l, font, text[text.len - 1], after[0])
+    else width: {
+        var room: [256]u8 = undefined;
+        var owned = false;
+        const joined = if (joins.before or joins.after) box_mod.joinedText(l.memory, text, joins.before, joins.after, &room, &owned) orelse text else text;
+        defer if (owned) l.memory.free(u8, @constCast(joined));
+        break :width l.fonts.lengthAround(font, before, joined, after, spacing, column, rtl) orelse return null;
+    };
+    if (key_len > 0) l.keepMeasure(font, key[0..key_len], how, width);
+    return width;
 }
+
+/// Whether `text` shaped with `before` and `after` it is as wide as
+/// alone with the kerning of its last character and the one after it
+/// (`pairKerning`), in a font whose measures are kerned ones
+/// (`seam.Metrics.kerned`): nothing before it and one character after
+/// it, both ASCII and one a space - two letters may join in a ligature,
+/// `of<span>f</span>` its `ff` -, read from left to right along a line,
+/// nothing joined. A space
+/// and the letter beside it across an inline box's edge
+/// (`Content.shapedAfter`) kern as a pair and no more - Liberation
+/// Sans's `fluff <span>Tower</span>`, its space before `T` -, so the
+/// piece is not shaped again with what follows it on each line and
+/// width a layout tries, its width alone and the pair's kept by the
+/// seam (1.72).
+fn pairKerned(before: []const u8, text: []const u8, after: []const u8, joins: Joins, column: ?seam.Orientation, rtl: bool) bool {
+    if (before.len != 0 or after.len != 1 or text.len == 0 or joins.before or joins.after or column != null or rtl) return false;
+    const last = text[text.len - 1];
+    return after[0] < 0x80 and last < 0x80 and (after[0] == ' ' or last == ' ');
+}
+
+/// The kerning of ASCII characters `first` and `second` in `font`, the
+/// two together less each alone, unspaced; kept with the layout
+/// (`flow.Layout.keptMeasure`).
+fn pairKerning(l: *Layout, font: *anyopaque, first: u8, second: u8) i32 {
+    const pair = [2]u8{ first, second };
+    if (l.keptMeasure(font, &pair, pair_kerning_how)) |kern| return kern;
+    const unspaced: seam.Spacing = .{};
+    const kern = l.fonts.width(font, &pair, unspaced) - l.fonts.width(font, pair[0..1], unspaced) - l.fonts.width(font, pair[1..2], unspaced);
+    l.keepMeasure(font, &pair, pair_kerning_how, kern);
+    return kern;
+}
+
+/// The measure `pairKerning` keeps (`flow.Measured.how`).
+const pair_kerning_how = 3;
+
+/// The measure `shapedWidth` keeps (`flow.Measured.how`), beside the
+/// kernings of spaces' sides 0 and 1.
+const shaped_width_how = 2;
 
 /// How far `text` moves the point in `font` with the zero width joiners
 /// `joins` asks for beside it (`joinsOf`) - down a column set as
@@ -4077,7 +4466,14 @@ pub fn layout(l: *Layout, block: *Box, width: i32, inner: flow.Containing) Error
     for (c.items.items()) |item| {
         if (item.kind == .text and item.style.text.text_emphasis_style.shape != .none) c.marked = true;
     }
-    const around = c.has_floats or l.bfc.nextEdge(inner.bfc_y) != null;
+    // A paragraph that begins with an initial letter below the initial
+    // letters before it, one that clears below those on the sides it
+    // clears, as Blink begins its lines (since 1.72).
+    if (l.bfc.floats.len > 0) {
+        const which: @import("float.zig").Clear = if (c.letter != none) .both else flow.clearOf(block, inner.rtl);
+        if (l.bfc.letterClearance(which)) |low| c.letter_clear = @max(0, low -| inner.bfc_y);
+    }
+    const around = c.has_floats or c.letter != none or c.letter_clear > 0 or l.bfc.nextEdge(inner.bfc_y) != null;
     if (!styled_first and !around) try wrapStyled(&c, &units, &spans, width, indent);
 
     // What the lines leave: in the page's pool.
@@ -4136,6 +4532,9 @@ pub fn layout(l: *Layout, block: *Box, width: i32, inner: flow.Containing) Error
         }
         result.end_space = space;
     }
+    // An initial letter's own lines as its text's ink makes them (since
+    // 1.72).
+    if (letter_mod.isLetter(l, block)) y = try shapeLetterLines(&c, lines.items(), fragments.items(), &result);
     // The faces the lines gave the brackets and dots of
     // `text-spacing-trim` (`Content.trimLine`).
     for (c.trims.items()) |t| out.items[t.item].face = c.items.items()[t.item].face;
@@ -4358,9 +4757,11 @@ fn layoutAround(c: *Content, units: *List(Unit), width: i32, indent: Indent, lin
     const items = c.items.items();
     const x0 = block.border[left] + block.padding[left];
     const y0 = block.border[top] + block.padding[top];
-    var y: i32 = 0;
+    var y: i32 = c.letter_clear;
     var start: u32 = 0;
     var line_indent = indent.of(true);
+    // The initial letter is placed (`placeLetter`).
+    var letter_placed = c.letter == none;
     // The line was begun by a soft wrap (`Content.startDelta`).
     var soft = false;
     // The floats met on a line: placed at its top, or put off to below
@@ -4376,9 +4777,12 @@ fn layoutAround(c: *Content, units: *List(Unit), width: i32, indent: Indent, lin
     // (`placeLine`).
     var space = inner.annotation_space;
     defer result.end_space = space;
+    // The line that holds the initial letter is laid out in room as high
+    // as the letter's (Blink's `LineInfo::ComputeTotalBlockSize`).
+    const letter_high: i32 = if (letter_placed) 0 else try letterExtent(c);
     var index: usize = 0;
     while (start < units.len) : (index += 1) {
-        var high: i32 = strut;
+        var high: i32 = if (letter_placed) strut else @max(strut, letter_high);
         var tries: usize = 0;
         var floats_mark = l.bfc.mark();
         // The floats before the line's (`text-box-trim`).
@@ -4455,7 +4859,7 @@ fn layoutAround(c: *Content, units: *List(Unit), width: i32, indent: Indent, lin
                 put_off.len = 0;
                 if (lower) |to| {
                     y = to;
-                    high = strut;
+                    high = if (letter_placed) strut else @max(strut, letter_high);
                 } else {
                     high = higher.?;
                 }
@@ -4490,7 +4894,12 @@ fn layoutAround(c: *Content, units: *List(Unit), width: i32, indent: Indent, lin
                 }
             }
             if (taken) {
+                const y_was = y;
                 y = placeLine(&ln, stands, y, &space);
+                if (!letter_placed and holds(fragments.items()[ln.first..][0..ln.count], c.letter)) {
+                    y = try placeLetter(c, &ln, fragments.items()[ln.first..][0..ln.count], on_first or index == 0, y_was, stands.over, y);
+                    letter_placed = true;
+                }
                 if (!result.nonempty) result.first_baseline = ln.top + ln.baseline;
                 result.nonempty = true;
                 result.last_baseline = ln.top + ln.baseline;
@@ -4526,6 +4935,191 @@ fn layoutAround(c: *Content, units: *List(Unit), width: i32, indent: Indent, lin
             soft = !forced;
             break;
         }
+    }
+    return y;
+}
+
+/// Whether a line's fragments hold the item `item`'s.
+fn holds(frags: []const box_mod.Fragment, item: u32) bool {
+    for (frags) |f| {
+        if (f.item == item and f.kind == .atomic) return true;
+    }
+    return false;
+}
+
+/// The initial letter on the line `ln` just placed from `y_was` down to
+/// `y`, its annotations reaching `over` above its line box, put where
+/// its size and sink put it (Blink's `PostPlaceInitialLetterBox`, since
+/// 1.72): the line and those after down by the letter's `adjust` - or
+/// as far as its annotations moved it, where that is further -, the
+/// letter at its offset from where the line was - below annotations
+/// that reach further down than its adjust (`LineInfo::Compute
+/// InitialLetterBoxBlockStartAdjustment`) -, and its room - its margin
+/// box across, from the line's top, or its own where that is above, to
+/// its margin box's bottom, or its sink's - added to the formatting
+/// context for the lines after to wrap around. Answers where the next
+/// line goes from.
+fn placeLetter(c: *Content, ln: *box_mod.Line, frags: []box_mod.Fragment, first: bool, y_was: i32, over: i32, y: i32) Error!i32 {
+    const l = c.l;
+    const items = c.items.items();
+    for (frags) |*f| {
+        if (f.kind != .atomic or f.item != c.letter) continue;
+        const b = items[f.item].box;
+        const para = if (first) c.block.line orelse c.block.style else c.block.style;
+        const para_face = try l.face(para.font);
+        var p = letter_mod.place(l, b, para, para_face, c.column, c.flipped);
+        // How far the annotations moved the line box, and how far the
+        // line goes down for both.
+        const annotated = ln.top +| over -| y_was;
+        const moved = if (annotated < 0) annotated +| p.adjust else @max(annotated, p.adjust);
+        const extra = moved -| annotated;
+        ln.top +|= extra;
+        if (annotated > 0) p.offset +|= @max(annotated -| p.adjust, 0) else if (annotated < 0) p.offset +|= @min(p.adjust +| annotated, 0);
+        f.y = y_was +| p.offset +| b.margin[top] -| ln.top;
+        const reach = letterRoom(b, p);
+        const y0 = c.inner.bfc_y +| y_was +| reach[0];
+        const y1 = c.inner.bfc_y +| y_was +| reach[1];
+        const bx = c.inner.bfc_x +| f.x;
+        const x0 = bx -| b.margin[left];
+        const x1 = bx +| b.width +| b.margin[right];
+        try l.bfc.addLetter(l.memory, if (c.inner.rtl) .right else .left, x0, y0, x1, y1);
+        return y +| extra;
+    }
+    return y;
+}
+
+/// Where an initial letter placed `p` takes room down from its line's
+/// top: from there, or its margin box's top where that is above, to its
+/// margin box's bottom - or its sink's, where that is lower (Blink's
+/// `CreateExclusionSpaceForInitialLetterBox`).
+fn letterRoom(b: *const Box, p: letter_mod.Placed) [2]i32 {
+    const offset = p.offset +| b.margin[top];
+    var high = b.height;
+    if (p.sink_end != 0) high = @max(high, p.sink_end -| offset);
+    return .{ @min(p.offset, 0), p.offset +| b.margin[top] +| high +| b.margin[bottom] };
+}
+
+/// How high the room of the content's initial letter is
+/// (`letterRoom`).
+fn letterExtent(c: *Content) Error!i32 {
+    const b = c.items.items()[c.letter].box;
+    const para = c.block.line orelse c.block.style;
+    const p = letter_mod.place(c.l, b, para, try c.l.face(para.font), c.column, c.flipped);
+    const reach = letterRoom(b, p);
+    return @max(0, reach[1] -| reach[0]);
+}
+
+/// How wide an initial letter's text makes its box (Blink's
+/// `CalculateInitialLetterBoxInlineSize`): the ink of each of its runs
+/// between tabs (`letter.inkOf`), and each tab as wide as it is where
+/// it stands - where white space is kept, a tab is an item of its own
+/// there, measured by its width.
+fn letterWidth(c: *Content) Error!i32 {
+    var total: i32 = 0;
+    var x: i32 = 0;
+    for (c.items.items()) |item| {
+        if (item.kind != .text) continue;
+        const face = item.face orelse continue;
+        var text = c.text.items()[item.start..item.end];
+        while (text.len > 0) {
+            const cut = mem.indexOfScalar(u8, text, '\t') orelse text.len;
+            const run = text[0..cut];
+            if (run.len > 0) {
+                const i = letter_mod.inkOf(c.l, face, run, 0);
+                if (i.found) total +|= i.width();
+                x +|= c.l.fonts.width(face.font, run, .{});
+            }
+            if (cut < text.len) {
+                const w = (try letterTab(c)).width(x);
+                total +|= w;
+                x +|= w;
+                text = text[cut + 1 ..];
+            } else break;
+        }
+    }
+    return total;
+}
+
+/// The tabs of an initial letter's text: of its paragraph's
+/// `tab-size` and font - the block whose lines it is in, on its first
+/// line -, as Chrome 159 sets them, whatever the letter's own.
+fn letterTab(c: *Content) Error!Tab {
+    var para: *const Box = c.block;
+    while (para.parent) |p| {
+        para = p;
+        if (p.kind != .@"inline") break;
+    }
+    const style = para.line orelse para.style;
+    const face = try c.l.face(style.font);
+    const ts = style.text.tab_size;
+    const size = if (ts.is_length) seam.fromPx(ts.value) else blk: {
+        const spacing = spacingOf(c.l, style);
+        const space = face.metrics.space + spacing.letter + spacing.word;
+        break :blk seam.fromPx(ts.value * @as(f32, @floatFromInt(space)) / @as(f32, @floatFromInt(seam.unit)));
+    };
+    const m = face.metrics;
+    const zero = if (m.zero > 0) m.zero else m.space;
+    return .{ .size = size, .min = @divTrunc(zero, 2), .hangs = false };
+}
+
+/// An initial letter's own lines as its text's ink makes them (Blink's
+/// `AdjustInitialLetterInTextPosition`, since 1.72): each as high as
+/// its text's ink, its baseline as far down as that reaches above the
+/// text's - down a column of text upright or mixed, half way -, each
+/// text from where the one before ends, back by how far its ink is in
+/// from its start, a tab as wide as it is. Answers how high they are.
+fn shapeLetterLines(c: *Content, lines: []box_mod.Line, fragments: []box_mod.Fragment, result: *Result) Error!i32 {
+    const items = c.items.items();
+    const central = c.column and c.block.style.text.text_orientation != .sideways and c.block.style.text.writing_mode != .sideways_rl and c.block.style.text.writing_mode != .sideways_lr;
+    var y: i32 = 0;
+    for (lines, 0..) |*ln, index| {
+        var above: i32 = 0;
+        var below: i32 = 0;
+        var found = false;
+        const frags = fragments[ln.first..][0..ln.count];
+        // From its start: past its indent where that is on the left.
+        var pen: i32 = if (index == 0 and c.block.style.text.direction != .rtl) c.l.length(c.block.style.text.text_indent.value, 0) else 0;
+        // In the order they stand in from the left.
+        var order: [16]u32 = undefined;
+        var count: usize = 0;
+        for (frags, 0..) |f, k| {
+            if (f.kind != .text or count == order.len) continue;
+            var at = count;
+            while (at > 0 and frags[order[at - 1]].x > f.x) : (at -= 1) order[at] = order[at - 1];
+            order[at] = @intCast(k);
+            count += 1;
+        }
+        for (order[0..count]) |k| {
+            const f = &frags[k];
+            const at = pen;
+            if (f.tab) {
+                f.width = (try letterTab(c)).width(at);
+                f.x = at;
+                pen = at +| f.width;
+                continue;
+            }
+            const face = items[f.item].face orelse continue;
+            const own = letter_mod.inkOf(c.l, face, c.text.items()[f.start..f.end], 0);
+            if (!own.found) continue;
+            f.x = at -| own.left;
+            pen = at +| own.width();
+            above = if (found) @max(above, own.above) else own.above;
+            below = if (found) @max(below, own.below) else own.below;
+            found = true;
+        }
+        if (found) {
+            const high = above +| below;
+            const ascent = if (central) @divFloor(high, 2) else above;
+            for (frags) |*f| {
+                if (f.kind == .text) f.y = f.y -| ln.baseline +| ascent;
+            }
+            ln.height = high;
+            ln.baseline = ascent;
+        }
+        ln.top = y;
+        y +|= ln.height;
+        if (index == 0) result.first_baseline = ln.top +| ln.baseline;
+        result.last_baseline = ln.top +| ln.baseline;
     }
     return y;
 }
@@ -4672,8 +5266,23 @@ fn buildLine(l: *Layout, c: *Content, units: []const Unit, fragments: *List(box_
                 if (start == end and hang_end == end) try fragments.append(m, .{ .kind = .text, .item = u.item, .x = x, .start = start, .end = end, .level = level });
                 var piece = start;
                 while (piece < end) {
-                    const tab_at: u32 = if (mem.indexOfScalarPos(u8, text[0..end], piece, '\t')) |t| @intCast(t) else end;
+                    const tab_found: u32 = if (mem.indexOfScalarPos(u8, text[0..end], piece, '\t')) |t| @intCast(t) else end;
+                    // A space of the script before it shaped in that
+                    // script's run, apart from what follows of another,
+                    // as Blink shapes it (`scriptCut`, 1.72): a piece
+                    // ends after it, as at a tab.
+                    const cut = c.scriptCut(item, piece, tab_found);
+                    const tab_at = cut orelse tab_found;
                     while (walked <= j and units[walked].start < tab_at) : (walked += 1) _ = pen.width(c, units, @intCast(walked), x);
+                    if (cut != null) {
+                        const around = c.aroundIn(piece, tab_at, line_from, line_to);
+                        const w = c.widthWith(item, piece, tab_at, spacing, around);
+                        const joins = c.joinsAt(piece, tab_at);
+                        try fragments.append(m, .{ .kind = .text, .item = u.item, .x = x, .width = w, .start = piece, .end = tab_at, .level = level, .join_before = joins.before, .join_after = joins.after, .around_before = around.before, .around_after = around.after });
+                        x +|= w;
+                        piece = tab_at;
+                        continue;
+                    }
                     if (tab_at > piece) {
                         const around = c.aroundIn(piece, tab_at, line_from, line_to);
                         const w = c.widthWith(item, piece, tab_at, spacing, around);
@@ -5500,6 +6109,12 @@ fn takeNextLevels(bidi: []const u8, levels: []u8) void {
     }
 }
 
+/// Whether `char` starts or ends an embedding or an override, which the
+/// bidirectional algorithm takes out (X9) and which shows nothing.
+fn embedding(char: u32) bool {
+    return char >= 0x202A and char <= 0x202E;
+}
+
 /// Whether the bidirectional algorithm takes `char` out (X9): an
 /// embedding's or override's start or their end, or a boundary neutral
 /// (Bidi_Class BN in Unicode 16's DerivedBidiClass.txt).
@@ -5669,6 +6284,9 @@ fn heightOf(c: *Content, units: []const Unit, frags: []box_mod.Fragment, ln: *bo
         var v = c.verticalAt(f.item, first);
         if (rows and f.kind == .atomic and items[f.item].box.flags.ruby_annotation) rise(&v, f.y);
         if (f.kind == .out) continue;
+        // An initial letter counts nothing (`placeLetter`), as Blink
+        // leaves it out of the line's metrics (`PlaceInitialLetterBox`).
+        if (f.kind == .atomic and f.item == c.letter) continue;
         if (annotation and (f.kind == .box or (boxed and f.kind == .text))) continue;
         if (f.kind == .text) {
             // The fallback fonts its text is drawn in, counted with its
@@ -5714,6 +6332,7 @@ fn heightOf(c: *Content, units: []const Unit, frags: []box_mod.Fragment, ln: *bo
         // bottom further up, the rest keeping to the bottom.
         for (frags) |f| {
             if (f.kind == .out) continue;
+            if (f.kind == .atomic and f.item == c.letter) continue;
             if (annotation and (f.kind == .box or (boxed and f.kind == .text))) continue;
             const v = c.verticalAt(f.item, first);
             const at, const height = if (f.kind == .text) blk: {
@@ -5954,6 +6573,12 @@ pub fn intrinsic(l: *Layout, block: *Box) Error!flow.Sizes {
     var c = Content{ .l = l, .block = block, .inner = .{ .width = 0 }, .sizing = true };
     defer c.deinit();
     try c.begin();
+    // An initial letter as wide as its text's ink and its indent (Blink's
+    // `CalculateInitialLetterBoxInlineSize`, since 1.72).
+    if (letter_mod.isLetter(l, block)) {
+        const w = (try letterWidth(&c)) +| l.length(block.style.text.text_indent.value, 0);
+        return .{ .min = w, .max = w };
+    }
     var units: List(Unit) = .{};
     defer units.deinit(l.memory);
     try unitsOf(&c, &units);
@@ -6202,7 +6827,7 @@ pub fn placeMarker(l: *Layout, item: *Box) Error!void {
     // A symbol as long as Blink makes it (`symbolWidth`, since 1.71), not
     // its character's advance.
     const shape = symbolOf(marker);
-    const w = if (shape) |s| symbolWidth(s, face) else if (column) |o| l.fonts.columnLength(face.font, run.text, spacing, o, false) else l.fonts.width(face.font, run.text, spacing);
+    const w = if (shape) |s| symbolWidth(s, face) else if (column) |o| l.fonts.columnLength(face.font, run.text, spacing, o, false) else widthInLevels(l, face.font, run.text, spacing, marker.style.text.direction == .rtl);
     const sides: [2]i32 = if (column) |o| o.sides(&face.metrics) else .{ face.metrics.ascent, face.metrics.descent };
     const a = face.metrics.ascent;
     // Blink sets a bullet ⌊2/3 ascent⌋ + 8 pixels before the text, a

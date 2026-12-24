@@ -272,6 +272,33 @@ pub fn blockContents(memory: Memory, values: *const Values, range: Range, out: *
     }
 }
 
+/// A style attribute's declarations: `blockContents` where no rule may
+/// nest - what is no declaration is passed over up to the next `;` at
+/// its level, a `{}` block in it whole, as Chrome 159 reads an
+/// element's `style` (Blink's `ConsumeBlockContents` without nesting;
+/// CSS Style Attributes 1's 3, `style-attr-braces-003`; css.library
+/// 1.42). An at-rule is read as one, and is no declaration.
+pub fn declarationList(memory: Memory, values: *const Values, range: Range, out: *List(Item)) Error!void {
+    var cursor = Cursor.of(values, range);
+    while (true) {
+        switch (cursor.kind()) {
+            .eof => return,
+            .whitespace, .semicolon => cursor.skip(),
+            .at_keyword => try append(memory, out, atRule(&cursor)),
+            else => {
+                const mark = cursor.at;
+                if (declaration(&cursor, true)) |item| {
+                    try append(memory, out, item);
+                } else {
+                    cursor.at = mark;
+                    while (cursor.kind() != .eof and cursor.kind() != .semicolon) cursor.skip();
+                    try append(memory, out, .{ .kind = .invalid });
+                }
+            },
+        }
+    }
+}
+
 pub const One = union(enum) { item: Item, failure: Failure };
 
 /// One rule and nothing else ("parse a rule").

@@ -369,8 +369,39 @@ pub const LIBRARY_VERSION = 1;
 /// read `always`, `all`, `region` or `avoid-region`, nor `break-inside`
 /// `avoid-region`, as Chrome 159 reads none of them (`page-break-*:
 /// always` is still `page`).
-pub const LIBRARY_REVISION = 41;
-const BUILD_DATE = "16.12.2026";
+/// 42: initial-letter read, computed and written back as Chrome 159
+/// has it (`css.InitialLetter`, `css.Layout.initial_letter`, the
+/// layout group 12 bytes longer): `normal`, or a number from 1 with an
+/// integer from 1, `drop` or `raise` in either order, the keyword
+/// written after the number, a sink not given or `drop` the size's
+/// whole part, `raise` 1, one given as a number kept so (`.given`: `3
+/// 3` written back as `3 3`); not inherited, kept on a
+/// `::first-letter`. Anchor positioning as Chrome 159 reads, computes
+/// and writes it back: anchor-name, position-anchor, anchor-scope,
+/// position-area, position-visibility (`anchor-valid` in
+/// `css.PositionVisibility.anchor_valid`), position-try-fallbacks,
+/// position-try-order and the position-try shorthand, container-type
+/// anchored; anchor() and anchor-size() in insets, sizes and margins
+/// kept as expressions the layout works out through the new call
+/// `CalcValueWith` (LVO -180); @position-try rules, a fallback's style
+/// by the new call `StylePositionTry` (LVO -184), above the author's
+/// normal declarations, its try tactics flipping insets, margins,
+/// sizes, self-alignment, areas and anchor sides. `clip` read,
+/// computed and written back as Chrome 159 has it (`css.ClipRect`,
+/// `css.Effects.clip` at its end). Gap decorations (`css.Gaps`,
+/// `css.Style.gaps`): column-rule-*, row-rule-* and rule-* as lists
+/// with `repeat()` (an integer, or one `auto`), their shorthands,
+/// rule-break, the cap and junction insets with overlap-join,
+/// rule-visibility-items and rule-overlap, zoomed; column-rule-width,
+/// -style and -color are lists now, their first values still in
+/// `css.Columns`. Each gap rule longhand interpolated on its own, item
+/// by item, lists of other lengths and repeat(auto, ...) mixed as
+/// Chrome 159 mixes them; border, outline and rule widths interpolated
+/// to whole pixels. `-webkit-` aliases count in will-change; a style
+/// attribute's declaration list drops braces as Blink does. The style
+/// builder made in place (a style's deepest frame 7 KB less).
+pub const LIBRARY_REVISION = 42;
+const BUILD_DATE = "24.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++

@@ -43,11 +43,12 @@ keep away from it:
   - A text of a script written from left to right that is told to be read
     from right to left HarfBuzz turns around before it shapes it, a letter
     with its marks at a time, and a text of one written from right to left
-    told to be read from left to right too; ShapeText turns the shaped
-    glyphs around one by one. The made font's texts read from right to left
-    are therefore given to HarfBuzz as Thaana, a script that is written
-    that way and has no model of its own, and its texts of Arabic are read
-    from right to left.
+    told to be read from left to right too; ShapeText turns such a text
+    around the same way before it shapes it. The made font's texts read
+    from right to left are given to HarfBuzz as Thaana, a script that is
+    written that way and has no model of its own - the made font has no
+    tables, so a text shapes the same turned or not -, and its texts of
+    Arabic are read from right to left.
   - For some scripts HarfBuzz has a model of the script: syllables put in
     order, forms picked by the place in a word. ShapeText has the model of
     Devanagari. The made font's texts are therefore given to HarfBuzz as
@@ -252,7 +253,7 @@ class Font:
         with the clusters it gives the glyphs when it draws them
         invisible."""
         shaped = self.shape_with(case, True)
-        if not case.backward or getattr(case, "down", False):
+        if not shaped_backward(case) or getattr(case, "down", False):
             return shaped
         kept = taken_out(self.shape_with(case, False), True, case.data)
         if len(kept) != len(shaped) or any(mine[0] not in (theirs[0], HIDDEN) for mine, theirs in zip(kept, shaped)):
@@ -310,6 +311,16 @@ class Font:
         return shaped
 
 
+def shaped_backward(case):
+    """Whether HarfBuzz shapes `case` from right to left: as it is read,
+    but the other way round where it turns the text into its script's
+    own direction - Latin read from right to left, Thaana from left to
+    right -, as ShapeText does too, which then takes out the characters
+    a text does not show in the order it shapes it."""
+    turned = case.script == "Latn" if case.backward else case.script == "Thaa"
+    return case.backward != turned
+
+
 def taken_out(shaped, backward, text):
     """`shaped` without the glyphs of the characters a text does not show
     (`HIDDEN`), taken out as ShapeText takes them out (truetypeshaping
@@ -357,10 +368,13 @@ class MadeCase(Case):
     has a glyph for. A glyph's advance is 400 and ten times what its
     number leaves over 37; `em` units are an em. It has no tables.
 
-    HarfBuzz is told a script it has no model for, whatever the text's is:
-    Latin, and Thaana for a text read from right to left - but Arabic for
-    a text with a letter of Arabic. `script` names another: the one
-    ShapeText has a model for too.
+    HarfBuzz is told a script it has no model for, whatever the text's is,
+    but one written the way the text's own is, so that it turns the text
+    where ShapeText does: Thaana for a text of Hebrew, Latin for one of
+    another script written from left to right, and for a text of no
+    script's - spaces, digits, marks alone - Thaana where it is read from
+    right to left and Latin where not; Arabic for a text with a letter of
+    Arabic. `script` names another: the one ShapeText has a model for too.
 
     `drawn` says the lists are longer than the text needs: of them, only
     what HarfBuzz asked for, the text's own characters and those a space
@@ -370,7 +384,7 @@ class MadeCase(Case):
     def __init__(self, name, text, lacking=(), having=(), variants=(), em=1000, backward=False, drawn=False, script=""):
         super().__init__(name, text, script or "Latn", backward=backward)
         if not script:
-            self.script = "Arab" if arabic_letter_in(self.data) else "Thaa" if backward else "Latn"
+            self.script = "Arab" if arabic_letter_in(self.data) else written_way(self.data, backward)
         self.lacking = frozenset(lacking)
         self.having = frozenset(having)
         self.variants = {(char, selector): glyph for char, selector, glyph in variants}
@@ -381,6 +395,36 @@ class MadeCase(Case):
         if char <= 0xFFFF:
             return 0 if char in self.lacking else char
         return char if char in self.having else 0
+
+
+# The characters of no script of their own among the texts' (Unicode's
+# Scripts.txt, Inherited), as first and last: marks that take the script
+# of the letter they are on.
+INHERITED = [(0x300, 0x36F), (0x485, 0x486), (0x488, 0x489), (0x64B, 0x655), (0x670, 0x670), (0x951, 0x954),
+             (0x1AB0, 0x1AFF), (0x1DC0, 0x1DFF), (0x200C, 0x200D), (0x20D0, 0x20FF), (0x302A, 0x302D),
+             (0x3099, 0x309A), (0xFE00, 0xFE0F), (0xFE20, 0xFE2D), (0x1D167, 0x1D169), (0x1D17B, 0x1D182),
+             (0x1D185, 0x1D18B), (0x1D1AA, 0x1D1AD), (0xE0100, 0xE01EF)]
+
+
+# Letters and marks the scripts share (Common): the Greek numeral sign,
+# the musical symbols' marks.
+COMMON_LETTERS = {0x374}
+
+
+def written_way(data, backward):
+    """The script HarfBuzz is told for a text of the made font that has
+    no letter of Arabic: Thaana for one with a character of Hebrew, Latin
+    for one with a letter or mark of another script, and else - a text of
+    no script's - the one written the way it is read."""
+    chars = [ord(char) for char in data.decode("utf-8", errors="ignore")]
+    if any(0x591 <= code <= 0x5F4 or 0xFB1D <= code <= 0xFB4F for code in chars):
+        return "Thaa"
+    for code in chars:
+        if any(first <= code <= last for first, last in INHERITED) or code in COMMON_LETTERS or 0x1D100 <= code <= 0x1D1FF:
+            continue
+        if unicodedata.category(chr(code))[0] in "LM":
+            return "Latn"
+    return "Thaa" if backward else "Latn"
 
 
 def arabic_letter_in(data):

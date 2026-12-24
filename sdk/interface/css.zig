@@ -55,6 +55,8 @@ pub const LVO = struct {
     pub const StyleCue = libraries.lvo(41);
     pub const AttachCueSheets = libraries.lvo(42);
     pub const CounterStyle = libraries.lvo(43);
+    pub const CalcValueWith = libraries.lvo(44);
+    pub const StylePositionTry = libraries.lvo(45);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -100,6 +102,8 @@ pub const Fn = struct {
     pub const StyleCue = *const fn (*CSSBase, *css.Cascade, *const css.Element, *const css.Style) callconv(.c) ?*const css.Style;
     pub const AttachCueSheets = *const fn (*CSSBase, *css.Cascade, ?[*]const *css.Sheet, u32) callconv(.c) bool;
     pub const CounterStyle = *const fn (*CSSBase, *css.Cascade, [*:0]const u8) callconv(.c) ?*const css.CounterStyle;
+    pub const CalcValueWith = *const fn (*CSSBase, *const css.Calc, f32, ?*const css.AnchorQuery) callconv(.c) f32;
+    pub const StylePositionTry = *const fn (*CSSBase, *css.Cascade, *const css.Style, u32) callconv(.c) ?*const css.Style;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -308,5 +312,15 @@ pub const CSSBase = opaque {
     /// The counter style `name` names for the cascade - its last `@counter-style` rule of that name that holds, else the predefined style of that name -, or the anonymous style of a `symbols()` function as `ListStyleType.name` and `ContentItem.style` hold it; null for a name nothing defines (the caller takes decimal) and without the memory. The cascade's until its sheets are put in order again.
     pub fn CounterStyle(self: *CSSBase, cascade: *css.Cascade, name: [*:0]const u8) ?*const css.CounterStyle {
         return libraries.call(self, LVO.CounterStyle, Fn.CounterStyle, .{ cascade, name });
+    }
+
+    /// `calc` worked out with its percentages of `basis` and its `anchor()` and `anchor-size()` of the boxes `anchors` answers: each asked once with its name (null for the box's default anchor, `position-anchor`) and what it asks; one `anchors` answers null for takes its fallback, and with none the whole is NaN (an inset then `auto`, a size its initial value). With `anchors` null as `CalcValue`.
+    pub fn CalcValueWith(self: *CSSBase, calc: *const css.Calc, basis: f32, anchors: ?*const css.AnchorQuery) f32 {
+        return libraries.call(self, LVO.CalcValueWith, Fn.CalcValueWith, .{ calc, basis, anchors });
+    }
+
+    /// The style of the element entered last - `style` as the cascade answered it - with the `index`th option of its `position-try-fallbacks` applied: an `@position-try` rule's declarations (only those the rule keeps) cascaded over the page's normal ones, its tactics flipping the insets, margins, sizes and self-alignment, a `position-area` put in place of its own; null past the last option, for a name no `@position-try` rule holds, and without the memory. The cascade's until its sheets are put in order again.
+    pub fn StylePositionTry(self: *CSSBase, cascade: *css.Cascade, style: *const css.Style, index: u32) ?*const css.Style {
+        return libraries.call(self, LVO.StylePositionTry, Fn.StylePositionTry, .{ cascade, style, index });
     }
 };

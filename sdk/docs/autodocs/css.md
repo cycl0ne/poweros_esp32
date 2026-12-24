@@ -12,6 +12,7 @@ Generated from the source by `./zig build autodoc`.
 - [AddSheet](#addsheet) - A sheet added after those added before it; false without the memory.
 - [AttachCueSheets](#attachcuesheets) - The sheets of a WebVTT track - its file's `STYLE` blocks - attached to the cues of the element entered last until it is left or this is called again: `StyleCue`, and `StylePseudo` and `StyleOver` with `CSSPE_CUE`, cascade their rules where a style attribute's declarations stand.
 - [CalcValue](#calcvalue) - A calculation of a style worked out, its percentages of `basis`, in pixels.
+- [CalcValueWith](#calcvaluewith) - A calculation of a style worked out as `CalcValue` does, its `anchor()` and `anchor-size()` functions answered by the layout.
 - [CascadeMarkWords](#cascademarkwords) - The words of marks each element keeps for the walk that looks ahead.
 - [CascadeUsesHas](#cascadeuseshas) - Whether the sheets added ask what only a look ahead tells - `:has()` and the like -, or the selectors added, so that a tree is walked twice.
 - [CounterStyle](#counterstyle) - The counter style a `list-style-type`, a `counter()` or a `counters()` names: what a list item's marker and a counter's text are written in.
@@ -46,6 +47,7 @@ Generated from the source by `./zig build autodoc`.
 - [StyleCue](#stylecue) - A node of a WebVTT cue of the media element entered last - its `c`, `i`, `b`, `u`, `v`, `lang`, `ruby` or `rt` - styled by the `::cue()` rules, over `parent`.
 - [StyleElement](#styleelement) - The element reached: matched, cascaded and computed against the one it is in; null without the memory.
 - [StyleOver](#styleover) - The element entered last styled again (`CSSPE_NONE`) or its `::before`, `::after`, `::selection` or `::target-text`, or the `::first-line` or `::first-letter` of the element `up` levels above it, as if what it inherits came from `parent`.
+- [StylePositionTry](#stylepositiontry) - The element entered last styled with the `index`th option of its `position-try-fallbacks`: what the layout tries where the box overflows its containing block.
 - [StylePseudo](#stylepseudo) - A pseudo-element of the element entered last (CSSPE_BEFORE ...); null when it makes none.
 - [SystemColour](#systemcolour) - A system colour as the element styled `element` has it: the cascade's palette, light or dark as the element's colour scheme is used.
 
@@ -376,6 +378,101 @@ const px = switch (width.kind) {
     .expression => cb.CalcValue(width.expression.?, containing_width),
     else => width.of(containing_width),
 };
+```
+
+## CalcValueWith
+
+A calculation of a style worked out as `CalcValue` does, its `anchor()` and `anchor-size()` functions answered by the layout.
+
+**SYNOPSIS**
+
+```zig
+fn CalcValueWith(cb: *CSSBase, calc: *const css.Calc, basis: f32, anchors: ?*const css.AnchorQuery) f32
+```
+
+**SINCE**
+
+1.42. LVO -180.
+
+**INPUTS**
+
+- `calc` - the `expression` of a length a style holds, as for
+  `CalcValue`: one of an inset, a size or a margin of a box positioned
+  absolutely may hold anchor functions (`css.Position.anchored`).
+- `basis` - what its percentages are of, in pixels: for an inset the
+  containing block's size on the inset's axis.
+- `anchors` - what the anchor functions ask of the layout: the
+  function that answers, its context, and which value it is - an
+  inset on `axis` (`side` 0 to 3: top, right, bottom, left), or a
+  size or margin (`side` 4). Null works the calculation out as
+  `CalcValue` does.
+
+**RESULT**
+
+The length in pixels; NaN where an anchor function with no fallback
+had no anchor - the value is invalid at computed-value time, and the
+layout takes the property's initial value (`auto`, or 0 for a
+margin) -; 0 when there was not the memory.
+
+**BEHAVIOR**
+
+As CSS Anchor Positioning 1 §3 and Chrome 159 have it. Each anchor
+function asks `anchors.function` once, with its anchor's name as the
+style keeps it - null for `anchor()` or `anchor-size()` without one,
+which is the box's default anchor (`position-anchor`) - and a
+`css.AnchorAsk`: for `anchor()` the place along the anchor's box on
+the axis, as a percentage of the way from its left or top edge,
+`kind` `side`; for `anchor-size()` its width or height (`vertical`),
+`kind` `size`. The function answers the place from the containing
+block's left or top edge, or the size, in pixels; or null where the
+name finds no anchor the box may use. Then the function's fallback
+is taken, and with none the whole value is invalid.
+
+The side is read as the element's writing mode and direction have
+it when it was styled: `start` and `end`, `self-start`, `self-end`
+and a percentage from the start on the axis's start side;
+`inside` and `outside` by the inset's own side; a physical side of
+the other axis - `anchor(left)` in `top` - takes the fallback.
+`anchor()` in a size or margin (`side` 4) takes its fallback too,
+as it is not read there. An answer for `right` and `bottom` is turned
+into the distance from the containing block's right or bottom edge
+(`basis` less the place).
+
+**CONTEXT**
+
+- Waits: only if `anchors.function` waits.
+- Interrupts: no.
+- Locks: none needed.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+The calculation is the cascade's, as for `CalcValue`; the query and
+its answers stay the caller's: an answer is read before the function
+is asked again.
+
+**NOTES**
+
+A calculation no more than four nodes deep is worked out on the
+caller's stack, a deeper one on the library's, as `CalcValue` does.
+
+**BUGS**
+
+`css.AnchorQuery.rtl` and `vertical_lr` are not read: the writing mode
+of each anchor function is the element's as it was styled.
+
+**SEE ALSO**
+
+`CalcValue`, `css.AnchorQuery`, `css.Position`
+
+**EXAMPLES**
+
+```zig
+var query = css.AnchorQuery{ .function = &anchorOf, .context = page, .axis = 1, .side = 0 };
+const top = cb.CalcValueWith(s.position.inset[0].value.expression.?, cb_height, &query);
+if (std.math.isNan(top)) {
+    // top: auto
+}
 ```
 
 ## CascadeMarkWords
@@ -3177,6 +3274,99 @@ const p_line = cb.StylePseudo(cascade, css.CSSPE_FIRST_LINE);
 const em = cb.StyleElement(cascade, &em_element);
 const em_line = cb.StyleOver(cascade, css.CSSPE_NONE, 0, p_line.?);
 const letter = cb.StyleOver(cascade, css.CSSPE_FIRST_LETTER, 1, em_line.?);
+```
+
+## StylePositionTry
+
+The element entered last styled with the `index`th option of its `position-try-fallbacks`: what the layout tries where the box overflows its containing block.
+
+**SYNOPSIS**
+
+```zig
+fn StylePositionTry(cb: *CSSBase, cascade: *css.Cascade, style: *const css.Style, index: u32) ?*const css.Style
+```
+
+**SINCE**
+
+1.42. LVO -184.
+
+**INPUTS**
+
+- `cascade` - the cascade, an element entered and not yet left.
+- `style` - the element's style as `StyleElement` answered it.
+- `index` - the option, from 0 to `style.position.try_count` less
+  one.
+
+**RESULT**
+
+The element's style with the option applied; null past the last
+option, for an option that names no `@position-try` rule of the
+element's tree, for `style` not the element entered last's, once an
+element has been left since it was entered, in a walk that looks
+ahead (`MarkElement`), and when there was not the memory.
+
+**BEHAVIOR**
+
+As CSS Anchor Positioning 1 §5 and Chrome 159 have it. An option is
+an `@position-try` rule's name, try tactics, both, or a
+`position-area`:
+- The rule - of those of the name whose conditions hold, the one in
+  the strongest layer, the last of them - keeps only declarations of
+  the insets, the margins, the sizes, `align-self`, `justify-self`,
+  `place-self`, `position-anchor` and `position-area`, none
+  `!important`. They are cascaded over every normal declaration of
+  the page's, its `style` attribute's too, and under the important
+  ones.
+- The tactics, one after the other as written: `flip-block` swaps
+  the block axis's start and end insets and margins, `flip-inline`
+  the inline axis's, `flip-x` and `flip-y` the physical axes', and
+  `flip-start` the block-start values with the inline-start ones -
+  the width with the height, `align-self` with `justify-self`. The
+  anchor functions in the values swapped are flipped with them
+  (`anchor(top)` in `top` is `anchor(bottom)` in `bottom`; a
+  percentage turned over), `start` turns `end` in an axis turned
+  over, and so does `position-area`.
+- A `position-area` is put in place of the element's own.
+What the element's children inherit stays its own style's.
+
+**CONTEXT**
+
+- Waits: only if the font hook waits.
+- Interrupts: no.
+- Locks: none needed.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+The style is the cascade's, as `StyleElement`'s is: it stays until
+the sheets are put in order again. The `style` and `hints`
+declarations of the element given to `StyleElement` are read again:
+they must still be there.
+
+**NOTES**
+
+It runs on the cascade's own stack, through exec's `StackRun`, as
+`StyleElement` does. Each option is styled anew: the layout asks for
+those it tries, as the box is laid out.
+
+**BUGS**
+
+A `position-try-fallbacks` the element inherits (`inherit`) is not
+read: its options answer null.
+
+**SEE ALSO**
+
+`StyleElement`, `CalcValueWith`, `css.Position`
+
+**EXAMPLES**
+
+```zig
+const own = cb.StyleElement(cascade, &element).?;
+var i: u32 = 0;
+while (i < own.position.try_count) : (i += 1) {
+    const option = cb.StylePositionTry(cascade, own, i) orelse continue;
+    // laid out with `option` where `own` overflows
+}
 ```
 
 ## StylePseudo

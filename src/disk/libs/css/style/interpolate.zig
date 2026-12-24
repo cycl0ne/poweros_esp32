@@ -147,6 +147,7 @@ fn Ops(comptime T: type) type {
                     if (T == css.Colour) return mixColour(out, x, y, p);
                     if (T == css.LengthPercentage) return mixLength(out, x, y, p);
                     if (comptime isIndividual(T)) return mixIndividual(T, out, x, y, p);
+                    if (comptime isGapList(T)) return mixGapList(T, b, out, x, y, p);
                     if (@hasField(T, "kind") and x.kind != y.kind) {
                         out.* = if (p < 0.5) x.* else y.*;
                         return false;
@@ -227,6 +228,7 @@ fn Ops(comptime T: type) type {
                         var out: T = undefined;
                         return mixIndividual(T, &out, x, y, 0.5);
                     }
+                    if (comptime isGapList(T)) return gapListMixes(T, x, y);
                     if (@hasField(T, "kind") and x.kind != y.kind) return false;
                     @setEvalBranchQuota(100_000);
                     inline for (comptime planOf(T)) |e| {
@@ -432,6 +434,17 @@ fn mixList(comptime P: type, b: *Builder, out_count: *u32, out_items: *?P, xn: u
     const pads = Item == css.Shadow or Item == css.Transform or Item == css.Filter;
     if ((xn != yn and !pads) or n > most_items or (xn == 0 and xs == null and yn != 0 and !pads) or (yn == 0 and ys == null and xn != 0 and !pads))
         return discrete.take(out_count, out_items, xn, xs, yn, ys, p);
+    // Lists of as many items, none padded: item by item as they are,
+    // with no copies of them on the stack (1.42).
+    if (comptime !pads) {
+        var mixed: [most_items]Item = undefined;
+        for (0..n) |i| {
+            if (!try Ops(Item).mix(b, &mixed[i], &xs.?[i], &ys.?[i], p)) return discrete.take(out_count, out_items, xn, xs, yn, ys, p);
+        }
+        out_count.* = @intCast(n);
+        out_items.* = if (n == 0) null else try computed.keepSlice(b, Item, mixed[0..n]);
+        return true;
+    }
     var xi: [most_items]Item = undefined;
     var yi: [most_items]Item = undefined;
     for (0..n) |i| {
@@ -640,39 +653,46 @@ pub fn smooth(property: properties.Id, x: Value, y: Value) bool {
 fn smoothRange(group: Group, x: *const anyopaque, y: *const anyopaque, offset: usize, size: usize) bool {
     switch (group) {
         inline else => |g| {
-            const G = @FieldType(Builder, @tagName(g));
-            const xg: *const G = @ptrCast(@alignCast(x));
-            const yg: *const G = @ptrCast(@alignCast(y));
-            @setEvalBranchQuota(100_000);
-            inline for (comptime planOf(G)) |e| {
-                const at = @offsetOf(G, e.name);
-                // An array the slot holds one item of (`margin-left` of four), item by item.
-                const F = @FieldType(G, e.name);
-                if (comptime e.list == null and @typeInfo(F) == .array) {
-                    const C = @typeInfo(F).array.child;
-                    for (0..@typeInfo(F).array.len) |i| {
-                        const item_at = at + i * @sizeOf(C);
-                        if (item_at >= offset and item_at < offset + size) {
-                            if (!Ops(C).mixes(&@field(xg.*, e.name)[i], &@field(yg.*, e.name)[i])) return false;
-                        }
-                    }
-                } else if (at >= offset and at < offset + size) {
-                    if (e.list) |l| {
-                        if (!smoothList(@typeInfo(@FieldType(G, l)).optional.child, @field(xg.*, e.name), @field(xg.*, l), @field(yg.*, e.name), @field(yg.*, l))) return false;
-                    } else {
-                        // `visibility` goes over as shown (CSS Display 4 §5);
-                        // `display` and `content-visibility` flip.
-                        if (F == css.Visibility) {
-                            // Mixed.
-                        } else if (F == css.ContentVisibility or F == css.Display) {
-                            if (!Ops(F).equal(&@field(xg.*, e.name), &@field(yg.*, e.name))) return false;
-                        } else if (!Ops(F).mixes(&@field(xg.*, e.name), &@field(yg.*, e.name))) return false;
-                    }
-                }
-            }
-            return true;
+            return smoothIn(@FieldType(Builder, @tagName(g)), @ptrCast(@alignCast(x)), @ptrCast(@alignCast(y)), offset, size);
         },
     }
+}
+
+fn smoothIn(comptime G: type, xg: *const G, yg: *const G, offset: usize, size: usize) bool {
+    @setEvalBranchQuota(100_000);
+    inline for (comptime planOf(G)) |e| {
+        const at = @offsetOf(G, e.name);
+        // An array the slot holds one item of (`margin-left` of four), item by item.
+        const F = @FieldType(G, e.name);
+        if (comptime nested(F)) {
+            // A struct of the group's the slot is in (an axis's rules
+            // in the gaps group, 1.42): its fields, as the slot's.
+            if (offset < at + @sizeOf(F) and offset + size > at) {
+                if (!smoothIn(F, &@field(xg.*, e.name), &@field(yg.*, e.name), offset -| at, size)) return false;
+            }
+        } else if (comptime e.list == null and @typeInfo(F) == .array) {
+            const C = @typeInfo(F).array.child;
+            for (0..@typeInfo(F).array.len) |i| {
+                const item_at = at + i * @sizeOf(C);
+                if (item_at >= offset and item_at < offset + size) {
+                    if (!Ops(C).mixes(&@field(xg.*, e.name)[i], &@field(yg.*, e.name)[i])) return false;
+                }
+            }
+        } else if (at >= offset and at < offset + size) {
+            if (e.list) |l| {
+                if (!smoothList(@typeInfo(@FieldType(G, l)).optional.child, @field(xg.*, e.name), @field(xg.*, l), @field(yg.*, e.name), @field(yg.*, l))) return false;
+            } else {
+                // `visibility` goes over as shown (CSS Display 4 §5);
+                // `display` and `content-visibility` flip.
+                if (F == css.Visibility) {
+                    // Mixed.
+                } else if (F == css.ContentVisibility or F == css.Display) {
+                    if (!Ops(F).equal(&@field(xg.*, e.name), &@field(yg.*, e.name))) return false;
+                } else if (!Ops(F).mixes(&@field(xg.*, e.name), &@field(yg.*, e.name))) return false;
+            }
+        }
+    }
+    return true;
 }
 
 /// Whether two lists are mixed item by item.
@@ -723,42 +743,147 @@ fn groupSize(group: Group) usize {
     };
 }
 
+/// Whether a field of a group is a struct of fields that properties of
+/// their own are slots in, each mixed, compared and copied as its own
+/// (an axis's rules in the gaps group, 1.42), not as one value.
+fn nested(comptime F: type) bool {
+    return F == css.GapRules;
+}
+
 /// The fields of a group at `offset`, `size` bytes of them, mixed.
 fn mixRange(group: Group, b: *Builder, x: *const anyopaque, y: *const anyopaque, offset: usize, size: usize, p: f64, foreign: bool) Error!bool {
     switch (group) {
         inline else => |g| {
-            const G = @FieldType(Builder, @tagName(g));
-            const out = &@field(b, @tagName(g));
-            const xg: *const G = @ptrCast(@alignCast(x));
-            const yg: *const G = @ptrCast(@alignCast(y));
-            var smooth_all = true;
-            @setEvalBranchQuota(100_000);
-            inline for (comptime planOf(G)) |e| {
-                const at = @offsetOf(G, e.name);
-                // An array the slot holds one item of (`margin-left` of four), item by item.
-                const F = @FieldType(G, e.name);
-                if (comptime e.list == null and @typeInfo(F) == .array) {
-                    const C = @typeInfo(F).array.child;
-                    for (0..@typeInfo(F).array.len) |i| {
-                        const item_at = at + i * @sizeOf(C);
-                        if (item_at >= offset and item_at < offset + size) {
-                            smooth_all = try mixField(C, b, &@field(out.*, e.name)[i], &@field(xg.*, e.name)[i], &@field(yg.*, e.name)[i], p) and smooth_all;
-                            if (foreign) try Ops(C).keepDeep(b, &@field(out.*, e.name)[i]);
-                        }
-                    }
-                } else if (at >= offset and at < offset + size) {
-                    if (e.list) |l| {
-                        smooth_all = try mixList(@typeInfo(@FieldType(G, l)).optional.child, b, &@field(out.*, e.name), &@field(out.*, l), @field(xg.*, e.name), @field(xg.*, l), @field(yg.*, e.name), @field(yg.*, l), p) and smooth_all;
-                        if (foreign) try keepList(@typeInfo(@typeInfo(@FieldType(G, l)).optional.child).pointer.child, b, @field(out.*, e.name), &@field(out.*, l));
-                    } else {
-                        smooth_all = try mixField(F, b, &@field(out.*, e.name), &@field(xg.*, e.name), &@field(yg.*, e.name), p) and smooth_all;
-                        if (foreign) try Ops(F).keepDeep(b, &@field(out.*, e.name));
-                    }
-                }
-            }
-            return smooth_all;
+            // Each group's in a frame of its own, not all in one (1.42's
+            // review).
+            return @call(.never_inline, mixIn, .{ @FieldType(Builder, @tagName(g)), b, &@field(b, @tagName(g)), @as(*const @FieldType(Builder, @tagName(g)), @ptrCast(@alignCast(x))), @as(*const @FieldType(Builder, @tagName(g)), @ptrCast(@alignCast(y))), offset, size, p, foreign });
         },
     }
+}
+
+fn mixIn(comptime G: type, b: *Builder, out: *G, xg: *const G, yg: *const G, offset: usize, size: usize, p: f64, foreign: bool) Error!bool {
+    var smooth_all = true;
+    @setEvalBranchQuota(100_000);
+    inline for (comptime planOf(G)) |e| {
+        const at = @offsetOf(G, e.name);
+        // An array the slot holds one item of (`margin-left` of four), item by item.
+        const F = @FieldType(G, e.name);
+        if (comptime nested(F)) {
+            // A struct of the group's the slot is in (an axis's rules
+            // in the gaps group, 1.42): its fields, as the slot's.
+            if (offset < at + @sizeOf(F) and offset + size > at) {
+                smooth_all = try mixIn(F, b, &@field(out.*, e.name), &@field(xg.*, e.name), &@field(yg.*, e.name), offset -| at, size, p, foreign) and smooth_all;
+            }
+        } else if (comptime e.list == null and @typeInfo(F) == .array) {
+            const C = @typeInfo(F).array.child;
+            for (0..@typeInfo(F).array.len) |i| {
+                const item_at = at + i * @sizeOf(C);
+                if (item_at >= offset and item_at < offset + size) {
+                    smooth_all = try mixField(C, b, &@field(out.*, e.name)[i], &@field(xg.*, e.name)[i], &@field(yg.*, e.name)[i], p) and smooth_all;
+                    if (comptime snapsWidth(G, e.name)) snapWidth(b, &@field(out.*, e.name)[i]);
+                    if (foreign) try Ops(C).keepDeep(b, &@field(out.*, e.name)[i]);
+                }
+            }
+        } else if (at >= offset and at < offset + size) {
+            if (e.list) |l| {
+                smooth_all = try mixList(@typeInfo(@FieldType(G, l)).optional.child, b, &@field(out.*, e.name), &@field(out.*, l), @field(xg.*, e.name), @field(xg.*, l), @field(yg.*, e.name), @field(yg.*, l), p) and smooth_all;
+                if (foreign) try keepList(@typeInfo(@typeInfo(@FieldType(G, l)).optional.child).pointer.child, b, @field(out.*, e.name), &@field(out.*, l));
+            } else {
+                smooth_all = try mixField(F, b, &@field(out.*, e.name), &@field(xg.*, e.name), &@field(yg.*, e.name), p) and smooth_all;
+                if (comptime snapsWidth(G, e.name)) snapWidth(b, &@field(out.*, e.name));
+                if (foreign) try Ops(F).keepDeep(b, &@field(out.*, e.name));
+            }
+        }
+    }
+    return smooth_all;
+}
+
+/// Whether a group's field is the width of a border, an outline or a
+/// rule: a whole number of pixels mixed too.
+fn snapsWidth(comptime G: type, comptime name: []const u8) bool {
+    return (G == css.Edges and std.mem.eql(u8, name, "border_width")) or
+        (G == css.Effects and std.mem.eql(u8, name, "outline_width")) or
+        (G == css.Columns and std.mem.eql(u8, name, "rule_width"));
+}
+
+/// A width mixed of two, down to a whole number of pixels as it is
+/// drawn, zoomed: Chrome 159's 2px half way from 1px to 4px, and 0px
+/// from 0px to 1px (1.42's review).
+fn snapWidth(b: *const Builder, v: *f32) void {
+    const z: f64 = if (b.zoom > 0) b.zoom else 1;
+    v.* = @floatCast(@max(0, @floor(@as(f64, v.*) * z + 1e-6)) / z);
+}
+
+fn isGapList(comptime T: type) bool {
+    return @hasField(T, "count") and @hasField(T, "items") and @hasField(T, "auto_at") and @hasField(T, "auto_count") and @typeInfo(T).@"struct".fields.len == 4;
+}
+
+/// Two lists of a gap rule's values (`css.GapList`) mixed as Chrome 159
+/// mixes them: lists of no `repeat(auto, ...)` each repeated to as many
+/// items as the least both counts divide, item by item; lists that both
+/// have one, as many values before it and after it, those pairwise and
+/// the two repeats' so repeated; any other two, or a value of two that
+/// are not mixed (a style), flipped half way. Widths are whole pixels.
+/// How two gap lists are mixed (`mixGapList`): the counts of the mixed
+/// list's values before its repeat, in it and after it; null where they
+/// flip.
+const GapShape = struct {
+    lead: usize,
+    repeat: usize,
+    trail: usize,
+
+    fn of(comptime T: type, x: *const T, y: *const T) ?GapShape {
+        if (x.items == null or y.items == null or x.count == 0 or y.count == 0) return null;
+        if ((x.auto_count == 0) != (y.auto_count == 0)) return null;
+        var shape: GapShape = undefined;
+        if (x.auto_count == 0) {
+            shape = .{ .lead = std.math.lcm(@as(usize, x.count), @as(usize, y.count)), .repeat = 0, .trail = 0 };
+        } else {
+            const x_trail = x.count -| x.auto_at -| x.auto_count;
+            if (x.auto_at != y.auto_at or x_trail != y.count -| y.auto_at -| y.auto_count) return null;
+            shape = .{ .lead = x.auto_at, .repeat = std.math.lcm(@as(usize, x.auto_count), @as(usize, y.auto_count)), .trail = x_trail };
+        }
+        if (shape.lead + shape.repeat + shape.trail > most_items) return null;
+        return shape;
+    }
+
+    /// The item of `list` the `i`th mixed value is of.
+    fn at(shape: GapShape, comptime T: type, list: *const T, i: usize) usize {
+        if (i < shape.lead) return if (list.auto_count == 0) i % list.count else i;
+        if (i < shape.lead + shape.repeat) return list.auto_at + (i - shape.lead) % list.auto_count;
+        return list.auto_at + list.auto_count + (i - shape.lead - shape.repeat);
+    }
+};
+
+fn gapListMixes(comptime T: type, x: *const T, y: *const T) bool {
+    const Item = @typeInfo(@typeInfo(@FieldType(T, "items")).optional.child).pointer.child;
+    const shape = GapShape.of(T, x, y) orelse return false;
+    for (0..shape.lead + shape.repeat + shape.trail) |i| {
+        if (!Ops(Item).mixes(&x.items.?[shape.at(T, x, i)], &y.items.?[shape.at(T, y, i)])) return false;
+    }
+    return true;
+}
+
+fn mixGapList(comptime T: type, b: *Builder, out: *T, x: *const T, y: *const T, p: f64) Error!bool {
+    const Item = @typeInfo(@typeInfo(@FieldType(T, "items")).optional.child).pointer.child;
+    flip: {
+        const shape = GapShape.of(T, x, y) orelse break :flip;
+        const n = shape.lead + shape.repeat + shape.trail;
+        var mixed: [most_items]Item = undefined;
+        for (0..n) |i| {
+            if (!try Ops(Item).mix(b, &mixed[i], &x.items.?[shape.at(T, x, i)], &y.items.?[shape.at(T, y, i)], p)) break :flip;
+            if (Item == f32) snapWidth(b, &mixed[i]);
+        }
+        out.* = .{
+            .count = @intCast(n),
+            .items = try computed.keepSlice(b, Item, mixed[0..n]),
+            .auto_at = if (shape.repeat > 0) @intCast(shape.lead) else 0,
+            .auto_count = @intCast(shape.repeat),
+        };
+        return true;
+    }
+    out.* = if (p < 0.5) x.* else y.*;
+    return false;
 }
 
 /// A field, the ones shown between two that are not shown mixed as CSS
@@ -782,39 +907,46 @@ fn mixField(comptime F: type, b: *Builder, out: *F, x: *const F, y: *const F, p:
 fn sameRange(group: Group, x: *const anyopaque, y: *const anyopaque, offset: usize, size: usize) bool {
     switch (group) {
         inline else => |g| {
-            const G = @FieldType(Builder, @tagName(g));
-            const xg: *const G = @ptrCast(@alignCast(x));
-            const yg: *const G = @ptrCast(@alignCast(y));
-            @setEvalBranchQuota(100_000);
-            inline for (comptime planOf(G)) |e| {
-                const at = @offsetOf(G, e.name);
-                // An array the slot holds one item of (`margin-left` of four), item by item.
-                const F = @FieldType(G, e.name);
-                if (comptime e.list == null and @typeInfo(F) == .array) {
-                    const C = @typeInfo(F).array.child;
-                    for (0..@typeInfo(F).array.len) |i| {
-                        const item_at = at + i * @sizeOf(C);
-                        if (item_at >= offset and item_at < offset + size) {
-                            if (!Ops(C).equal(&@field(xg.*, e.name)[i], &@field(yg.*, e.name)[i])) return false;
-                        }
-                    }
-                } else if (at >= offset and at < offset + size) {
-                    if (e.list) |l| {
-                        const n = @field(xg.*, e.name);
-                        if (n != @field(yg.*, e.name)) return false;
-                        const xs = @field(xg.*, l);
-                        const ys = @field(yg.*, l);
-                        if (xs != ys) {
-                            if (xs == null or ys == null) return false;
-                            const Item = @typeInfo(@typeInfo(@FieldType(G, l)).optional.child).pointer.child;
-                            for (xs.?[0..n], ys.?[0..n]) |*xi, *yi| if (!Ops(Item).equal(xi, yi)) return false;
-                        }
-                    } else if (!Ops(@FieldType(G, e.name)).equal(&@field(xg.*, e.name), &@field(yg.*, e.name))) return false;
-                }
-            }
-            return true;
+            return sameIn(@FieldType(Builder, @tagName(g)), @ptrCast(@alignCast(x)), @ptrCast(@alignCast(y)), offset, size);
         },
     }
+}
+
+fn sameIn(comptime G: type, xg: *const G, yg: *const G, offset: usize, size: usize) bool {
+    @setEvalBranchQuota(100_000);
+    inline for (comptime planOf(G)) |e| {
+        const at = @offsetOf(G, e.name);
+        // An array the slot holds one item of (`margin-left` of four), item by item.
+        const F = @FieldType(G, e.name);
+        if (comptime nested(F)) {
+            // A struct of the group's the slot is in (an axis's rules
+            // in the gaps group, 1.42): its fields, as the slot's.
+            if (offset < at + @sizeOf(F) and offset + size > at) {
+                if (!sameIn(F, &@field(xg.*, e.name), &@field(yg.*, e.name), offset -| at, size)) return false;
+            }
+        } else if (comptime e.list == null and @typeInfo(F) == .array) {
+            const C = @typeInfo(F).array.child;
+            for (0..@typeInfo(F).array.len) |i| {
+                const item_at = at + i * @sizeOf(C);
+                if (item_at >= offset and item_at < offset + size) {
+                    if (!Ops(C).equal(&@field(xg.*, e.name)[i], &@field(yg.*, e.name)[i])) return false;
+                }
+            }
+        } else if (at >= offset and at < offset + size) {
+            if (e.list) |l| {
+                const n = @field(xg.*, e.name);
+                if (n != @field(yg.*, e.name)) return false;
+                const xs = @field(xg.*, l);
+                const ys = @field(yg.*, l);
+                if (xs != ys) {
+                    if (xs == null or ys == null) return false;
+                    const Item = @typeInfo(@typeInfo(@FieldType(G, l)).optional.child).pointer.child;
+                    for (xs.?[0..n], ys.?[0..n]) |*xi, *yi| if (!Ops(Item).equal(xi, yi)) return false;
+                }
+            } else if (!Ops(@FieldType(G, e.name)).equal(&@field(xg.*, e.name), &@field(yg.*, e.name))) return false;
+        }
+    }
+    return true;
 }
 
 fn copyRange(group: Group, k: *Keeper, from: *const anyopaque, out: []align(8) u8, offset: usize, size: usize) Error!bool {
@@ -824,35 +956,45 @@ fn copyRange(group: Group, k: *Keeper, from: *const anyopaque, out: []align(8) u
             const src: *const G = @ptrCast(@alignCast(from));
             const dst: *G = @ptrCast(@alignCast(out.ptr));
             dst.* = src.*;
-            @setEvalBranchQuota(100_000);
-            inline for (comptime planOf(G)) |e| {
-                const at = @offsetOf(G, e.name);
-                // An array the slot holds one item of (`margin-left` of four), item by item.
-                const F = @FieldType(G, e.name);
-                if (comptime e.list == null and @typeInfo(F) == .array) {
-                    const C = @typeInfo(F).array.child;
-                    for (0..@typeInfo(F).array.len) |i| {
-                        const item_at = at + i * @sizeOf(C);
-                        if (item_at >= offset and item_at < offset + size) {
-                            if (!try Ops(C).copy(k, &@field(dst.*, e.name)[i])) return false;
-                        }
-                    }
-                } else if (at >= offset and at < offset + size) {
-                    if (e.list) |l| {
-                        const Item = @typeInfo(@typeInfo(@FieldType(G, l)).optional.child).pointer.child;
-                        if (@field(dst.*, l)) |items| {
-                            const n = @field(dst.*, e.name);
-                            const copied = try k.alloc(Item, @max(n, 1));
-                            @memcpy(copied[0..n], items[0..n]);
-                            for (copied[0..n]) |*item| if (!try Ops(Item).copy(k, item)) return false;
-                            @field(dst.*, l) = copied.ptr;
-                        }
-                    } else if (!try Ops(@FieldType(G, e.name)).copy(k, &@field(dst.*, e.name))) return false;
-                }
-            }
-            return true;
+            return copyIn(G, k, dst, offset, size);
         },
     }
+}
+
+fn copyIn(comptime G: type, k: *Keeper, dst: *G, offset: usize, size: usize) Error!bool {
+    @setEvalBranchQuota(100_000);
+    inline for (comptime planOf(G)) |e| {
+        const at = @offsetOf(G, e.name);
+        // An array the slot holds one item of (`margin-left` of four), item by item.
+        const F = @FieldType(G, e.name);
+        if (comptime nested(F)) {
+            // A struct of the group's the slot is in (an axis's rules
+            // in the gaps group, 1.42): its fields, as the slot's.
+            if (offset < at + @sizeOf(F) and offset + size > at) {
+                if (!try copyIn(F, k, &@field(dst.*, e.name), offset -| at, size)) return false;
+            }
+        } else if (comptime e.list == null and @typeInfo(F) == .array) {
+            const C = @typeInfo(F).array.child;
+            for (0..@typeInfo(F).array.len) |i| {
+                const item_at = at + i * @sizeOf(C);
+                if (item_at >= offset and item_at < offset + size) {
+                    if (!try Ops(C).copy(k, &@field(dst.*, e.name)[i])) return false;
+                }
+            }
+        } else if (at >= offset and at < offset + size) {
+            if (e.list) |l| {
+                const Item = @typeInfo(@typeInfo(@FieldType(G, l)).optional.child).pointer.child;
+                if (@field(dst.*, l)) |items| {
+                    const n = @field(dst.*, e.name);
+                    const copied = try k.alloc(Item, @max(n, 1));
+                    @memcpy(copied[0..n], items[0..n]);
+                    for (copied[0..n]) |*item| if (!try Ops(Item).copy(k, item)) return false;
+                    @field(dst.*, l) = copied.ptr;
+                }
+            } else if (!try Ops(@FieldType(G, e.name)).copy(k, &@field(dst.*, e.name))) return false;
+        }
+    }
+    return true;
 }
 
 // --- composed (animation-composition) --------------------------------------------------
@@ -875,30 +1017,37 @@ pub fn compose(b: *Builder, property: properties.Id, under: Value, accumulate: b
 fn composeRange(group: Group, b: *Builder, under: *const anyopaque, offset: usize, size: usize, accumulate: bool) Error!void {
     switch (group) {
         inline else => |g| {
-            const G = @FieldType(Builder, @tagName(g));
-            const out = &@field(b, @tagName(g));
-            const ug: *const G = @ptrCast(@alignCast(under));
-            @setEvalBranchQuota(100_000);
-            inline for (comptime planOf(G)) |e| {
-                const at = @offsetOf(G, e.name);
-                const F = @FieldType(G, e.name);
-                if (comptime e.list == null and @typeInfo(F) == .array) {
-                    const C = @typeInfo(F).array.child;
-                    for (0..@typeInfo(F).array.len) |i| {
-                        const item_at = at + i * @sizeOf(C);
-                        if (item_at >= offset and item_at < offset + size) {
-                            _ = try Ops(C).add(b, &@field(out.*, e.name)[i], &@field(ug.*, e.name)[i], accumulate);
-                        }
-                    }
-                } else if (at >= offset and at < offset + size) {
-                    if (e.list) |l| {
-                        try composeList(@typeInfo(@FieldType(G, l)).optional.child, b, &@field(out.*, e.name), &@field(out.*, l), @field(ug.*, e.name), @field(ug.*, l), accumulate);
-                    } else {
-                        _ = try Ops(F).add(b, &@field(out.*, e.name), &@field(ug.*, e.name), accumulate);
-                    }
+            return @call(.never_inline, composeIn, .{ @FieldType(Builder, @tagName(g)), b, &@field(b, @tagName(g)), @as(*const @FieldType(Builder, @tagName(g)), @ptrCast(@alignCast(under))), offset, size, accumulate });
+        },
+    }
+}
+
+fn composeIn(comptime G: type, b: *Builder, out: *G, ug: *const G, offset: usize, size: usize, accumulate: bool) Error!void {
+    @setEvalBranchQuota(100_000);
+    inline for (comptime planOf(G)) |e| {
+        const at = @offsetOf(G, e.name);
+        const F = @FieldType(G, e.name);
+        if (comptime nested(F)) {
+            // A struct of the group's the slot is in (an axis's rules
+            // in the gaps group, 1.42): its fields, as the slot's.
+            if (offset < at + @sizeOf(F) and offset + size > at) {
+                try composeIn(F, b, &@field(out.*, e.name), &@field(ug.*, e.name), offset -| at, size, accumulate);
+            }
+        } else if (comptime e.list == null and @typeInfo(F) == .array) {
+            const C = @typeInfo(F).array.child;
+            for (0..@typeInfo(F).array.len) |i| {
+                const item_at = at + i * @sizeOf(C);
+                if (item_at >= offset and item_at < offset + size) {
+                    _ = try Ops(C).add(b, &@field(out.*, e.name)[i], &@field(ug.*, e.name)[i], accumulate);
                 }
             }
-        },
+        } else if (at >= offset and at < offset + size) {
+            if (e.list) |l| {
+                try composeList(@typeInfo(@FieldType(G, l)).optional.child, b, &@field(out.*, e.name), &@field(out.*, l), @field(ug.*, e.name), @field(ug.*, l), accumulate);
+            } else {
+                _ = try Ops(F).add(b, &@field(out.*, e.name), &@field(ug.*, e.name), accumulate);
+            }
+        }
     }
 }
 

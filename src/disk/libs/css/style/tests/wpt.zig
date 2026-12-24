@@ -661,7 +661,8 @@ fn checkValid(arena: std.mem.Allocator, property: properties.Id, value: []const 
     defer declared.deinit();
     if (!declared.ok) return .{ .outcome = .invalid };
     var buffer: [4096]u8 = undefined;
-    const p = properties.get(property);
+    // An alias of a shorthand (`grid-gap`) as the shorthand it is of.
+    const p = properties.get(canonical(property));
     const shorthand = p.isShorthand() and declared.out.len > 1 or (p.isShorthand() and !std.mem.eql(u8, p.name, properties.get(declared.out.items()[0].property).name));
     if (!shorthand) {
         const got = declared.written(0, &buffer);

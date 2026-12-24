@@ -231,6 +231,15 @@ pub const Keyframe = struct {
     block: Block,
 };
 
+/// A `@position-try` rule read (1.42): its name and the declarations it
+/// keeps (`positionTry`).
+pub const PositionTryRule = struct {
+    name: []const u8,
+    layer: u32 = none,
+    condition: u32 = none,
+    block: Block = .{},
+};
+
 pub const KeptKind = enum(u8) {
     font_face,
     counter_style,
@@ -240,6 +249,21 @@ pub const KeptKind = enum(u8) {
     font_palette_values,
     view_transition,
 };
+
+/// Whether `@position-try` keeps a declaration of the property (1.42).
+pub fn positionTryKeeps(name: []const u8) bool {
+    const kept = [_][]const u8{
+        "top",                "right",             "bottom",              "left",               "inset",            "inset-block",
+        "inset-inline",       "inset-block-start", "inset-block-end",     "inset-inline-start", "inset-inline-end", "margin",
+        "margin-top",         "margin-right",      "margin-bottom",       "margin-left",        "margin-block",     "margin-inline",
+        "margin-block-start", "margin-block-end",  "margin-inline-start", "margin-inline-end",  "width",            "height",
+        "min-width",          "min-height",        "max-width",           "max-height",         "inline-size",      "block-size",
+        "min-inline-size",    "min-block-size",    "max-inline-size",     "max-block-size",     "align-self",       "justify-self",
+        "place-self",         "position-anchor",   "position-area",
+    };
+    for (kept) |k| if (std.ascii.eqlIgnoreCase(name, k)) return true;
+    return false;
+}
 
 /// A keyframe selector's offsets, into `out`; null where one does not
 /// read.
@@ -326,6 +350,8 @@ pub const Sheet = struct {
     /// Its `@keyframes` rules, read (1.17).
     keyframes: List(KeyframesRule) = .{},
     keyframe_list: List(Keyframe) = .{},
+    /// Its `@position-try` rules, read (1.42).
+    position_tries: List(PositionTryRule) = .{},
     /// The sheet's own media (`CSSA_Media`); null for all.
     queries: ?*media.MediaList = null,
     /// Selector lists the sheet made itself: `&` for declarations after
@@ -367,6 +393,7 @@ pub const Sheet = struct {
         sheet.kept.deinit(m);
         sheet.keyframes.deinit(m);
         sheet.keyframe_list.deinit(m);
+        sheet.position_tries.deinit(m);
         sheet.synthetic.deinit(m);
         m.free(u8, sheet.address);
         sheet.declared.deinit();
@@ -710,7 +737,7 @@ const Reader = struct {
     noinline fn atRulePrelude(r: *Reader, item: syntax.Item, context: Context) Error!?Context {
         const n = r.name(item);
         const block = item.block;
-        const Known = enum { media, supports, layer, scope, container, starting_style, property, font_face, counter_style, keyframes, page, font_feature_values, font_palette_values, view_transition };
+        const Known = enum { media, supports, layer, scope, container, starting_style, property, font_face, counter_style, keyframes, page, font_feature_values, font_palette_values, view_transition, position_try };
         var name_buffer: [32]u8 = undefined;
         const known = std.meta.stringToEnum(Known, lowerName(n, &name_buffer)) orelse blk: {
             if (std.ascii.eqlIgnoreCase(n, "-webkit-keyframes")) break :blk Known.keyframes;
@@ -763,6 +790,10 @@ const Reader = struct {
             },
             .property => {
                 if (context.parent == null) try r.property(item);
+                return null;
+            },
+            .position_try => {
+                if (context.parent == null) if (block) |b| try r.positionTry(item, b, context);
                 return null;
             },
             else => {
@@ -836,6 +867,37 @@ const Reader = struct {
         }
         rule.count = @intCast(r.sheet.keyframe_list.len - rule.first);
         if (!r.sheet.keyframes.append(m, rule)) return error.OutOfMemory;
+    }
+
+    /// A `@position-try` rule (CSS Anchor Positioning 1 §5.1), as Chrome
+    /// 159 reads it: a `<dashed-ident>` alone for its name, its block's
+    /// declarations of the insets, the margins, the sizes, the
+    /// self-alignment, `position-anchor` and `position-area` - their
+    /// shorthands and logical ones too -, none `!important`; every other
+    /// declaration, custom properties and nested rules dropped.
+    fn positionTry(r: *Reader, item: syntax.Item, block: u32, context: Context) Error!void {
+        const m = r.memory();
+        const text = r.values();
+        var cursor = syntax.Cursor.of(text, item.prelude);
+        cursor.skipWhitespace();
+        if (cursor.done() or cursor.kind() != .ident) return;
+        const rule_name = text.string(cursor.value().value);
+        if (!std.mem.startsWith(u8, rule_name, "--")) return;
+        cursor.skip();
+        cursor.skipWhitespace();
+        if (!cursor.done()) return;
+        var items: List(syntax.Item) = .{};
+        defer items.deinit(m);
+        try syntax.blockContents(m, text, syntax.inside(text, block), &items);
+        var declarations: List(syntax.Item) = .{};
+        defer declarations.deinit(m);
+        for (items.items()) |d| {
+            if (d.kind != .declaration or d.important) continue;
+            if (!positionTryKeeps(text.string(d.name))) continue;
+            if (!declarations.append(m, d)) return error.OutOfMemory;
+        }
+        const read = try r.sheet.declared.readBlock(declarations.items());
+        if (!r.sheet.position_tries.append(m, .{ .name = rule_name, .layer = context.layer, .condition = context.condition, .block = read })) return error.OutOfMemory;
     }
 
     fn addCondition(r: *Reader, condition: Condition) Error!u32 {
@@ -1235,7 +1297,7 @@ pub fn parseDeclarations(m: Memory, text: []const u8) Error!*Declarations {
     d.declared.values = try syntax.read(m, d.declared.text, .{});
     var items: List(syntax.Item) = .{};
     defer items.deinit(m);
-    try syntax.blockContents(m, &d.declared.values, d.declared.values.all(), &items);
+    try syntax.declarationList(m, &d.declared.values, d.declared.values.all(), &items);
     d.block = try d.declared.readBlock(items.items());
     return d;
 }

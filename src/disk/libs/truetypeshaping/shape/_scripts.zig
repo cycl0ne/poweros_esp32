@@ -82,6 +82,38 @@ pub fn tagsOf(script: u32) Tags {
     return .{ .first = script | 0x2000_0000 };
 }
 
+/// The scripts written from right to left, by their four letters: those
+/// HarfBuzz 10 has so (`hb_script_get_horizontal_direction`).
+const leftward = [_]u32{
+    tag("Arab"), tag("Hebr"), tag("Syrc"), tag("Thaa"), tag("Cprt"), tag("Khar"), tag("Phnx"), tag("Nkoo"),
+    tag("Lydi"), tag("Avst"), tag("Armi"), tag("Phli"), tag("Prti"), tag("Sarb"), tag("Orkh"), tag("Samr"),
+    tag("Mand"), tag("Merc"), tag("Mero"), tag("Mani"), tag("Mend"), tag("Nbat"), tag("Narb"), tag("Palm"),
+    tag("Phlp"), tag("Hatr"), tag("Adlm"), tag("Rohg"), tag("Sogo"), tag("Sogd"), tag("Elym"), tag("Chrs"),
+    tag("Yezi"), tag("Ougr"), tag("Gara"),
+};
+
+/// The scripts written either way, which HarfBuzz shapes in the
+/// direction asked (`HB_DIRECTION_INVALID`).
+const either_way = [_]u32{ tag("Hung"), tag("Ital"), tag("Runr"), tag("Tfng") };
+
+/// Whether `script` is written from left to right - every script but
+/// those written from right to left and those written either way, and
+/// the three of no writing system's: a stretch of spaces, digits or
+/// marks alone is shaped in the direction asked (Chrome: a hamza above
+/// a no-break space in a run read from right to left sits on it). A
+/// stretch of it in a text read from right to left is shaped as it is
+/// written (`_text.shapeText`).
+pub fn writtenForward(script: u32) bool {
+    if (script == common or script == inherited or script == unicode.SCRIPT_UNKNOWN) return false;
+    for (leftward) |one| {
+        if (one == script) return false;
+    }
+    for (either_way) |one| {
+        if (one == script) return false;
+    }
+    return true;
+}
+
 /// The characters a text does not show by itself: `.{ first, last }`,
 /// sorted.
 const ignorable = [_][2]u32{
@@ -131,6 +163,29 @@ pub fn flagsOf(char: u32) u8 {
         else => 0,
     };
     return _buffer.ITEM_IGNORABLE | more;
+}
+
+/// Whether `script` is written from right to left (`leftward`): a
+/// stretch of it in a text read from left to right - an override's
+/// Hebrew - is shaped as it is written (`_text.shapeText`), as HarfBuzz
+/// shapes it.
+pub fn writtenBackward(script: u32) bool {
+    for (leftward) |one| {
+        if (one == script) return true;
+    }
+    return false;
+}
+
+/// Whether `char` goes on the character before it as one with it where
+/// a text is turned round (`_text.turnedInto`): as
+/// HarfBuzz has a continuation - a mark of any kind, the zero width
+/// joiner, a skin tone, a tag, the halfwidth sound marks of kana
+/// (`hb_set_unicode_props`).
+pub fn continues(unicode_base: *UnicodeBase, char: u32) bool {
+    return switch (char) {
+        0x200D, 0x1F3FB...0x1F3FF, 0xFF9E...0xFF9F, 0xE0020...0xE007F => true,
+        else => char >= 0x0300 and unicode_base.CharClass(char) == .mark,
+    };
 }
 
 /// Whether `char` selects a form of the character before it.

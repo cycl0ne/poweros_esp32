@@ -120,10 +120,15 @@ test "down a column a colon in a span of its own is shaped after the ideograph b
 test "down a column the texts of one face are shaped together, those of another orientation apart" {
     var down: Down = .{};
     var out: [8]Sides = undefined;
-    try testing.expectEqual(@as(usize, 3), try sidesOf(down.fonts(), "vertical-rl", "AV<span>A</span>VA", &out));
+    // Turned sideways, together, as across.
+    try testing.expectEqual(@as(usize, 3), try sidesOf(down.fonts(), "sideways-rl", "AV<span>A</span>VA", &out));
     try testing.expectEqualSlices(u8, &.{ 0, 3 }, &out[0].around);
     try testing.expectEqualSlices(u8, &.{ 2, 2 }, &out[1].around);
     try testing.expectEqualSlices(u8, &.{ 3, 0 }, &out[2].around);
+    // Of `text-orientation: mixed`, each by itself, as Chrome 159 shapes
+    // each inline box's text there (`Content.shapedAlone`, 1.72).
+    try testing.expectEqual(@as(usize, 3), try sidesOf(down.fonts(), "vertical-rl", "AV<span>A</span>VA", &out));
+    for (out[0..3]) |s| try testing.expectEqualSlices(u8, &.{ 0, 0 }, &s.around);
     // Set upright, the span's text is of another orientation.
     try testing.expectEqual(@as(usize, 3), try sidesOf(down.fonts(), "vertical-rl", "AV<span style=\"text-orientation: upright\">A</span>VA", &out));
     for (out[0..3]) |s| try testing.expectEqualSlices(u8, &.{ 0, 0 }, &s.around);
@@ -139,8 +144,13 @@ test "down a column Mongolian letters join across a span in another face" {
     try testing.expectEqualSlices(bool, &.{ true, true }, &out[1].joins);
     try testing.expectEqualSlices(bool, &.{ true, false }, &out[2].joins);
     for (out[0..3]) |s| try testing.expectEqualSlices(u8, &.{ 0, 0 }, &s.around);
-    // In one face, shaped with the letters around it.
+    // In one face the same down a column of `text-orientation: mixed`,
+    // shaped by itself (`Content.shapedAlone`, 1.72); turned sideways,
+    // shaped with the letters around it.
     try testing.expectEqual(@as(usize, 3), try sidesOf(down.fonts(), "vertical-lr", "\u{1828}<span>\u{1828}</span>\u{1828}", &out));
+    try testing.expectEqualSlices(u8, &.{ 0, 0 }, &out[1].around);
+    try testing.expectEqualSlices(bool, &.{ true, true }, &out[1].joins);
+    try testing.expectEqual(@as(usize, 3), try sidesOf(down.fonts(), "sideways-lr", "\u{1828}<span>\u{1828}</span>\u{1828}", &out));
     try testing.expectEqualSlices(u8, &.{ 3, 3 }, &out[1].around);
 }
 

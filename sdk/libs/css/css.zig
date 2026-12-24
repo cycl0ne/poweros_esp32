@@ -1297,6 +1297,28 @@ pub const Edges = extern struct {
 pub const Position = extern struct {
     /// `top`, `right`, `bottom`, `left`: auto or a length-percentage.
     inset: [4]Size = .{ .{}, .{}, .{}, .{} },
+    /// `anchor-name`: the names its box is an anchor by. Since 1.42.
+    anchor_name: AnchorNames = .{},
+    /// `position-anchor`. Since 1.42.
+    position_anchor: PositionAnchor = .{},
+    /// `anchor-scope`: the names its subtree's anchors are limited to.
+    /// Since 1.42.
+    anchor_scope: AnchorScope = .{},
+    /// `position-area`. Since 1.42.
+    position_area: PositionArea = .{},
+    /// `position-visibility`. Since 1.42.
+    position_visibility: PositionVisibility = .{},
+    /// What `anchor()` and `anchor-size()` reach in its other fields: a bit
+    /// per side of `inset` (`1 << side`), and for `anchor-size()` in a
+    /// size or margin `CSS_ANCHORED_SIZE`/`CSS_ANCHORED_MARGIN`. 0 where
+    /// none does: the layout then needs no anchor to lay the box out.
+    /// Since 1.42.
+    anchored: u8 = 0,
+    /// How many options `position-try-fallbacks` gives - 0 for `none` -,
+    /// which `StylePositionTry` answers the styles of. Since 1.42.
+    try_count: u32 = 0,
+    /// `position-try-order`. Since 1.42.
+    try_order: PositionTryOrder = .normal,
 };
 
 /// A background layer's picture (1.6): its address as written, read
@@ -1673,6 +1695,18 @@ pub const ShapeOutside = extern struct {
 /// else. Since 1.41.
 pub const BaselineSource = enum(u8) { auto, first, last };
 
+/// `initial-letter` (CSS Inline 3 §7.2) on a `::first-letter` - the
+/// only box Chrome 159 makes an initial letter of -: `normal` (`size`
+/// 0), or how many lines tall the letter is and how many it sinks -
+/// `sink` as given, the size's whole part for `drop` (or none given), 1
+/// for `raise`; the keyword kept as written, `given` where the sink was
+/// a number (`3 3` is written back so, not `3`). Since 1.42.
+pub const InitialLetter = extern struct {
+    size: f32 = 0,
+    sink: u32 = 0,
+    sink_keyword: enum(u8) { none, drop, raise, given } = .none,
+};
+
 /// What the boxes are laid out by beyond the flow of blocks and lines:
 /// positioning, floats, tables, flex boxes and their alignment, what
 /// overflows and scrolls, shapes floats wrap around. Not inherited, but
@@ -1788,6 +1822,8 @@ pub const Layout = extern struct {
     text_box_trim: TextBoxTrim = .none,
     /// `baseline-source`. Not inherited. Since 1.41.
     baseline_source: BaselineSource = .auto,
+    /// `initial-letter`. Not inherited. Since 1.42.
+    initial_letter: InitialLetter = .{},
 
     /// `-webkit-box-pack` (1.28): `start` and `end` the box's own start
     /// and end along it - reversed with it -; `justify` the room shared
@@ -2148,6 +2184,20 @@ pub const Effects = extern struct {
     transform_style: TransformStyle = .flat,
     /// `backface-visibility`: whether the box shows when it is turned away.
     backface_visibility: BackfaceVisibility = .visible,
+    /// `clip`. Not inherited. Since 1.42.
+    clip: ClipRect = .{},
+};
+
+/// `clip` (CSS 2 §11.1.2, CSS Masking 1 §8): `auto`, or the rectangle an
+/// absolutely positioned box and what it holds are clipped to - top and
+/// bottom from the border box's top, right and left from its left, in
+/// pixels -, an edge `auto` where its flag is set (the border box's
+/// own). Since 1.42.
+pub const ClipRect = extern struct {
+    auto: bool = true,
+    /// Top, right, bottom, left.
+    edge_auto: [4]bool = .{ false, false, false, false },
+    edges: [4]f32 = .{ 0, 0, 0, 0 },
 };
 
 /// `perspective`'s value (since 1.20). A length under a pixel is used as
@@ -2493,6 +2543,11 @@ pub const Containment = extern struct {
     /// again once the container is laid out
     /// (`ElementFlags.container_laid`), and whenever its size changes.
     queried: bool = false,
+    /// `container-type`'s `anchored`, alone or with `size` or
+    /// `inline-size` (`container_type`): `@container anchored()` asks
+    /// it which of its `position-try-fallbacks` it was laid out by.
+    /// Since 1.42.
+    container_anchored: bool = false,
 };
 
 // --- columns and breaks (1.16) ---------------------------------------------------------
@@ -2523,7 +2578,9 @@ pub const Columns = extern struct {
     width: f32 = 0,
     /// `column-rule-width`, in pixels - 0 where its style is `none` or
     /// `hidden` -, `-style` and `-color` (`currentcolor` the element's
-    /// colour): the rule between two columns.
+    /// colour): the rule between two columns. Since 1.42 the first
+    /// value of each list `Gaps.column` keeps, so a reader older than
+    /// 1.42 draws a multi-column container's rules as before.
     rule_width: f32 = 3,
     rule_style: BorderStyle = .none,
     rule_color: Colour = .{ .current = true },
@@ -2558,6 +2615,74 @@ pub const Columns = extern struct {
 
 /// `column-wrap`: see `Columns.wrap`. Since 1.34.
 pub const ColumnWrap = enum(u8) { auto, nowrap, wrap };
+
+// --- gap decorations (1.42) ----------------------------------------------------------
+
+/// A list of one of a gap rule's values, as `column-rule-width`,
+/// `-style` and `-color` and their `row-` forms keep it: `repeat(n, ...)`
+/// written out, then `items[auto_at .. auto_at + auto_count]` the
+/// values of `repeat(auto, ...)` - 0 for none -, the gaps before it
+/// taking the values before it in turn and those after it the values
+/// after it, counted from the end; past a list with no `auto` the
+/// list again from its start. Since 1.42.
+pub fn GapList(comptime T: type) type {
+    return extern struct {
+        count: u32 = 0,
+        items: ?[*]const T = null,
+        auto_at: u32 = 0,
+        auto_count: u32 = 0,
+    };
+}
+
+/// `column-rule-break` and `row-rule-break`: where a rule is broken -
+/// `normal` at the crossings with the other axis's gaps where items are
+/// on both sides, `none` never, `intersection` at every crossing. Since
+/// 1.42.
+pub const RuleBreak = enum(u8) { normal, none, intersection };
+
+/// An inset of a rule's end: `overlap-join` (the rule taken to the far
+/// side of the crossing gap), or a length-percentage of the crossing
+/// gap's width. Since 1.42.
+pub const RuleInset = extern struct {
+    overlap_join: bool = false,
+    value: LengthPercentage = .{},
+};
+
+/// `column-rule-visibility-items` and `row-rule-visibility-items`:
+/// which stretches of a gap get a rule - all (`normal` and `all`),
+/// only those with items on both sides (`between`), or with an item on
+/// one side at least (`around`). Since 1.42.
+pub const RuleVisibility = enum(u8) { normal, all, around, between };
+
+/// `rule-overlap`: which axis's rules are drawn over the other's where
+/// they cross. Since 1.42.
+pub const RuleOverlap = enum(u8) { row_over_column, column_over_row };
+
+/// The rules of one axis's gaps: between columns (`Gaps.column`) or
+/// rows (`Gaps.row`). Since 1.42.
+pub const GapRules = extern struct {
+    /// In CSS pixels, each as written: not 0 where the style is `none`.
+    widths: GapList(f32) = .{},
+    styles: GapList(BorderStyle) = .{},
+    colours: GapList(Colour) = .{},
+    rule_break: RuleBreak = .normal,
+    /// The ends' insets where a rule meets the container's edge (`cap`)
+    /// and where it meets a crossing gap (`junction`); start then end.
+    cap: [2]RuleInset = .{ .{}, .{} },
+    junction: [2]RuleInset = .{ .{}, .{} },
+    visibility: RuleVisibility = .normal,
+};
+
+/// What is drawn in the gaps of a grid, flex or multi-column
+/// container. Not inherited. Since 1.42.
+pub const Gaps = extern struct {
+    column: GapRules = .{},
+    row: GapRules = .{},
+    overlap: RuleOverlap = .row_over_column,
+};
+
+/// The gaps of a style that draws none. Since 1.42.
+pub const no_gaps = Gaps{};
 
 // --- animations and transitions (1.17) ------------------------------------------------
 
@@ -2773,6 +2898,8 @@ pub const Style = extern struct {
     columns: *const Columns = &no_columns,
     /// Since 1.17.
     animations: *const Animations = &no_animations,
+    /// Since 1.42.
+    gaps: *const Gaps = &no_gaps,
 };
 
 /// The effects group's initial values: what a style a program makes of
@@ -2900,6 +3027,171 @@ pub const FontFace = extern struct {
     /// `size-adjust`: the outlines and measures scaled, 1 for 100%.
     size_adjust: f32 = 1,
 };
+
+// --- anchor positioning (1.42) --------------------------------------------------------
+
+/// A list of `<dashed-ident>`s as `anchor-name` and `anchor-scope` keep
+/// them, each with its leading `--`. Since 1.42.
+pub const AnchorNames = extern struct {
+    count: u32 = 0,
+    names: ?[*]const [*:0]const u8 = null,
+};
+
+/// `position-anchor`: the box an absolutely positioned box's `anchor()`,
+/// `anchor-size()` and `position-area` are of where they name none.
+/// `normal` is `auto` for a box with `position-area` or a popover's
+/// implicit anchor, else `none`. Since 1.42.
+pub const PositionAnchorKind = enum(u8) { normal, auto, none, name };
+pub const PositionAnchor = extern struct {
+    kind: PositionAnchorKind = .normal,
+    /// The `<dashed-ident>` for `name`.
+    name: ?[*:0]const u8 = null,
+};
+
+/// `anchor-scope`: `none`, `all`, or the names in `names`. Since 1.42.
+pub const AnchorScope = extern struct {
+    all: bool = false,
+    names: AnchorNames = .{},
+};
+
+/// One `position-area` keyword (CSS Anchor Positioning 1 §3.1.1), as
+/// Chrome 159 computes it: each axis's keyword kept, the physical,
+/// logical, `self-` and `span-` forms apart. `none` is the absence of a
+/// keyword: a second one left out, or `position-area: none` for both.
+/// Since 1.42.
+pub const AreaKeyword = enum(u8) {
+    none,
+    center,
+    span_all,
+    // the horizontal axis
+    left,
+    right,
+    span_left,
+    span_right,
+    x_start,
+    x_end,
+    span_x_start,
+    span_x_end,
+    self_x_start,
+    self_x_end,
+    span_self_x_start,
+    span_self_x_end,
+    // the vertical axis
+    top,
+    bottom,
+    span_top,
+    span_bottom,
+    y_start,
+    y_end,
+    span_y_start,
+    span_y_end,
+    self_y_start,
+    self_y_end,
+    span_self_y_start,
+    span_self_y_end,
+    // the logical axes
+    block_start,
+    block_end,
+    span_block_start,
+    span_block_end,
+    inline_start,
+    inline_end,
+    span_inline_start,
+    span_inline_end,
+    self_block_start,
+    self_block_end,
+    span_self_block_start,
+    span_self_block_end,
+    self_inline_start,
+    self_inline_end,
+    span_self_inline_start,
+    span_self_inline_end,
+    // the axis the other keyword leaves
+    start,
+    end,
+    span_start,
+    span_end,
+    self_start,
+    self_end,
+    span_self_start,
+    span_self_end,
+};
+
+/// `position-area`: its two keywords as Chrome 159 computes and writes
+/// them back - a horizontal keyword before a vertical one, a block one
+/// before an inline one, a pair of `block-*` and `inline-*` keywords as
+/// `start`/`end` ones (block first), two alike as one, `span-all`
+/// beside a keyword of an axis left out -; `first` `none` for
+/// `position-area: none`. A keyword alone of one axis spans all of the
+/// other; `start`, `end`, `self-start`, `self-end` and their `span-`
+/// forms alone stand for both axes, and beside `span-all` or `center`
+/// are the block axis's where they come first. Since 1.42.
+pub const PositionArea = extern struct {
+    first: AreaKeyword = .none,
+    second: AreaKeyword = .none,
+};
+
+/// `position-visibility`: `always` (all false), or when the box is not
+/// drawn. Since 1.42.
+pub const PositionVisibility = extern struct {
+    /// `anchors-visible` (written by Chrome 159 as `anchor-visible`, the
+    /// initial value): not drawn while its default anchor is clipped away
+    /// or hidden.
+    anchors_visible: bool = true,
+    /// `no-overflow`: not drawn while it overflows its inset-modified
+    /// containing block.
+    no_overflow: bool = false,
+    /// `anchor-valid`: not drawn while its default anchor is not found,
+    /// where its `anchor()`, `anchor-size()`, `position-area` or
+    /// `anchor-center` ask for the default anchor (Chrome 159).
+    anchor_valid: bool = false,
+};
+
+/// `Position.anchored`'s bits beyond the four insets'. Since 1.42.
+pub const CSS_ANCHORED_SIZE: u8 = 1 << 4;
+pub const CSS_ANCHORED_MARGIN: u8 = 1 << 5;
+
+/// What an `anchor()` asks: the side (a percentage of the way from the
+/// start, `inside`/`outside` and the logical sides worked out by the
+/// library against `AnchorQuery.axis`'s writing mode), or what
+/// `anchor-size()` asks. Since 1.42.
+pub const AnchorAsk = extern struct {
+    kind: enum(u8) { side, size } = .side,
+    /// For a side: 0 the anchor's start edge on the inset's axis, 100 its
+    /// end, 50 `center`, a percentage as written.
+    percent: f32 = 0,
+    /// For a size: the anchor's width (false) or its height (true), the
+    /// logical sizes worked out against the box's writing mode.
+    vertical: bool = false,
+};
+
+/// The layout's answer to a calculation's anchor queries (`CalcValueWith`):
+/// `function` gives the position on the inset's axis, in CSS pixels from
+/// the containing block's start edge, or the size the ask names; null for
+/// no such anchor (none of that name in scope, laid out after the box, or
+/// not acceptable to it). `axis` is the inset's: 0 horizontal, 1
+/// vertical; `rtl` and `vertical_lr` the box's writing mode, which
+/// `start`/`end`/`self-*` and `inside`/`outside` are read by. Since 1.42.
+pub const AnchorQuery = extern struct {
+    function: *const fn (context: ?*anyopaque, name: ?[*:0]const u8, ask: *const AnchorAsk) callconv(.c) ?*const f32,
+    context: ?*anyopaque = null,
+    axis: u8 = 0,
+    /// Which inset it is for: 0 top, 1 right, 2 bottom, 3 left - what
+    /// `inside` and `outside` turn on; 4 for a size or margin.
+    side: u8 = 4,
+    rtl: bool = false,
+    vertical_lr: bool = false,
+};
+
+/// A `try-tactic` of `position-try-fallbacks`, a bit each. Since 1.42.
+pub const CSS_TRY_FLIP_BLOCK: u8 = 1 << 0;
+pub const CSS_TRY_FLIP_INLINE: u8 = 1 << 1;
+pub const CSS_TRY_FLIP_START: u8 = 1 << 2;
+pub const CSS_TRY_FLIP_X: u8 = 1 << 3;
+pub const CSS_TRY_FLIP_Y: u8 = 1 << 4;
+
+/// `position-try-order`. Since 1.42.
+pub const PositionTryOrder = enum(u8) { normal, most_width, most_height, most_block_size, most_inline_size };
 
 // --- counter styles (1.41) ---------------------------------------------------------------
 

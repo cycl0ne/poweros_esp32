@@ -954,6 +954,16 @@ pub const Styler = struct {
         /// the cascade cannot tell. Without it, or false, the styles are
         /// those `counters.zig` knows its own.
         counterStyle: ?*const fn (context: *anyopaque, cascade: *css.Cascade, name: [*:0]const u8, found: *?*const css.CounterStyle) bool = null,
+        /// A calculation worked out as `calc` does, its anchor functions
+        /// asked of `query` (css.library 1.42's `CalcValueWith`, since
+        /// 1.72): NaN where one without a fallback finds no anchor.
+        /// Without it, every anchor function is invalid.
+        calcWith: ?*const fn (context: *anyopaque, calc: *const css.Calc, basis: f32, query: *const css.AnchorQuery) f32 = null,
+        /// The element entered last styled with the `index`th option of
+        /// its `position-try-fallbacks` (css.library 1.42's
+        /// `StylePositionTry`, since 1.72): null where none is made.
+        /// Without it, no fallback is tried.
+        stylePositionTry: ?*const fn (context: *anyopaque, cascade: *css.Cascade, style: *const css.Style, index: u32) ?*const css.Style = null,
     };
 };
 

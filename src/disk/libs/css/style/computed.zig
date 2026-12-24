@@ -30,10 +30,12 @@ const colour = @import("colour.zig");
 const intern = @import("intern.zig");
 const serialize = @import("serialize.zig");
 const effects = @import("effects.zig");
+const gaps_mod = @import("gaps.zig");
 const fontrules = @import("fontrules.zig");
 const grid = @import("grid.zig");
 const ui = @import("ui.zig");
 const containment = @import("containment.zig");
+const anchors = @import("anchors.zig");
 const columns_mod = @import("columns.zig");
 const animations_mod = @import("animations.zig");
 const counter_styles = @import("counter_styles.zig");
@@ -204,6 +206,9 @@ pub const Kept = struct {
     timelines: intern.Lists(css.Timeline) = .{},
     range_edges: intern.Lists(css.RangeEdge) = .{},
     view_insets: intern.Lists(css.ViewInset) = .{},
+    // The gaps group's (1.42): its widths are `numbers`.
+    border_styles: intern.Lists(css.BorderStyle) = .{},
+    colours: intern.Lists(css.Colour) = .{},
     // Calculations (1.14): their trees' nodes and children, and the
     // calculations made of them.
     calc_nodes: intern.Lists(calc.Node) = .{},
@@ -241,6 +246,7 @@ pub const Kept = struct {
         "colour_stops",      "shadows",          "blend_modes",        "background_clips", "geometry_boxes",  "length_pairs",   "mask_modes", "mask_composites", "track_items",
         "track_sizes",       "grid_areas",       "cursor_images",      "features",         "palette_colours", "optional_texts", "numbers",    "easings",         "linear_stops",
         "directions",        "play_states",      "fill_modes",         "compositions",     "behaviors",       "axes",           "timelines",  "range_edges",     "view_insets",
+        "border_styles",     "colours",
     };
 
     pub fn listOf(k: *Kept, comptime T: type) *intern.Lists(T) {
@@ -413,6 +419,8 @@ pub const Builder = struct {
     containment: css.Containment,
     columns: css.Columns,
     animations: css.Animations,
+    /// Since 1.42.
+    gaps: css.Gaps = .{},
     /// The element's font's measures, asked of the hook when a value
     /// first needs them: of the font as it was when a value first could
     /// (`metrics_font`, `environment`), since the font last changed.
@@ -434,27 +442,40 @@ pub const Builder = struct {
 
     /// The inherited groups as the parent's, the others initial.
     pub fn init(context: *const Context) Builder {
-        var b = Builder{
+        var b: Builder = undefined;
+        b.begin(context);
+        return b;
+    }
+
+    /// `init` where `b` is: no builder in a frame of its own beside
+    /// the caller's (1.42's review: 7 KB off the deepest style's stack).
+    pub fn begin(b: *Builder, context: *const Context) void {
+        // The groups set one by one where the builder is, not made
+        // beside it and copied (a frame of one builder, since 1.42).
+        b.* = Builder{
             .context = context,
-            .font = initial.font,
-            .text = initial.text,
-            .list = initial.list,
-            .painting = initial.painting,
-            .box = initial.box,
-            .edges = initial.edges,
-            .position = initial.position,
-            .background = initial.background,
-            .shape = initial.shape,
-            .generated = initial.generated,
-            .layout = initial.layout,
-            .effects = initial.effects,
-            .grid = initial.grid,
-            .ui = initial.ui,
-            .containment = initial.containment,
-            .columns = initial.columns,
-            .animations = initial.animations,
+            .font = undefined,
+            .text = undefined,
+            .list = undefined,
+            .painting = undefined,
+            .box = undefined,
+            .edges = undefined,
+            .position = undefined,
+            .background = undefined,
+            .shape = undefined,
+            .generated = undefined,
+            .layout = undefined,
+            .effects = undefined,
+            .grid = undefined,
+            .ui = undefined,
+            .containment = undefined,
+            .columns = undefined,
+            .animations = undefined,
             .zoom = context.parent_zoom,
         };
+        inline for (.{ "font", "text", "list", "painting", "box", "edges", "position", "background", "shape", "generated", "layout", "effects", "grid", "ui", "containment", "columns", "animations" }) |name| {
+            @field(b.*, name) = @field(initial, name);
+        }
         if (context.parent) |parent| {
             b.font = parent.font.*;
             b.text = parent.text.*;
@@ -466,7 +487,6 @@ pub const Builder = struct {
         } else {
             b.font.size = @floatCast(context.medium);
         }
-        return b;
     }
 
     /// The longhand's value given: worked out into its slot. A value
@@ -606,6 +626,8 @@ pub const Builder = struct {
         try b.settleColour(&b.layout.scrollbar_track, again);
         try b.settleColour(&b.effects.outline_color, again);
         try b.settleColour(&b.columns.rule_color, again);
+        // The rules' colours in the gaps (1.42).
+        try gaps_mod.settle(b, again);
         try b.settleColour(&b.effects.text_stroke_color, again);
         try b.settleColour(&b.effects.text_fill_color, again);
         try b.settleColour(&b.text.text_emphasis_colour, again);
@@ -619,6 +641,8 @@ pub const Builder = struct {
         try settleFeatures(b);
         b.settleLayout();
         b.settleText();
+        // Its anchor functions, once its position is known (1.42).
+        try anchors.settle(b);
         // The script of the element's language, which its text is
         // shaped in (1.38): the one its font's measures are asked in.
         b.font.script = b.context.script;
@@ -882,7 +906,7 @@ pub fn resolveCurrent(c: *css.Colour, current: css.Colour) void {
 
 // --- the slots ----------------------------------------------------------------------
 
-pub const Group = enum { font, text, list, painting, box, edges, position, background, shape, generated, layout, effects, grid, ui, containment, columns, animations };
+pub const Group = enum { font, text, list, painting, box, edges, position, background, shape, generated, layout, effects, grid, ui, containment, columns, animations, gaps };
 
 pub const Handler = *const fn (b: *Builder, source: Source) Error!void;
 
@@ -1193,6 +1217,14 @@ const slot_table = [_]struct { []const u8, Slot }{
     .{ "right", sideHandler(.position, "inset", 1, .size) },
     .{ "bottom", sideHandler(.position, "inset", 2, .size) },
     .{ "left", sideHandler(.position, "inset", 3, .size) },
+    // Anchor positioning (1.42).
+    .{ "anchor-name", field(.position, "anchor_name", anchors.anchorName) },
+    .{ "position-anchor", field(.position, "position_anchor", anchors.positionAnchor) },
+    .{ "anchor-scope", field(.position, "anchor_scope", anchors.anchorScope) },
+    .{ "position-area", field(.position, "position_area", anchors.positionArea) },
+    .{ "position-visibility", field(.position, "position_visibility", anchors.positionVisibility) },
+    .{ "position-try-fallbacks", field(.position, "try_count", anchors.tryFallbacks) },
+    .{ "position-try-order", keywordInto(.position, "try_order") },
     // The background.
     .{ "background-color", field(.background, "color", colourInto(.background, "color")) },
     .{ "background-image", fieldsAnd(.background, "image_count", "images", .effects, "background_image_count", "background_images", backgroundImages) },
@@ -1251,6 +1283,7 @@ const slot_table = [_]struct { []const u8, Slot }{
     // CSS Inline 3's (1.41).
     .{ "text-box-trim", keywordInto(.layout, "text_box_trim") },
     .{ "baseline-source", keywordInto(.layout, "baseline_source") },
+    .{ "initial-letter", field(.layout, "initial_letter", initialLetter) },
     .{ "text-overflow", fields(.layout, "text_overflow_pair", "text_overflow", textOverflow) },
     .{ "max-lines", fields(.layout, "max_lines", "max_lines_auto", maxLines) },
     .{ "block-ellipsis", field(.layout, "block_ellipsis", blockEllipsis) },
@@ -1304,6 +1337,7 @@ const slot_table = [_]struct { []const u8, Slot }{
     .{ "perspective-origin", field(.effects, "perspective_origin", effects.perspectiveOrigin) },
     .{ "transform-style", keywordInto(.effects, "transform_style") },
     .{ "backface-visibility", keywordInto(.effects, "backface_visibility") },
+    .{ "clip", field(.effects, "clip", effects.clipRect) },
     // The grid group (1.10).
     .{ "grid-template-columns", field(.grid, "template_columns", grid.templateColumns) },
     .{ "grid-template-rows", field(.grid, "template_rows", grid.templateRows) },
@@ -1347,14 +1381,16 @@ const slot_table = [_]struct { []const u8, Slot }{
     .{ "content-visibility", keywordInto(.containment, "content_visibility") },
     .{ "contain-intrinsic-width", field(.containment, "intrinsic_width", containment.intrinsicInto(0)) },
     .{ "contain-intrinsic-height", field(.containment, "intrinsic_height", containment.intrinsicInto(1)) },
-    .{ "container-type", keywordInto(.containment, "container_type") },
+    .{ "container-type", fieldAnd(.containment, "container_type", .containment, "container_anchored", anchors.containerType) },
     .{ "container-name", fields(.containment, "container_name_count", "container_names", containment.containerName) },
     // The columns group (1.16).
     .{ "column-count", field(.columns, "count", columns_mod.count) },
     .{ "column-width", fields(.columns, "width_auto", "width", columns_mod.width) },
-    .{ "column-rule-width", field(.columns, "rule_width", columns_mod.ruleWidth) },
-    .{ "column-rule-style", keywordInto(.columns, "rule_style") },
-    .{ "column-rule-color", field(.columns, "rule_color", colourInto(.columns, "rule_color")) },
+    // Lists in the gaps group since 1.42, their first values the
+    // columns group's rule too.
+    .{ "column-rule-width", gapsAnd("column", "widths", "rule_width", gaps_mod.listInto(.column, .width)) },
+    .{ "column-rule-style", gapsAnd("column", "styles", "rule_style", gaps_mod.listInto(.column, .style)) },
+    .{ "column-rule-color", gapsAnd("column", "colours", "rule_color", gaps_mod.listInto(.column, .colour)) },
     .{ "column-span", field(.columns, "span_all", columns_mod.span) },
     .{ "column-fill", keywordInto(.columns, "fill") },
     .{ "break-before", keywordInto(.columns, "break_before") },
@@ -1366,6 +1402,23 @@ const slot_table = [_]struct { []const u8, Slot }{
     // Multi-column Layout 2's (1.34).
     .{ "column-height", fields(.columns, "height_auto", "height", columns_mod.height) },
     .{ "column-wrap", keywordInto(.columns, "wrap") },
+    // The gaps group (1.42).
+    .{ "row-rule-width", gapsField("row", "widths", gaps_mod.listInto(.row, .width)) },
+    .{ "row-rule-style", gapsField("row", "styles", gaps_mod.listInto(.row, .style)) },
+    .{ "row-rule-color", gapsField("row", "colours", gaps_mod.listInto(.row, .colour)) },
+    .{ "column-rule-break", gapsKeyword("column", "rule_break") },
+    .{ "row-rule-break", gapsKeyword("row", "rule_break") },
+    .{ "column-rule-inset-cap-start", gapsInset("column", "cap", 0) },
+    .{ "column-rule-inset-cap-end", gapsInset("column", "cap", 1) },
+    .{ "column-rule-inset-junction-start", gapsInset("column", "junction", 0) },
+    .{ "column-rule-inset-junction-end", gapsInset("column", "junction", 1) },
+    .{ "row-rule-inset-cap-start", gapsInset("row", "cap", 0) },
+    .{ "row-rule-inset-cap-end", gapsInset("row", "cap", 1) },
+    .{ "row-rule-inset-junction-start", gapsInset("row", "junction", 0) },
+    .{ "row-rule-inset-junction-end", gapsInset("row", "junction", 1) },
+    .{ "column-rule-visibility-items", gapsKeyword("column", "visibility") },
+    .{ "row-rule-visibility-items", gapsKeyword("row", "visibility") },
+    .{ "rule-overlap", keywordInto(.gaps, "overlap") },
     // The animations group (1.17).
     .{ "animation-name", fields(.animations, "name_count", "names", animations_mod.names) },
     .{ "animation-duration", fields(.animations, "duration_count", "durations", animations_mod.durations) },
@@ -1391,6 +1444,38 @@ const slot_table = [_]struct { []const u8, Slot }{
     .{ "view-timeline-inset", fields(.animations, "view_timeline_inset_count", "view_timeline_insets", animations_mod.viewInsets) },
     .{ "timeline-scope", fields(.animations, "timeline_scope_all", "timeline_scope", animations_mod.timelineScope) },
 };
+
+/// A field of an axis's rules in the gaps group (`column.widths`, 1.42).
+fn gapsField(comptime axis: []const u8, comptime name: []const u8, handler: Handler) Slot {
+    const offset = @offsetOf(css.Gaps, axis) + @offsetOf(css.GapRules, name);
+    return .{ .group = .gaps, .offset = offset, .size = @sizeOf(@FieldType(css.GapRules, name)), .handler = handler };
+}
+
+/// A column list, and the columns group's field its first value goes
+/// into as well.
+fn gapsAnd(comptime axis: []const u8, comptime name: []const u8, comptime columns_name: []const u8, handler: Handler) Slot {
+    var slot = gapsField(axis, name, handler);
+    slot.also = .{ .group = .columns, .offset = @offsetOf(css.Columns, columns_name), .size = @sizeOf(@FieldType(css.Columns, columns_name)) };
+    return slot;
+}
+
+/// A keyword into an enum field of an axis's rules.
+fn gapsKeyword(comptime axis: []const u8, comptime name: []const u8) Slot {
+    return gapsField(axis, name, struct {
+        fn f(b: *Builder, s: Source) Error!void {
+            const T = @FieldType(css.GapRules, name);
+            const word = firstKeyword(s) orelse return;
+            if (enumOf(T, word)) |v| @field(@field(b.gaps, axis), name) = v;
+        }
+    }.f);
+}
+
+/// One end's inset, at a cap or a junction, of an axis's rules.
+fn gapsInset(comptime axis: []const u8, comptime which: []const u8, comptime end: usize) Slot {
+    const offset = @offsetOf(css.Gaps, axis) + @offsetOf(css.GapRules, which) + end * @sizeOf(css.RuleInset);
+    const handler = gaps_mod.insetInto(if (std.mem.eql(u8, axis, "column")) .column else .row, if (std.mem.eql(u8, which, "cap")) .cap else .junction, end);
+    return .{ .group = .gaps, .offset = offset, .size = @sizeOf(css.RuleInset), .handler = handler };
+}
 
 /// A field of a struct in the effects group (`border_image.slice`).
 fn effectsField(comptime outer: []const u8, comptime name: []const u8, handler: Handler) Slot {
@@ -1485,6 +1570,7 @@ pub const initial = struct {
     pub const containment = css.Containment{};
     pub const columns = css.Columns{};
     pub const animations = css.Animations{};
+    pub const gaps = css.Gaps{};
 };
 
 // --- reading a value ----------------------------------------------------------------
@@ -1625,7 +1711,11 @@ pub fn calcLength(b: *Builder, s: Source, m: Match, env: *const calc.Environment
     const memory = b.context.memory;
     var scratch: calc.Tree = .{};
     defer scratch.deinit(memory);
-    const root = calc.simplify(&s.store.tree, m.payload, &scratch, memory, .{ .environment = env, .hint = .length }) catch |err| switch (err) {
+    // Its anchor functions' names kept, and the writing mode they are
+    // read by (1.42).
+    var keeper = anchors.Keeper{ .b = b, .values = s.values };
+    const anchor_keep = calc.AnchorKeep{ .context = &keeper, .keep = anchors.Keeper.keepName, .mode = anchors.modeOf(b.text.writing_mode, b.text.direction) };
+    const root = calc.simplify(&s.store.tree, m.payload, &scratch, memory, .{ .environment = env, .hint = .length, .anchor_keep = &anchor_keep }) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.Complex => return .{},
     };
@@ -1636,9 +1726,17 @@ pub fn calcLength(b: *Builder, s: Source, m: Match, env: *const calc.Environment
         if (lp.kind == .percentage) lp.percent = @floatCast(@max(@as(f64, lp.percent), @min(m.node.low, 0)));
         return lp;
     }
-    // Kept: a copy of the expression in the style's memory.
+    return keepLength(b, &scratch, root);
+}
+
+/// A calculation in `scratch` as a style keeps it: a length, a
+/// percentage or their sum as two numbers, else a copy of the expression
+/// in the style's memory.
+pub fn keepLength(b: *Builder, scratch: *const calc.Tree, root: u32) Error!css.LengthPercentage {
+    if (linear(scratch, root)) |sum| return sum;
+    const memory = b.context.memory;
     var copy: calc.Tree = .{};
-    const top = calc.simplify(&scratch, root, &copy, memory, .{}) catch |err| {
+    const top = calc.simplify(scratch, root, &copy, memory, .{}) catch |err| {
         copy.deinit(memory);
         switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -3708,9 +3806,11 @@ fn flexOrder(b: *Builder, s: Source) Error!void {
 /// boxes positioned fixed inside it: what `will-change` naming them
 /// brings at once (CSS Will Change 1 §3). `perspective` other than none
 /// and `transform-style: preserve-3d` make both, as a transform does
-/// (CSS Transforms 2).
-const stacking_names = [_][]const u8{ "opacity", "transform", "translate", "rotate", "scale", "filter", "backdrop-filter", "mix-blend-mode", "isolation", "clip-path", "mask", "mask-image", "mask-border", "perspective", "transform-style", "contain", "view-transition-name", "offset-path" };
-const fixed_container_names = [_][]const u8{ "transform", "translate", "rotate", "scale", "perspective", "transform-style", "filter", "backdrop-filter", "contain", "offset-path" };
+/// (CSS Transforms 2). Their `-webkit-` aliases too, which name the
+/// same properties (Compat's 3; Chrome 159, 1.42).
+const stacking_names = [_][]const u8{ "opacity", "transform", "translate", "rotate", "scale", "filter", "backdrop-filter", "mix-blend-mode", "isolation", "clip-path", "mask", "mask-image", "mask-border", "perspective", "transform-style", "contain", "view-transition-name", "offset-path" } ++ webkit_names;
+const fixed_container_names = [_][]const u8{ "transform", "translate", "rotate", "scale", "perspective", "transform-style", "filter", "backdrop-filter", "contain", "offset-path", "-webkit-transform", "-webkit-perspective", "-webkit-transform-style", "-webkit-filter", "-webkit-backdrop-filter" };
+const webkit_names = [_][]const u8{ "-webkit-transform", "-webkit-perspective", "-webkit-transform-style", "-webkit-filter", "-webkit-backdrop-filter", "-webkit-clip-path", "-webkit-mask", "-webkit-mask-image" };
 
 fn named(list: []const []const u8, word: []const u8) bool {
     for (list) |name| if (std.ascii.eqlIgnoreCase(name, word)) return true;
@@ -3910,6 +4010,31 @@ fn textOverflow(b: *Builder, s: Source) Error!void {
     }
     b.layout.text_overflow_pair = n == 2;
     b.layout.text_overflow = sides;
+}
+
+/// `initial-letter` (1.42): its size, and its sink as Blink keeps it
+/// (`StyleInitialLetter`) - the integer given, the size's whole part for
+/// `drop` or none given, 1 for `raise` -, the keyword kept; `normal` all
+/// 0.
+fn initialLetter(b: *Builder, s: Source) Error!void {
+    var v: css.InitialLetter = .{};
+    var sink: ?f64 = null;
+    for (s.matches) |m| {
+        if (m.role != .leaf) continue;
+        if (m.node.kind == .keyword) {
+            if (std.ascii.eqlIgnoreCase(m.node.text, "drop")) v.sink_keyword = .drop;
+            if (std.ascii.eqlIgnoreCase(m.node.text, "raise")) v.sink_keyword = .raise;
+        } else if (m.node.basic == .integer) {
+            sink = try numberOf(b, s, m);
+            v.sink_keyword = .given;
+        } else v.size = @floatCast(try numberOf(b, s, m));
+    }
+    if (v.size >= 1) {
+        const whole = @as(f64, @floor(v.size));
+        const n: f64 = if (sink) |given| given else if (v.sink_keyword == .raise) 1 else whole;
+        v.sink = @intFromFloat(std.math.clamp(n, 1, std.math.maxInt(i32)));
+    } else v = .{};
+    b.layout.initial_letter = v;
 }
 
 fn maxLines(b: *Builder, s: Source) Error!void {

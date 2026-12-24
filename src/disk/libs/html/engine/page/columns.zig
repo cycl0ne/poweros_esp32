@@ -79,6 +79,7 @@ const seam = @import("seam.zig");
 const box_mod = @import("box.zig");
 const tree = @import("../tree.zig");
 const flow = @import("flow.zig");
+const gaps_mod = @import("gaps.zig");
 const flex = @import("flex.zig");
 const position = @import("position.zig");
 const float_mod = @import("float.zig");
@@ -496,6 +497,15 @@ fn layIn(l: *Layout, box: *Box, inner: flow.Containing, known: ?i32, most: ?i32,
     const floats_mark = l.bfc.mark();
     const waiting_mark = l.waiting.len;
     const clamp_was = l.webkit_clamp;
+    // The grids in its flow, for their rules where it breaks them
+    // (`breakGapRules`; since 1.72).
+    var plans: gaps_mod.Plans = .{};
+    const plans_was = l.gap_grids;
+    if (l.gaps) l.gap_grids = &plans;
+    defer {
+        l.gap_grids = plans_was;
+        plans.deinit(l.memory);
+    }
     // How often it was laid out again for a container in its flow shown
     // past its columns alone (`Set.nested_tries`).
     var nested_tries: u32 = 0;
@@ -523,6 +533,7 @@ const most_nested_tries = 1;
 /// out in more columns than it has, its floor raised.
 fn layOnce(l: *Layout, box: *Box, inner: flow.Containing, known: ?i32, most: ?i32, rows: ?Rows, floors: *List(i32), pushed: *List(*Box), again: ?*bool, nested_tries: *u32) Error!Made {
     box.multicol = null;
+    box.gap_rules = &.{};
     // Where what its flow puts aside to be positioned absolutely begins.
     const waiting_from = l.waiting.len;
     const st = box.style;
@@ -583,12 +594,17 @@ fn layOnce(l: *Layout, box: *Box, inner: flow.Containing, known: ?i32, most: ?i3
     defer rules.deinit(l.memory);
     var gaps: List(box_mod.Gap) = .{};
     defer gaps.deinit(l.memory);
+    // Its rows, where its gaps' rules take what came with 1.42.
+    var gap_rows: List(box_mod.ColumnRow) = .{};
+    defer gap_rows.deinit(l.memory);
+    const new_rules = l.gaps and gaps_mod.newInColumns(st);
     var set = Set{
         .l = l,
         .box = box,
         .pieces = &pieces,
         .rules = &rules,
         .gaps = &gaps,
+        .gap_rows = if (new_rules) &gap_rows else null,
         .breaks = breaks.items(),
         .shape = shape,
         .x0 = x0,
@@ -719,6 +735,11 @@ fn layOnce(l: *Layout, box: *Box, inner: flow.Containing, known: ?i32, most: ?i3
         @memcpy(kept.gaps, gaps.items());
     }
     kept.overflows = set.overflows;
+    if (new_rules) try gaps_mod.ofMulticol(l, box, gap_rows.items(), if (rows) |r| .{ y0 +| r.first, r.each } else null);
+    if (l.gaps and pieces.len > 1 and box.style.text.writing_mode == .horizontal_tb) {
+        var child = box.first;
+        while (child) |c| : (child = c.next) try breakGapRules(l, box, c, pieces.items());
+    }
     reshift(rel.items());
     reshifted = true;
     if (rel.len > 0) {
@@ -1667,6 +1688,10 @@ const Set = struct {
     pieces: *List(box_mod.Piece),
     rules: *List(box_mod.Rule),
     gaps: *List(box_mod.Gap),
+    /// Its rows of columns, for the rules in its gaps where its style
+    /// asks for what came with 1.42 (`gaps.newInColumns`); null else, the
+    /// rules between its columns in `rules`.
+    gap_rows: ?*List(box_mod.ColumnRow) = null,
     /// Where the flow may break as it was laid out first.
     breaks: []const Break,
     shape: Shape,
@@ -2078,9 +2103,25 @@ const Set = struct {
             }
         }
         if (fill == .most) h = @max(1, used);
-        // The rules between two columns.
+        // The rules between two columns: in the gaps' rows where
+        // `gap_rows` takes them (since 1.72).
         const st = s.box.style.columns;
-        if (st.rule_style != .none and st.rule_style != .hidden and st.rule_width > 0) {
+        if (s.gap_rows) |rows| {
+            const ruled = if (capped) k_col -| 1 else k_col;
+            try rows.append(l.memory, .{
+                .y = shown,
+                .height = if (stretch and left_room != null) @max(h, left_room.?) else h,
+                .set = @intCast(s.index),
+                .used = ruled +| 1,
+                .count = s.shape.count,
+                .given = s.box.style.columns.count != 0,
+                .x0 = s.x0,
+                .room = s.room,
+                .width = s.shape.width,
+                .gap = s.shape.gap,
+                .rtl = s.rtl,
+            });
+        } else if (st.rule_style != .none and st.rule_style != .hidden and st.rule_width > 0) {
             const w = seam.fromPx(st.rule_width);
             const rule_h = if (stretch and left_room != null) @max(h, left_room.?) else h;
             var k: u32 = 0;
@@ -2126,6 +2167,7 @@ const Set = struct {
             var t = from;
             var row: u32 = 0;
             const rules_mark = s.rules.len;
+            const rows_mark = if (s.gap_rows) |gr| gr.len else 0;
             const first_shown = p;
             var row_shown = p;
             while (true) : (row += 1) {
@@ -2155,6 +2197,9 @@ const Set = struct {
                     // the end of this one.
                     const piece_end = g.piece(p)[1];
                     if (h == avail and g.end() > piece_end) {
+                        if (s.gap_rows) |gr| {
+                            if (gr.len > rows_mark) gr.items()[gr.len - 1].continues = true;
+                        }
                         p = piece_end;
                     } else {
                         g.advance();
@@ -2168,6 +2213,11 @@ const Set = struct {
                     r.y = y0 +| begun;
                     r.height +|= first_shown -| begun;
                 }
+                if (s.gap_rows) |gr| for (gr.items()[rows_mark..]) |*r| {
+                    if (r.y != y0 +| first_shown) continue;
+                    r.y = y0 +| begun;
+                    r.height +|= first_shown -| begun;
+                };
             }
             s.index +|= 1;
             const sp = spanner orelse break;
@@ -2183,6 +2233,9 @@ const Set = struct {
                     for (s.rules.items()[rules_mark..]) |*r| {
                         if (r.y == y0 +| row_shown) r.height = @max(r.height, row_end -| row_shown);
                     }
+                    if (s.gap_rows) |gr| for (gr.items()[rows_mark..]) |*r| {
+                        if (r.y == y0 +| row_shown) r.height = @max(r.height, row_end -| row_shown);
+                    };
                     g.advance();
                     p = g.top;
                     rules_from = p;
@@ -2196,6 +2249,9 @@ const Set = struct {
                     for (s.rules.items()[rules_mark..]) |*r| {
                         if (r.y == y0 +| row_shown) r.height = @max(0, q -| w.gap -| row_shown);
                     }
+                    if (s.gap_rows) |gr| for (gr.items()[rows_mark..]) |*r| {
+                        if (r.y == y0 +| row_shown) r.height = @max(0, q -| w.gap -| row_shown);
+                    };
                     p = q;
                 }
             }
@@ -2332,7 +2388,7 @@ const Set = struct {
                 if (cy +| c.height > d.bottom) return false;
                 if (breakable(c) and lowestIn(c, cy) > d.bottom) return false;
             }
-            if (prev) |p| try rowsBetween(l, &again, all, p, r, d.oy, u);
+            if (prev) |p| try rowsBetween(l, &again, all, p, r, d.oy, u, box_mod.isGridContainer(d.box));
             try rowInside(l, &again, d.box, all, r, d.oy, u, null);
             prev = r;
             i = r.end;
@@ -2341,7 +2397,7 @@ const Set = struct {
         if (i < all.len) {
             const n = d.next orelse return false;
             if (d.oy +| all[i].y != n) return false;
-            try rowsBetween(l, &again, all, p, rowAt(d.box, all, i), d.oy, u);
+            try rowsBetween(l, &again, all, p, rowAt(d.box, all, i), d.oy, u, box_mod.isGridContainer(d.box));
         } else if (d.next != null) return false;
         for (again.items()) |*b| {
             if (b.reach > b.end) return false;
@@ -2766,10 +2822,24 @@ fn lieOf(box: *const Box) Lie {
     if (box_mod.isFlexContainer(box)) {
         return switch (flex.direction(box.style.layout)) {
             .row, .row_reverse => .rows,
-            .column, .column_reverse => .stack,
+            // In more lines than one: its lines side by side, each broken
+            // as a flow of its own (`multiLineColumn`).
+            .column, .column_reverse => if (multiLineColumn(box)) .rows else .stack,
         };
     }
     return .flow;
+}
+
+/// Whether a box is a column of flex items that may be in more lines
+/// than one (`flex-wrap` not `nowrap`), not a `-webkit-box`: broken as
+/// Chrome 159 breaks one, each line a flow of its own beside the others
+/// (Blink's parallel flows, `Pusher.lines`; since 1.72).
+fn multiLineColumn(box: *const Box) bool {
+    if (!box_mod.isFlexContainer(box) or box.style.layout.webkit_box or box.style.layout.flex_wrap == .nowrap) return false;
+    return switch (flex.direction(box.style.layout)) {
+        .column, .column_reverse => true,
+        .row, .row_reverse => false,
+    };
 }
 
 /// The boxes in the flow of `box` that the columns break between, in
@@ -2803,7 +2873,7 @@ fn rowAt(box: *const Box, items: []const *Box, first: usize) Row {
     const line = flexLine(box);
     const a = items[first];
     var r = Row{ .first = first, .end = first +| 1, .top = rowTop(a, line), .bottom = rowBottom(a, line) };
-    const single = line and (box.style.layout.flex_wrap == .nowrap or box.style.layout.webkit_box);
+    const single = line and (box.style.layout.flex_wrap == .nowrap or box.style.layout.webkit_box or multiLineColumn(box));
     while (r.end < items.len and (single or rowTop(items[r.end], line) < r.bottom)) : (r.end +|= 1) {
         const c = items[r.end];
         r.top = @min(r.top, rowTop(c, line));
@@ -2812,10 +2882,109 @@ fn rowAt(box: *const Box, items: []const *Box, first: usize) Row {
     return r;
 }
 
+/// The rules in the gaps of the grids and flex containers in
+/// `container`'s flow - `b` and what it holds - as Chrome 159 breaks
+/// them (since 1.72): one across the flow whose gap a break splits, or
+/// comes right after or before, taken away, the gap suppressed there
+/// (csswg-drafts#11520); one down it a break goes through ended before
+/// it and begun again after it, each end set in by its cap inset. Not
+/// into a multi-column container, nor what is positioned absolutely,
+/// which break by their own.
+fn breakGapRules(l: *Layout, container: *const Box, b: *Box, pieces: []const box_mod.Piece) Error!void {
+    if (b.kind == .text or b.kind == .line_break or b.multicol != null or b.out.absolutely()) return;
+    // A grid's or a flex container's worked out again as Chrome 159
+    // breaks its rows, its lines and items (`gaps.ofBroken`).
+    if (b.gap_rules.len > 0 and b.style.text.writing_mode == .horizontal_tb) planned: {
+        const plans = l.gap_grids orelse break :planned;
+        const pl = gaps_mod.planOf(plans, b) orelse break :planned;
+        const stretches = l.memory.alloc(gaps_mod.Stretch, pieces.len) orelse return error.OutOfMemory;
+        defer l.memory.free(gaps_mod.Stretch, stretches);
+        for (pieces, stretches) |pc, *s| s.* = .{ .top = pc.top, .bottom = pc.bottom };
+        if (try gaps_mod.ofBroken(l, pl, flowTop(container, b), stretches)) |rules| {
+            b.gap_rules = rules;
+            var child = b.first;
+            while (child) |c| : (child = c.next) try breakGapRules(l, container, c, pieces);
+            return;
+        }
+    }
+    if (b.gap_rules.len > 0) {
+        const fy = flowTop(container, b);
+        var broken = false;
+        for (b.gap_rules) |r| {
+            if (brokenGap(r, fy, pieces) or crossesBreak(r, fy, pieces)) broken = true;
+        }
+        if (broken) {
+            var out: List(box_mod.GapRule) = .{};
+            defer out.deinit(l.memory);
+            const cap_end = gaps_mod.breakInset(l, b.style, true);
+            const cap_start = gaps_mod.breakInset(l, b.style, false);
+            for (b.gap_rules) |r| {
+                if (brokenGap(r, fy, pieces)) continue;
+                if (!r.down) {
+                    try out.append(l.memory, r);
+                    continue;
+                }
+                var from = fy +| r.y;
+                const to = fy +| r.y +| r.height;
+                for (pieces[0 .. pieces.len - 1], pieces[1..]) |pc, next| {
+                    if (from >= pc.bottom or to <= next.top) continue;
+                    var piece = r;
+                    piece.y = from -| fy;
+                    piece.height = pc.bottom -| cap_end -| from;
+                    if (piece.height > 0) try out.append(l.memory, piece);
+                    from = next.top +| cap_start;
+                }
+                if (to > from) {
+                    var piece = r;
+                    piece.y = from -| fy;
+                    piece.height = to -| from;
+                    try out.append(l.memory, piece);
+                }
+            }
+            const kept: []box_mod.GapRule = if (out.len == 0) &.{} else l.pool.alloc(box_mod.GapRule, out.len) orelse return error.OutOfMemory;
+            @memcpy(kept, out.items());
+            b.gap_rules = kept;
+        }
+    }
+    var child = b.first;
+    while (child) |c| : (child = c.next) try breakGapRules(l, container, c, pieces);
+}
+
+/// Whether a rule down the flow (`breakGapRules`), its box's border box
+/// `fy` down the flow, goes through a break between `pieces`.
+fn crossesBreak(r: box_mod.GapRule, fy: i32, pieces: []const box_mod.Piece) bool {
+    if (!r.down) return false;
+    const from = fy +| r.y;
+    const to = from +| r.height;
+    for (pieces[0 .. pieces.len - 1], pieces[1..]) |pc, next| {
+        if (from < pc.bottom and to > next.top) return true;
+    }
+    return false;
+}
+
+/// Whether a rule across the flow (`breakGapRules`), its box's border
+/// box `fy` down the flow, is in a gap a break between `pieces` is in or
+/// at the edge of.
+fn brokenGap(r: box_mod.GapRule, fy: i32, pieces: []const box_mod.Piece) bool {
+    if (r.down) return false;
+    const lo = fy +| r.y -| r.gap_before;
+    const hi = fy +| r.y +| r.height +| r.gap_after;
+    for (pieces[0 .. pieces.len - 1]) |pc| {
+        if (lo <= pc.bottom and hi >= pc.bottom) return true;
+    }
+    return false;
+}
+
 /// Whether the rows of the boxes side by side in `box` are flex lines
 /// (`rowAt`): a row of flex items.
 fn flexLine(box: *const Box) bool {
     return box_mod.isFlexContainer(box) and lieOf(box) == .rows;
+}
+
+/// Where a flex item's margin box is across its container: from its
+/// left to its right (`Pusher.lines`).
+fn acrossOf(c: *const Box) [2]i32 {
+    return .{ c.x -| @max(0, c.margin[left]), c.x +| c.width +| @max(0, c.margin[box_mod.right]) };
 }
 
 /// Where a box in a row begins and ends down its box (`rowAt`): its
@@ -2953,7 +3122,7 @@ fn collect(l: *Layout, list: *List(Break), box: *const Box, oy: i32, u: Under, s
             if (prev == null and (box_mod.isGridContainer(box) or flexLine(box)) and oy +| r.top > begins) {
                 try list.append(l.memory, .{ .end = begins, .start = begins, .avoid = u.avoid, .slack = oy +| r.top -| begins, .reserve = u.reserve, .within = u.within });
             }
-            if (prev) |p| try rowsBetween(l, list, all, p, r, oy, u);
+            if (prev) |p| try rowsBetween(l, list, all, p, r, oy, u, box_mod.isGridContainer(box));
             try rowInside(l, list, box, all, r, oy, u, seen);
             end = @max(end, oy +| r.bottom);
             prev = r;
@@ -3094,7 +3263,7 @@ fn collect(l: *Layout, list: *List(Break), box: *const Box, oy: i32, u: Under, s
 /// (`Lie.rows`), `p` above `r` of its boxes `all`, its border box `oy`
 /// down the container's: forced or avoided by any box of either, what
 /// the boxes of `p` that break hold reaching as far as it does.
-fn rowsBetween(l: *Layout, list: *List(Break), all: []const *Box, p: Row, r: Row, oy: i32, u: Under) Error!void {
+fn rowsBetween(l: *Layout, list: *List(Break), all: []const *Box, p: Row, r: Row, oy: i32, u: Under, grid: bool) Error!void {
     var asks: Asks = .nothing;
     for (all[p.first..p.end]) |a| asks = asks.join(asksAfter(a));
     for (all[r.first..r.end]) |c| asks = asks.join(asksBefore(c));
@@ -3104,7 +3273,15 @@ fn rowsBetween(l: *Layout, list: *List(Break), all: []const *Box, p: Row, r: Row
     for (all[p.first..p.end]) |a| {
         if (breakable(a)) reach = @max(reach, lowestIn(a, oy +| a.y));
     }
-    try list.append(l.memory, .{ .end = oy +| p.bottom, .start = oy +| r.top, .forced = forced, .avoid = avoid, .reserve = u.reserve, .within = u.within, .reach = reach });
+    // A grid's next row from its items' margin boxes: in the next
+    // column with them, as Chrome 159 pushes a grid's row
+    // (grid-gap-decorations-fragmentation-017; since 1.72).
+    var start = r.top;
+    if (grid) {
+        for (all[r.first..r.end]) |c| start = @min(start, rowTop(c, true));
+        start = @max(start, p.bottom);
+    }
+    try list.append(l.memory, .{ .end = oy +| p.bottom, .start = oy +| start, .forced = forced, .avoid = avoid, .reserve = u.reserve, .within = u.within, .reach = reach });
 }
 
 /// The breaks inside row `r` of the boxes side by side in `box`, `all`,
@@ -3142,6 +3319,22 @@ fn rowInside(l: *Layout, list: *List(Break), box: *const Box, all: []const *Box,
         lo = @max(lo, first[0]);
         lo_any = @max(lo_any, first[1]);
         try forcedIn(l, list, c, cy, under(u, c, cy));
+    }
+    // A column of flex items in more lines than one: a break forced
+    // between two items of a line there (`Pusher.lines`; since 1.72).
+    if (multiLineColumn(box)) {
+        for (all[r.first..r.end], r.first..) |c, k| {
+            const x = acrossOf(c);
+            var prev: ?*const Box = null;
+            for (all[r.first..k]) |a| {
+                const ax = acrossOf(a);
+                if (ax[0] >= x[1] or ax[1] <= x[0]) continue;
+                if (prev == null or a.y >= prev.?.y) prev = a;
+            }
+            const a = prev orelse continue;
+            if (asksAfter(a).join(asksBefore(c)) != .forced) continue;
+            try list.append(l.memory, .{ .end = oy +| a.y +| a.height, .start = oy +| rowTop(c, true), .forced = true, .reserve = u.reserve, .within = u.within });
+        }
     }
     if (seen) |sn| {
         if (sn.cover) try sn.covered.append(l.memory, .{ oy +| r.top, @min(lo, oy +| r.bottom) });
@@ -3317,8 +3510,6 @@ fn breaksInside(c: *const Box) bool {
         .none, .wrapper, .table, .row_group, .row, .cell, .caption => {},
         else => return false,
     }
-    // A column of flex items in more lines than one: not yet.
-    if (box_mod.isFlexContainer(c) and lieOf(c) == .stack and c.style.layout.flex_wrap != .nowrap) return false;
     return box_mod.containOf(c) & css.CSSCN_SIZE == 0;
 }
 
@@ -3985,7 +4176,7 @@ const Pusher = struct {
             if (holds) m.end_new = @max(m.end_new, reachIn(b, oy, true));
             return m;
         }
-        if (lieOf(b) == .rows) return p.rows(b, oy, at, to, limit);
+        if (lieOf(b) == .rows) return if (multiLineColumn(b)) p.lines(b, oy, at, to, limit) else p.rows(b, oy, at, to, limit);
         // A break before a box that begins above where the box before it
         // ends: it and those after it in the flow's order moved, those
         // before it left where they are, as Chrome 158 breaks between
@@ -4423,7 +4614,8 @@ const Pusher = struct {
                     if (filled) try held.append(p.l.memory, .{ .box = c, .grown = c.height, .height = old +| if (ends < c_end) @max(0, to -| ends) else 0 });
                 } else if (cy > p.top) {
                     p.short = @min(p.short, @max(1, cy +| c.height -| limit));
-                    c.y +|= to -| cy;
+                    // A grid's item with its margin above it, as its row.
+                    c.y +|= to -| if (grid) oy +| rowTop(c, true) else cy;
                 }
             }
             // A grid item stretched over its area past what it holds
@@ -4457,6 +4649,86 @@ const Pusher = struct {
                 if (p.dirty != null) p.uniform = false;
                 p.dirty = .{ .box = b, .oy = oy, .top = rt, .bottom = oy +| bottom_, .next = if (i < all.len) oy +| all[i].y +| after else null };
             }
+        }
+        return .{ .end_old = end_old, .end_new = endIn(b, oy), .after = after };
+    }
+
+    /// A column of flex items in more lines than one (`multiLineColumn`),
+    /// its border box `oy` down: each line broken as a flow of its own,
+    /// as Chrome 159 breaks it - an item that reaches past the column's
+    /// end broken where it may, else pushed whole to the next column, those
+    /// after it in its line moved as far; the rest of the line below the
+    /// break moved to the next column. Each line at the column's end, but
+    /// one whose item the break is forced before, broken there (since
+    /// 1.72).
+    fn lines(p: *Pusher, b: *Box, oy: i32, at: i32, to: i32, limit: i32) Error!Moved {
+        const memory = p.l.memory;
+        var kids: List(*Box) = .{};
+        defer kids.deinit(memory);
+        try inFlowOf(p.l, b, &kids);
+        const all = kids.items();
+        const end_old = endIn(b, oy);
+        p.bend();
+        p.plain = false;
+        var after = to -| at;
+        const done = memory.alloc(bool, all.len) orelse return error.OutOfMemory;
+        defer memory.free(bool, done);
+        @memset(done, false);
+        var line: List(*Box) = .{};
+        defer line.deinit(memory);
+        for (all, 0..) |first, i| {
+            if (done[i]) continue;
+            // Its line: the items across it as far as it reaches.
+            line.clear();
+            var span = acrossOf(first);
+            var grew = true;
+            while (grew) {
+                grew = false;
+                for (all, 0..) |c, j| {
+                    if (done[j]) continue;
+                    const x = acrossOf(c);
+                    if (x[0] >= span[1] or x[1] <= span[0]) {
+                        if (!(x[0] == x[1] and x[0] >= span[0] and x[0] <= span[1])) continue;
+                    }
+                    done[j] = true;
+                    span = .{ @min(span[0], x[0]), @max(span[1], x[1]) };
+                    grew = true;
+                }
+            }
+            for (all, 0..) |c, j| {
+                if (j < i) continue;
+                const x = acrossOf(c);
+                if (x[0] >= span[0] and x[1] <= span[1]) try line.append(memory, c);
+            }
+            // Where it breaks: before an item the break is forced before
+            // there, else at the column's end.
+            var cut_at = limit;
+            for (line.items(), 0..) |c, k| {
+                if (k == 0) continue;
+                if (oy +| rowTop(c, true) == at and asksAfter(line.items()[k - 1]).join(asksBefore(c)) == .forced) cut_at = at;
+            }
+            var d = to -| cut_at;
+            var moved = false;
+            for (line.items()) |c| {
+                if (moved or oy +| rowTop(c, true) >= cut_at) {
+                    p.move(c, d);
+                    moved = true;
+                    continue;
+                }
+                const cy = oy +| c.y;
+                if (cy +| c.height <= limit and !try p.forcesIn(c, cy, limit)) continue;
+                if (try p.cutIn(c, cy, limit)) |cut| {
+                    d = @max(d, try p.box(c, cy, cut.start, to, limit));
+                    moved = true;
+                } else if (cy > p.top) {
+                    p.short = @min(p.short, @max(1, cy +| c.height -| limit));
+                    const s = to -| (oy +| rowTop(c, true));
+                    p.move(c, s);
+                    d = @max(d, s);
+                    moved = true;
+                }
+            }
+            after = @max(after, d);
         }
         return .{ .end_old = end_old, .end_new = endIn(b, oy), .after = after };
     }

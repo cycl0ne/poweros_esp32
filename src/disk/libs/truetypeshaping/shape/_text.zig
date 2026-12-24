@@ -56,7 +56,15 @@
 //!
 //! The stretches follow each other in the answer as they are drawn: from
 //! the first to the last, or from the last to the first in a text read
-//! from right to left.
+//! from right to left. A stretch of a script written from left to right
+//! in a text read from right to left - an override's Latin - is shaped
+//! as HarfBuzz shapes it (`hb_ensure_native_direction`): turned round a
+//! letter and its marks at a time and shaped from the left, so that it
+//! kerns and forms ligatures as it is drawn (`ab` drawn `ba`, no
+//! ligature); one of no script's - spaces, digits, marks alone -, is
+//! shaped in the direction asked. So too a stretch of a script written
+//! from right to left in a text read from left to right: turned round
+//! and shaped from the right.
 
 const sdk = @import("sdk");
 const utf8 = sdk.utility.utf8;
@@ -374,6 +382,33 @@ fn markForms(list: *const _normal.List, buffer: *_buffer.Buffer) void {
     for (entries, 0..) |entry, index| state.next(entry.char, items, index);
 }
 
+/// Copies the stretch `bytes[start..end]` into `into` turned round a
+/// letter at a time: a letter and what goes on it - marks, a joiner,
+/// what else HarfBuzz takes as a continuation (`_scripts.continues`) -
+/// kept in their order, the letters the other way round; and gives each
+/// byte of the copy in `places` the place in the text of its letter's
+/// first byte, as HarfBuzz turns a run round into its script's own
+/// direction before it takes its characters apart and puts them
+/// together (`_hb_ot_layout_reverse_graphemes`, its clusters monotone by
+/// characters): a mark at the stretch's start then on the letter it
+/// follows turned, put together with it where the font has the two as
+/// one.
+fn turnedInto(unicode_base: *UnicodeBase, bytes: []const u8, start: usize, end: usize, into: []u8, places: []u32) void {
+    var at = start;
+    while (at < end) {
+        var after = at + utf8.read(bytes[at..end]).length;
+        while (after < end) {
+            const next = utf8.read(bytes[after..end]);
+            if (!_scripts.continues(unicode_base, next.char)) break;
+            after += next.length;
+        }
+        const to = end - after;
+        @memcpy(into[to..][0 .. after - at], bytes[at..after]);
+        for (places[to..][0 .. after - at]) |*place| place.* = @intCast(at);
+        at = after;
+    }
+}
+
 /// Shapes `text` into `run`, whose `glyphs` has room for `room` of them.
 /// Answers `TTS_OK` with the shaped glyphs in the order they are drawn
 /// and their number in `count`; `TTSERR_ROOM` with the number there
@@ -426,11 +461,40 @@ pub fn shapeText(text: *const Text, run: *ShapedRun) i32 {
         order.joining = joining;
         order.after_letter = after_letter;
         after_letter = inWord(text.unicode_base, stretch.last);
+        // A stretch of a script written from left to right in a text
+        // read from right to left - an override's - is shaped as its
+        // script is written: turned round and shaped from the left, so
+        // that its pairs kern and its letters join as they are drawn,
+        // then turned back into the order read, as HarfBuzz shapes it
+        // (`hb_ensure_native_direction`). Its characters stay mirrored,
+        // and its features those of a text read from right to left.
+        // Turned a letter and its marks at a time before its characters
+        // are read (`turnedInto`), as HarfBuzz turns one - an override's
+        // `AV\u{301}` drawn `V\u{301}A`, not kerned past its mark, a
+        // text with an override's start in it turned as well, a letter
+        // joined as the text turned has it (`<bdo dir=ltr>` of `لا` no
+        // ligature, its letters' ends the other way round). And the
+        // other way round, a stretch of a script written from right to
+        // left in a text read from left to right - `<bdo dir=ltr>` of
+        // Hebrew -: turned and shaped from the right, kerned as it is
+        // drawn.
+        const turned = !text.down and if (text.backward) _scripts.writtenForward(stretch.script) else _scripts.writtenBackward(stretch.script);
+        order.backward = text.backward != turned;
         var list = _normal.List.init(memory, text.unicode_base, &text.font, stretch.chars) orelse return truetypeshaping.TTSERR_NOMEM;
         defer list.deinit();
         list.model = by_model;
         list.joining = joining;
-        list.fill(text.bytes, start, stretch.end);
+        if (turned) {
+            const length = stretch.end - start;
+            const copy = memory.alloc(length * (1 + @sizeOf(u32))) orelse return truetypeshaping.TTSERR_NOMEM;
+            defer memory.free(copy);
+            const places: [*]u32 = @ptrCast(@alignCast(copy));
+            const bytes = copy[length * @sizeOf(u32) ..][0..length];
+            turnedInto(text.unicode_base, text.bytes, start, stretch.end, bytes, places[0..length]);
+            list.places = places[0..length];
+            list.fill(bytes, 0, length);
+            list.places = null;
+        } else list.fill(text.bytes, start, stretch.end);
         if (list.failed) return truetypeshaping.TTSERR_NOMEM;
         var buffer = _buffer.Buffer.init(memory, list.len) orelse return truetypeshaping.TTSERR_NOMEM;
         defer buffer.deinit();
@@ -438,6 +502,7 @@ pub fn shapeText(text: *const Text, run: *ShapedRun) i32 {
         if (joining) markForms(&list, &buffer);
         const result = _shape.shape(&order, &buffer);
         if (result != truetypeshaping.TTS_OK) return result;
+        if (turned) buffer.reverse();
         for (buffer.slice()) |item| {
             if (count < shaped.len) {
                 shaped[count] = .{

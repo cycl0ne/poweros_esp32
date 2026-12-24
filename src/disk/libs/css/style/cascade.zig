@@ -55,6 +55,7 @@ const syntax = @import("syntax.zig");
 const grammar = @import("grammar.zig");
 const properties = @import("properties.zig");
 const computed = @import("computed.zig");
+const anchors = @import("anchors.zig");
 const fontrules = @import("fontrules.zig");
 const counter_styles = @import("counter_styles.zig");
 const custom = @import("custom.zig");
@@ -1104,6 +1105,7 @@ const Groups = struct {
     containment: intern.Set(css.Containment) = .{},
     columns: intern.Set(css.Columns) = .{},
     animations: intern.Set(css.Animations) = .{},
+    gaps: intern.Set(css.Gaps) = .{},
     custom: intern.Set(css.Custom) = .{},
     style: intern.Set(css.Style) = .{},
 
@@ -1138,6 +1140,7 @@ const GroupLasts = struct {
     containment: ?*const css.Containment = null,
     columns: ?*const css.Columns = null,
     animations: ?*const css.Animations = null,
+    gaps: ?*const css.Gaps = null,
     custom: ?*const css.Custom = null,
     style: ?*const css.Style = null,
 };
@@ -1700,6 +1703,23 @@ const hints_layer: u32 = none - 1;
 
 const attribute_layer: u32 = none - 2;
 
+/// The rule of an `@position-try` rule's part (1.42), which `revert-rule`
+/// passes over.
+const try_layer: u32 = none - 3;
+
+const try_fallbacks_id = properties.id("position-try-fallbacks");
+
+/// An option of `position-try-fallbacks` an element is styled with
+/// (`Walk.stylePositionTry`).
+const PositionTry = struct {
+    part: ?Part = null,
+    flip: anchors.Flip,
+    area: css.PositionArea = .{},
+};
+
+/// A `@position-try` rule found: the sheet it is in, and itself.
+const PositionTryFound = struct { sheet: *const Sheet, rule: *const sheet_module.PositionTryRule };
+
 /// Where declarations stand, as CSS Cascade 6 sorts them: origin
 /// and importance; context - for the page's, the tree it was matched
 /// in (row 19): one further out stronger, one further in when
@@ -2168,6 +2188,13 @@ pub const Cascade = struct {
     /// 1.31).
     pub fn styleCue(c: *Cascade, node: *const css.Element, parent: *const css.Style) Error!?*const css.Style {
         return c.walk.styleCue(node, parent);
+    }
+
+    /// The element entered last with an option of its
+    /// `position-try-fallbacks` (`StylePositionTry`, 1.42;
+    /// `Walk.stylePositionTry`).
+    pub fn stylePositionTry(c: *Cascade, style: *const css.Style, index: u32) Error!?*const css.Style {
+        return c.walk.stylePositionTry(style, index);
     }
 
     /// A track's sheets attached to the cues of the element entered last
@@ -3081,6 +3108,28 @@ pub const Cascade = struct {
         return best;
     }
 
+    /// The `@position-try` rule of a name (1.42), as `keyframesOf` finds
+    /// a `@keyframes` rule.
+    fn positionTryOf(c: *const Cascade, name: []const u8, tree_of: ?u32) ?PositionTryFound {
+        var best: ?PositionTryFound = null;
+        var best_rank: u32 = 0;
+        for (c.index.occurrences.items()) |*occurrence| {
+            if (!occurrence.active) continue;
+            if (tree_of) |n| if (occurrence.origin == .author and occurrence.tree != n) continue;
+            for (occurrence.sheet.position_tries.items()) |*rule| {
+                if (!std.mem.eql(u8, rule.name, name)) continue;
+                if (!c.conditionsHold(occurrence, rule.condition)) continue;
+                const layer_node = if (rule.layer == none) occurrence.base_layer else c.index.layer_map.items()[occurrence.layer_map + rule.layer];
+                const rank = (@as(u32, @intFromEnum(occurrence.origin)) << 16) | c.index.layers.items()[layer_node].rank;
+                if (best == null or rank >= best_rank) {
+                    best = .{ .sheet = occurrence.sheet, .rule = rule };
+                    best_rank = rank;
+                }
+            }
+        }
+        return best;
+    }
+
     /// The element's transitions kept up as its style changes from
     /// `before` to `after` (`StartTransitions`): the properties `after`'s
     /// animations give start none.
@@ -3228,6 +3277,10 @@ pub const Walk = struct {
     /// to the cues: a style made of them is not shared, as their keys
     /// tell their places among those sheets alone.
     cue_parts: bool = false,
+    /// An option of `position-try-fallbacks` the element entered last is
+    /// styled with (`stylePositionTry`, 1.42): its `@position-try` rule's
+    /// declarations a part of their own, its tactics' flip, its area.
+    position_try: ?PositionTry = null,
     /// The element entered last as it was given, for `styleOver` to read
     /// its `style` and hints again; null once an element is left.
     last_given: ?*const css.Element = null,
@@ -4553,6 +4606,12 @@ pub const Walk = struct {
                 }
             }
         }
+        // An option of `position-try-fallbacks` (1.42): its rule's
+        // declarations over every normal one of the page's, under its
+        // important ones, as Blink's kPositionFallback origin stands.
+        if (w.position_try) |t| if (t.part) |part| {
+            if (!w.parts.append(m, part)) return error.OutOfMemory;
+        };
         // A cue's root or node of the element whose cues have a track's
         // sheets attached (1.33): theirs too.
         w.cue_parts = false;
@@ -4872,7 +4931,7 @@ pub const Walk = struct {
         // The style worked out before from the same declarations and the
         // same of everything else it is worked out of: that one.
         var share: ?ShareKey = null;
-        if (w.cascade.shortcuts and mayShare(given, pseudo) and !w.cue_parts) {
+        if (w.cascade.shortcuts and mayShare(given, pseudo) and !w.cue_parts and w.position_try == null) {
             share = shareKeyOf(&context, parent_customs, pseudo, w.asked_container);
             if (w.cascade.shared.find(&share.?, w.parts.items())) |hit| {
                 if (own_level) w.levels.items()[w.depth - 1].customs = hit.customs;
@@ -4888,7 +4947,8 @@ pub const Walk = struct {
         if (context.parent_zoom != 1) if (parent_style) |ps| {
             context.parent = try w.unzoomedOf(ps, context.parent_zoom);
         };
-        var b = computed.Builder.init(&context);
+        var b: computed.Builder = undefined;
+        b.begin(&context);
         var customs: *const CustomMap = parent_customs;
         const style = try w.workOut(given, parent_customs, own_level, pseudo, &b, &customs);
         // Not one made with a custom property's name missed (`missed`,
@@ -4938,6 +4998,12 @@ pub const Walk = struct {
             const property: properties.Id = @intCast(i);
             if (computed.slotOf(property) == null) continue;
             try w.computeOne(b, property, customs.*);
+        }
+        // An option of `position-try-fallbacks` (1.42): its area in place
+        // of the element's own, its tactics flipping the values.
+        if (w.position_try) |t| {
+            if (t.area.first != .none) b.position.position_area = t.area;
+            try anchors.applyFlip(b, t.flip);
         }
         // Its animations and transitions at its time (1.17).
         if (pseudo == 0) if (given) |g| try w.animate(b, g, customs.*);
@@ -5471,6 +5537,7 @@ pub const Walk = struct {
             .containment = try w.cascade.groups.containment.intern(table, lock, values, &w.lasts.containment, &b.containment),
             .columns = try w.cascade.groups.columns.intern(table, lock, values, &w.lasts.columns, &b.columns),
             .animations = try w.cascade.groups.animations.intern(table, lock, values, &w.lasts.animations, &b.animations),
+            .gaps = try w.cascade.groups.gaps.intern(table, lock, values, &w.lasts.gaps, &b.gaps),
         };
         return w.cascade.groups.style.intern(table, lock, values, &w.lasts.style, &style);
     }
@@ -5652,7 +5719,8 @@ pub const Walk = struct {
             .palette = w.cascade.settings.palette,
             .kept = &w.cascade.kept,
         };
-        var b = computed.Builder.init(&context);
+        var b: computed.Builder = undefined;
+        b.begin(&context);
         const text = (try w.registeredValue(r.registration, initial.text, &b)) orelse initial.text;
         const value = try custom.valueOf(w.memory, text);
         while (w.cascade.initials.len <= number) if (!w.cascade.initials.append(w.memory, null)) return error.OutOfMemory;
@@ -5842,6 +5910,65 @@ pub const Walk = struct {
     }
 
     /// `styleOver` worked out from the rules.
+    /// The element entered last styled with the `index`th option of its
+    /// `position-try-fallbacks` (`StylePositionTry`, 1.42): `own` its
+    /// style as the cascade answered it. Null past the last option, for
+    /// a name no `@position-try` rule of its tree holds, for an element
+    /// left, and in a walk that looks ahead or gathers.
+    pub fn stylePositionTry(w: *Walk, own: *const css.Style, index: u32) Error!?*const css.Style {
+        if (w.depth == 0 or w.cascade.settings.mark_walk or w.cascade.ahead.gathering) return null;
+        if (index >= own.position.try_count) return null;
+        const last = &w.levels.items()[w.depth - 1];
+        if (last.style != own) return null;
+        const given = w.last_given orelse return null;
+        try w.ensureMatched();
+        // The option: of the declaration that decides the list.
+        try w.gatherParts(given, w.matched.items(), 0);
+        try w.decide(own.text.writing_mode, own.text.direction, &.{try_fallbacks_id}, false);
+        const declaration = w.decisionOf(try_fallbacks_id) orelse return null;
+        const declared = w.partOf(try_fallbacks_id).declared;
+        const option = switch (declaration.value) {
+            .matches => |run| anchors.optionOf(&declared.values, declared.store.matches.items()[run.start..][0..run.count], index),
+            .pending => |pending| pending: {
+                const read = try w.substitutedOf(declared.textOf(.{ .start = pending.start, .end = pending.end }), pending.from, pending.unitless, last.customs);
+                if (!read.valid) return null;
+                for (read.out.items()) |d| {
+                    if (d.property != try_fallbacks_id) continue;
+                    switch (d.value) {
+                        .matches => |run| break :pending anchors.optionOf(&read.values, read.store.matches.items()[run.start..][0..run.count], index),
+                        else => return null,
+                    }
+                }
+                return null;
+            },
+            else => null,
+        } orelse return null;
+        var work = PositionTry{ .area = option.area, .flip = anchors.flipOf(option.tactics[0..option.tactic_count], anchors.modeOf(own.text.writing_mode, own.text.direction)) };
+        if (option.name) |name| {
+            const found = w.cascade.positionTryOf(name, last.tree) orelse return null;
+            work.part = .{
+                .key = makeKey(.author, false, true, 0, 0xFFFF, std.math.maxInt(u32), std.math.maxInt(u32), std.math.maxInt(u32)),
+                .declared = &found.sheet.declared,
+                .block = found.rule.block,
+                .important = false,
+                .origin = .author,
+                .layer = attribute_layer,
+                .rule = try_layer,
+                .tree = last.tree,
+            };
+        }
+        // Over its parent, as the element was styled.
+        var host: Level = undefined;
+        const shadow = w.shadowAt(w.depth - 1);
+        const parent: ?*const Level = if (shadow != null and shadow.?.base == w.depth - 1) blk: {
+            host = .{ .element = &nobody, .style = shadow.?.host, .customs = shadow.?.customs, .mark = w.stack.mark(), .zoom = shadow.?.host_zoom };
+            break :blk &host;
+        } else if (w.depth >= 2) &w.levels.items()[w.depth - 2] else null;
+        w.position_try = work;
+        defer w.position_try = null;
+        return w.styleOf(given, last.element, parent, w.matched.items(), 0);
+    }
+
     fn overMatched(w: *Walk, last: *const Level, pseudo: ?css.Pseudo, up: usize, parent: *const css.Style) Error!?*const css.Style {
         if (up == 0) if (pseudo) |p| switch (p) {
             .before, .after, .selection, .target_text, .cue => try w.ensureMatched(),
@@ -6756,7 +6883,12 @@ test {
     _ = @import("tests/spacing_trim.zig");
     _ = @import("tests/text_justify.zig");
     _ = @import("tests/text_box.zig");
+    _ = @import("tests/initial_letter.zig");
+    _ = @import("tests/review34b.zig");
     _ = @import("tests/font_script.zig");
     _ = @import("tests/counter_styles.zig");
+    _ = @import("tests/anchor_position.zig");
+    _ = @import("tests/gap_decorations.zig");
+    _ = @import("tests/review34c.zig");
     _ = @import("tests/review33b.zig");
 }

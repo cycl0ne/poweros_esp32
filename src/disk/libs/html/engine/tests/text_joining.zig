@@ -178,10 +178,12 @@ test "a piece is shaped with the letters of its word around it across an inline 
     try testing.expectEqualSlices(u8, &.{ 0, 3 }, &around[0]);
     try testing.expectEqualSlices(u8, &.{ 2, 2 }, &around[1]);
     try testing.expectEqualSlices(u8, &.{ 3, 0 }, &around[2]);
-    // A space ends the letters taken.
+    // A space ends the letters taken - but for the one space after a
+    // piece, which it kerns with, as Blink shapes the run whole
+    // (`<span>FIRST</span> ` as wide as `FIRST `, 1.72).
     try testing.expectEqual(@as(usize, 3), try aroundOf(fixed.fonts(), "A V<span>A</span> V", &around, &widths));
     try testing.expectEqualSlices(u8, &.{ 0, 1 }, &around[0]);
-    try testing.expectEqualSlices(u8, &.{ 1, 0 }, &around[1]);
+    try testing.expectEqualSlices(u8, &.{ 1, 1 }, &around[1]);
     try testing.expectEqualSlices(u8, &.{ 0, 0 }, &around[2]);
     // Two bytes of an `é`: letters, not bytes, are counted.
     try testing.expectEqual(@as(usize, 2), try aroundOf(fixed.fonts(), "\u{E9}\u{E9}<span>A</span>", &around, &widths));

@@ -22,6 +22,7 @@ const colour = @import("colour.zig");
 const values_module = @import("values.zig");
 const properties = @import("properties.zig");
 const counter_styles = @import("counter_styles.zig");
+const anchors = @import("anchors.zig");
 const Match = grammar.Match;
 const memory_module = @import("memory.zig");
 const Memory = memory_module.Memory;
@@ -1089,7 +1090,7 @@ const Context = struct {
         const values = context.values;
         const node = match.node;
         if (node.kind == .keyword) return lowerCase(out, node.text);
-        if (match.is_calc) return calc.write(out, &context.store.tree, match.payload);
+        if (match.is_calc) return calc.writeWith(out, &context.store.tree, match.payload, values);
         const token = values.items()[match.start];
         // Filter Effects' amounts above 100% are 100%; a hue turned by 0
         // is turned by 0deg.
@@ -1663,6 +1664,48 @@ fn droppedWord(name: []const u8, matches: []const Match) ?[]const u8 {
 }
 
 /// A longhand's specified value written back.
+/// `position-try-fallbacks`' options as Chrome 159 writes them back
+/// (1.42): a name before its tactics, the tactics as written, an area as
+/// `position-area`'s; false for `none`.
+fn tryFallbacks(out: *Writer, values: *const syntax.Values, matches: []const Match) Error!bool {
+    var first = true;
+    var i: usize = 0;
+    while (i < matches.len) {
+        var end = i;
+        while (end < matches.len and matches[end].role != .separator) end += 1;
+        const option = matches[i..end];
+        var name: ?[]const u8 = null;
+        var tactics: usize = 0;
+        for (option) |m| {
+            if (m.role != .leaf) continue;
+            if (m.node.kind == .keyword) {
+                if (std.ascii.eqlIgnoreCase(m.node.text, "none")) return false;
+                if (anchors.tacticOf(m.node.text) != 0) tactics += 1;
+            } else if (m.node.kind == .basic) name = values.string(values.items()[m.start].value);
+        }
+        if (!first) try out.writeAll(", ");
+        first = false;
+        const area = anchors.areaOf(option);
+        if (area.first != .none and tactics == 0 and name == null) {
+            try anchors.writeArea(out, anchors.specifiedOf(area.first, area.second));
+        } else {
+            var any = false;
+            if (name) |n| {
+                try identifier(out, n);
+                any = true;
+            }
+            for (option) |m| {
+                if (m.role != .leaf or m.node.kind != .keyword or anchors.tacticOf(m.node.text) == 0) continue;
+                if (any) try out.writeByte(' ');
+                try lowerCase(out, m.node.text);
+                any = true;
+            }
+        }
+        i = end + 1;
+    }
+    return !first;
+}
+
 pub fn specified(out: *Writer, memory: Memory, values: *const syntax.Values, store: *const grammar.Store, property: properties.Id, value: properties.Specified) Error!void {
     const p = properties.get(property);
     switch (value) {
@@ -1676,6 +1719,12 @@ pub fn specified(out: *Writer, memory: Memory, values: *const syntax.Values, sto
                 if (try display(out, matches)) return;
             } else if (std.mem.eql(u8, name, "paint-order")) {
                 if (try paintOrder(out, matches)) return;
+            } else if (std.mem.eql(u8, name, "position-area")) {
+                // Its keywords as Chrome 159 writes them back (1.42).
+                const area = anchors.areaOf(matches);
+                if (area.first != .none) return anchors.writeArea(out, anchors.specifiedOf(area.first, area.second));
+            } else if (std.mem.eql(u8, name, "position-try-fallbacks")) {
+                if (try tryFallbacks(out, values, matches)) return;
             } else if (std.mem.eql(u8, name, "font-style")) {
                 // `oblique 0deg` is `normal`.
                 if (matches.len == 2 and matches[1].node.kind == .basic and !matches[1].is_calc and values.items()[matches[1].start].number == 0)
@@ -1789,7 +1838,8 @@ pub fn specified(out: *Writer, memory: Memory, values: *const syntax.Values, sto
                 .store = store,
                 .property = name,
                 .keep_order = std.mem.eql(u8, name, "paint-order"),
-                .commas = std.mem.eql(u8, name, "stroke-dasharray"),
+                // `clip`'s edges by commas, as Chrome 159 writes them (1.42).
+                .commas = std.mem.eql(u8, name, "stroke-dasharray") or std.mem.eql(u8, name, "clip"),
                 .percent_as_number = isOpacity(name),
                 .empty_names = matches.len > 0 and isWord(matches[0], "subgrid"),
                 .drop_word = droppedWord(name, matches),

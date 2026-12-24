@@ -40,11 +40,13 @@
 const std = @import("std");
 const css = @import("sdk").css;
 const box_mod = @import("box.zig");
+const build = @import("build.zig");
 const flex = @import("flex.zig");
 const flow = @import("flow.zig");
 const frame_mod = @import("frame.zig");
 const memory_mod = @import("../memory.zig");
 const table_mod = @import("table.zig");
+const anchor = @import("anchor.zig");
 
 const Box = box_mod.Box;
 const Layout = flow.Layout;
@@ -174,7 +176,11 @@ pub const Area = struct {
 /// Whether a box is the containing block of the boxes positioned
 /// absolutely inside it (CSS Position 3's 2.1, CSS Transforms 1).
 fn holdsAbsolute(b: *const Box) bool {
-    return b.flags.positioned or holdsFixed(b) or b.style.layout.will_change.absolute_container;
+    if (b.flags.positioned or holdsFixed(b)) return true;
+    // `will-change` naming what makes one of a box that takes it: not
+    // an inline box's naming a transform (Chrome 159, 1.72).
+    const w = b.style.layout.will_change;
+    return w.absolute_container and (b.kind != .@"inline" or !w.fixed_container or build.willChangeNames(b.style, "position"));
 }
 
 /// Whether a box is the containing block of those positioned `fixed`
@@ -189,8 +195,18 @@ pub fn holdsFixed(b: *const Box) bool {
     const e = b.style.effects;
     return b.style.box.transform_count > 0 or !e.translate.none or !e.rotate.none or !e.scale.none or
         b.kind != .@"inline" and (!e.perspective.none or e.transform_style == .preserve_3d) or
-        e.offset_path.kind != .none or b.style.box.filter_count > 0 or b.style.layout.will_change.fixed_container or
+        e.offset_path.kind != .none or b.style.box.filter_count > 0 or willChangeHoldsFixed(b) or
         box_mod.layoutContained(b);
+}
+
+/// Whether `will-change` makes a box the containing block of those
+/// positioned `fixed` in it (`css.WillChange.fixed_container`): not an
+/// inline box's naming a transform, which it would not take, but only
+/// one naming a filter (Chrome 159, 1.72).
+fn willChangeHoldsFixed(b: *const Box) bool {
+    if (!b.style.layout.will_change.fixed_container) return false;
+    if (b.kind != .@"inline") return true;
+    return build.willChangeNames(b.style, "filter") or build.willChangeNames(b.style, "backdrop-filter");
 }
 
 /// A box positioned absolutely, met as `container` is laid out, its
@@ -320,6 +336,16 @@ pub fn waitAgain(l: *Layout, kept: []const Waiting) Error!void {
     }
 }
 
+/// Whether the containing block `cb` (null the initial one) is `outer`
+/// or within it.
+pub fn withinOf(cb: ?*const Box, outer: *const Box) bool {
+    var at = cb;
+    while (at) |a| : (at = a.parent) {
+        if (a == outer) return true;
+    }
+    return false;
+}
+
 /// The box whose padding box is the containing block of a box
 /// positioned absolutely or `fixed`: null for the initial containing
 /// block, or the viewport.
@@ -338,12 +364,18 @@ pub fn containingBlockOf(box: *const Box) ?*Box {
 /// containing block is an inline box on its lines (`lines`). The last
 /// put aside of a box laid out twice is the one taken.
 pub fn layOutWaiting(l: *Layout, cb: *Box, mark: usize, lines: bool) Error!void {
+    var anchored = false;
     var i = l.waiting.len;
     while (i > mark) {
         i -|= 1;
         const w = l.waiting.items()[i];
         const mine = if (w.cb) |c| c == cb or (lines and c.kind == .@"inline" and containerOf(c) == cb) else false;
         if (!mine) continue;
+        // Placed by anchors: after the rest, in tree order (below).
+        if (anchor.involved(l, w.box)) {
+            anchored = true;
+            continue;
+        }
         l.waiting.orderedRemove(i);
         // A box put aside again later was taken already.
         var seen = false;
@@ -353,26 +385,82 @@ pub fn layOutWaiting(l: *Layout, cb: *Box, mark: usize, lines: bool) Error!void 
         if (seen) continue;
         try layOut(l, w);
     }
+    if (anchored) try layOutAnchoredWaiting(l, mark, cb, lines);
+}
+
+/// The boxes placed by anchors put aside from `mark` on that wait for
+/// `cb` (for the initial containing block, null, those of the root
+/// too): in tree order, as Chrome lays them out - one may be another's
+/// anchor -, each once, its last put aside taken.
+fn layOutAnchoredWaiting(l: *Layout, mark: usize, cb: ?*Box, lines: bool) Error!void {
+    while (true) {
+        var first: ?usize = null;
+        var k = mark;
+        while (k < l.waiting.len) : (k += 1) {
+            const w = l.waiting.items()[k];
+            const mine = if (cb) |c| (if (w.cb) |wc| wc == c or (lines and wc.kind == .@"inline" and containerOf(wc) == c) else false) else (w.cb == null or w.cb == l.root);
+            if (!mine or !anchor.involved(l, w.box)) continue;
+            if (first == null) first = k;
+        }
+        const at = first orelse return;
+        const w = l.waiting.items()[at];
+        // The last put aside of the box is the one taken.
+        var last = at;
+        k = at + 1;
+        while (k < l.waiting.len) : (k += 1) {
+            if (l.waiting.items()[k].box == w.box and l.waiting.items()[k].cb == w.cb) last = k;
+        }
+        const taken = l.waiting.items()[last];
+        k = l.waiting.len;
+        while (k > mark) {
+            k -= 1;
+            if (l.waiting.items()[k].box == w.box and l.waiting.items()[k].cb == w.cb) l.waiting.orderedRemove(k);
+        }
+        try layOut(l, taken);
+    }
 }
 
 /// Those whose containing block is the initial one or the viewport, or
-/// the root: laid out after the root, which is placed.
+/// the root: laid out after the root, which is placed - and those they
+/// put aside in turn, a box `fixed` in one (since 1.72; laid out at
+/// none before).
 pub fn layOutAtRoot(l: *Layout, root: *Box) Error!void {
-    var i = l.waiting.len;
-    while (i > 0) {
-        i -|= 1;
-        const w = l.waiting.items()[i];
-        if (w.cb != null and w.cb != root) continue;
-        l.waiting.orderedRemove(i);
-        var seen = false;
-        for (l.waiting.items()) |other| {
-            if (other.box == w.box) seen = true;
+    var rounds: u32 = 0;
+    while (rounds < max_root_rounds) : (rounds += 1) {
+        var anchored = false;
+        var laid = false;
+        var i = l.waiting.len;
+        while (i > 0) {
+            i -|= 1;
+            const w = l.waiting.items()[i];
+            if (w.cb != null and w.cb != root) continue;
+            if (anchor.involved(l, w.box)) {
+                anchored = true;
+                continue;
+            }
+            l.waiting.orderedRemove(i);
+            var seen = false;
+            for (l.waiting.items()) |other| {
+                if (other.box == w.box) seen = true;
+            }
+            if (seen) continue;
+            laid = true;
+            try layOut(l, w);
         }
-        if (seen) continue;
-        try layOut(l, w);
+        // Those placed by anchors once the rest are: their anchors may be
+        // in boxes laid out in a round to come.
+        if (laid) continue;
+        if (!anchored) break;
+        try layOutAnchoredWaiting(l, 0, null, false);
     }
     l.waiting.clear();
 }
+
+/// How many times at most the boxes put aside for the root are taken
+/// in turn (`layOutAtRoot`): boxes `fixed` in boxes `fixed` that deep -
+/// a round each, which Chrome 159 lays out however deep they go; only a
+/// bound that no page reaches, each round taking at least one box.
+const max_root_rounds = 1 << 20;
 
 /// The nearest box above `b` that is not an inline box: the one whose
 /// border box its place is kept in.
@@ -393,7 +481,7 @@ pub fn containerOf(b: *const Box) ?*Box {
 /// its fragment; widows-orphans-023, abspos-autopos-contained-by-
 /// viewport-*; since 1.69) - in the column `column` names of the one it
 /// names (`Waiting.column`).
-fn shownIn(b: *const Box, ancestor: ?*const Box, x: i32, y: i32, column: ?Column) [2]i32 {
+pub fn shownIn(b: *const Box, ancestor: ?*const Box, x: i32, y: i32, column: ?Column) [2]i32 {
     var p = [2]i32{ x, y };
     var at: ?*const Box = b;
     // The box the place is in, or the container last passed: by where its
@@ -435,17 +523,24 @@ pub fn originIn(b: *const Box, ancestor: ?*const Box) [2]i32 {
 /// The rectangle a box positioned in `cb` is placed in, and the box it
 /// is kept in: x, y, width and height, from the top left of `anchor`'s
 /// border box - the page's for none.
-const Frame = struct {
+pub const Frame = struct {
     anchor: ?*const Box,
     x: i32,
     y: i32,
     width: i32,
     height: i32,
     rtl: bool,
+    /// A frame cut to an area (`position-area`): its containing block's
+    /// sides in it, across then down - low, high -, which a box larger
+    /// than the room its insets leave is held in (since 1.72).
+    bounds: ?[4]i32 = null,
+    /// The viewport, a box `fixed` is placed in: what is on the page is
+    /// seen in it as the page is scrolled (`anchor.zig`, since 1.72).
+    fixed: bool = false,
 };
 
-fn frameOf(l: *Layout, cb: ?*Box, box: *const Box) Frame {
-    const c = cb orelse return .{ .anchor = null, .x = 0, .y = 0, .width = l.viewport_width, .height = l.viewport_height, .rtl = if (l.root) |r| r.style.text.direction == .rtl else false };
+pub fn frameOf(l: *Layout, cb: ?*Box, box: *const Box) Frame {
+    const c = cb orelse return .{ .anchor = null, .x = 0, .y = 0, .width = l.viewport_width, .height = l.viewport_height, .rtl = if (l.root) |r| r.style.text.direction == .rtl else false, .fixed = box.out == .fixed };
     const rtl = c.style.text.direction == .rtl;
     if (c.kind == .@"inline") {
         // The parts of the inline box on its lines, put end to end: from
@@ -526,12 +621,74 @@ pub fn relative(l: *Layout, box: *const Box, width: i32, height: ?i32, rtl: bool
     return .{ dx, dy };
 }
 
+/// The styles a box placed by anchors is tried with at most: its own
+/// and its fallbacks'.
+pub const max_candidates = 1 + build.max_tries;
+
 /// A box positioned absolutely, laid out in its containing block and
-/// placed in its container.
+/// placed in its container: where anchors place it, with the style that
+/// fits of its own and its fallbacks', its values worked out by them
+/// (`anchor.zig`) - its style given back after.
 fn layOut(l: *Layout, w: Waiting) Error!void {
     const box = w.box;
-    var frame = frameOf(l, w.cb, box);
-    if (w.grid_frame) |gf| frame = gf.within(frame);
+    var base = frameOf(l, w.cb, box);
+    if (w.grid_frame) |gf| base = gf.within(base);
+    if (!anchor.involved(l, box)) {
+        _ = try layOutIn(l, w, base, .{ null, null });
+        return;
+    }
+    l.anchored_any = true;
+    if (w.cb) |c| if (c.flags.scrolls) {
+        if (try anchor.defaultOf(l, box, c) != null) base = anchor.scrollableFrame(l, c, base);
+    };
+    const own = box.style;
+    defer box.style = own;
+    var list: [max_candidates]*const css.Style = undefined;
+    const tries = try anchor.candidates(l, box, w.cb, base, &list);
+    const mark = l.waiting.len;
+    var placed: Placed = undefined;
+    var found = false;
+    var mid: [2]?i32 = .{ null, null };
+    for (tries, 0..) |st, i| {
+        var frame = base;
+        box.style = try anchor.resolve(l, box, st, w.cb, &frame, &mid);
+        placed = try layOutIn(l, w, frame, mid);
+        if (tries.len == 1 or anchor.fits(placed.outer, placed.room)) {
+            found = true;
+            break;
+        }
+        if (i + 1 < tries.len) l.waiting.len = mark;
+    }
+    if (!found) {
+        // None fits: its own style.
+        l.waiting.len = mark;
+        var frame = base;
+        box.style = try anchor.resolve(l, box, own, w.cb, &frame, &mid);
+        placed = try layOutIn(l, w, frame, mid);
+    }
+    const vis = own.position.position_visibility;
+    box.anchor_hidden = vis.no_overflow and !anchor.fits(placed.outer, placed.room);
+    // `anchor-valid` (1.72): hidden where what it was laid out by asked
+    // for a default anchor there is none of.
+    const valid_asked = vis.anchor_valid and l.default_asked;
+    if (vis.anchors_visible or valid_asked) {
+        if (try anchor.defaultOf(l, box, w.cb)) |a| {
+            if (vis.anchors_visible and anchor.anchorHidden(l, a, w.cb)) box.anchor_hidden = true;
+        } else if (valid_asked) box.anchor_hidden = true;
+    }
+}
+
+/// Where a box was put in its frame (`layOutIn`): its margin box, and the
+/// room its insets leave it (the inset-modified containing block) - x0,
+/// y0, x1, y1.
+const Placed = struct { outer: [4]i32, room: [4]i32 };
+
+/// A box positioned absolutely laid out in the frame `frame` and placed
+/// in its container; centred on `mid` across and down where it is set
+/// (`anchor-center`).
+fn layOutIn(l: *Layout, w: Waiting, frame_given: Frame, mid: [2]?i32) Error!Placed {
+    const box = w.box;
+    const frame = frame_given;
     const st = box.style;
     const inset = st.position.inset;
     const W = frame.width;
@@ -693,11 +850,13 @@ fn layOut(l: *Layout, w: Waiting) Error!void {
     // Put between its insets by its `justify-self`, where no `auto`
     // margin takes what is left.
     const outer_frame = frame_mod.outerOf(l, box);
-    const open = openSides(w, frame);
+    const open = openSides(l, w, frame);
     if (justify) |j| {
         if (!ml_auto and !mr_auto) {
             const start: Share = if (frame.rtl) .end else .start;
-            across.x = between(sideOf(j, box, outer_frame, 0, frame.rtl), j.overflow, start, open[0], W, l_in.?, r_in.?, across.margin_left +| across.width +| bp_x +| across.margin_right);
+            const outer = across.margin_left +| across.width +| bp_x +| across.margin_right;
+            const held: [2]i32 = if (frame.bounds) |b| .{ b[0], b[1] } else .{ 0, W };
+            across.x = if (mid[0]) |m| centredOn(m, j.overflow, start, open[0], W, l_in.?, r_in.?, outer, held) else between(sideOf(j, box, outer_frame, 0, frame.rtl), j.overflow, start, open[0], W, l_in.?, r_in.?, outer, held);
         }
     }
 
@@ -777,24 +936,30 @@ fn layOut(l: *Layout, w: Waiting) Error!void {
         } else if (al) |a| {
             // Put between its insets by its `align-self`, where no `auto`
             // margin takes what is left.
-            y = between(sideOf(a, box, outer_frame, 1, false), a.overflow, .start, open[1], H, t_in.?, b_in.?, mt +| h +| mb);
+            const held: [2]i32 = if (frame.bounds) |b| .{ b[2], b[3] } else .{ 0, H };
+            y = if (mid[1]) |m| centredOn(m, a.overflow, .start, open[1], H, t_in.?, b_in.?, mt +| h +| mb, held) else between(sideOf(a, box, outer_frame, 1, false), a.overflow, .start, open[1], H, t_in.?, b_in.?, mt +| h +| mb, held);
         }
     }
     box.margin[top] = mt;
     box.margin[bottom] = mb;
+    const placed = Placed{
+        .outer = .{ across.x, y, across.x +| across.margin_left +| across.width +| bp_x +| across.margin_right, y +| mt +| h +| mb },
+        .room = .{ l_in orelse 0, t_in orelse 0, W -| (r_in orelse 0), H -| (b_in orelse 0) },
+    };
     if (box.flags.placed_across) {
         // Kept from its containing block's border box, in that block's
         // frame, till the page is put onto the physical frame
         // (`frame.placeBack`).
         box.x = frame.x +| across.x +| across.margin_left;
         box.y = frame.y +| y +| mt;
-        return;
+        return placed;
     }
     // Placed in its container - the box its place is kept in -: the
     // frame's place there, and its own in the frame.
     const container_in_anchor = originIn(w.container, frame.anchor);
     box.x = frame.x -| container_in_anchor[0] +| across.x +| across.margin_left;
     box.y = frame.y -| container_in_anchor[1] +| y +| mt;
+    return placed;
 }
 
 /// A box positioned absolutely's `justify-self` or `align-self` `al`
@@ -851,7 +1016,7 @@ fn selfTurned(box: *const Box, outer: box_mod.Frame, axis: usize) bool {
 /// `GetOverflowConverter`) -; the initial containing block's end sides;
 /// none of the viewport's, nor of a block that does not scroll - one
 /// that clips alone.
-fn openSides(w: Waiting, frame: Frame) [2][2]bool {
+fn openSides(l: *const Layout, w: Waiting, frame: Frame) [2][2]bool {
     var inline_start = false;
     var inline_end = true;
     var block_start = false;
@@ -875,9 +1040,57 @@ fn openSides(w: Waiting, frame: Frame) [2][2]bool {
                 inline_end = false;
             }
         }
-    } else if (w.box.out == .fixed) return .{ .{ false, false }, .{ false, false } };
+    } else if (w.box.out == .fixed) {
+        // In an area (`position-area`), the viewport's end sides where
+        // the page reaches past it, which scrolls then, as Chrome 159
+        // has them; else none.
+        const root = l.root orelse return .{ .{ false, false }, .{ false, false } };
+        if (frame.bounds == null) return .{ .{ false, false }, .{ false, false } };
+        var reach = [2]i32{ root.x +| root.width +| root.margin[right], root.y +| root.height +| root.margin[bottom] };
+        var at = root.first;
+        while (at) |c| : (at = c.next) {
+            if (c.kind == .text or c.out != .none) continue;
+            reach[0] = @max(reach[0], root.x +| c.x +| c.width +| c.margin[right]);
+            reach[1] = @max(reach[1], root.y +| c.y +| c.height +| c.margin[bottom]);
+        }
+        const wide = reach[0] > l.viewport_width;
+        const high = reach[1] > l.viewport_height;
+        return .{ if (frame.rtl) .{ wide, false } else .{ false, wide }, .{ false, high } };
+    }
     const across: [2]bool = if (frame.rtl) .{ inline_end, inline_start } else .{ inline_start, inline_end };
     return .{ across, .{ block_start, block_end } };
+}
+
+/// Where `anchor-center` puts a box's margin box, `outer` long, between
+/// its insets: centred on `mid` (the anchor's centre), moved in to stay
+/// in the room they leave where it fits there but for `unsafe`; where it
+/// does not, held in that room and its containing block together as
+/// `between` holds it (Chrome 159).
+fn centredOn(mid: i32, overflow: css.OverflowPosition, start: Share, open: [2]bool, length: i32, lo_in: i32, hi_in: i32, outer: i32, held: [2]i32) i32 {
+    const free = length -| lo_in -| hi_in -| outer;
+    const at = mid -| @divTrunc(outer, 2);
+    if (overflow == .unsafe) return at;
+    if (free >= 0) return std.math.clamp(at, lo_in, lo_in +| free);
+    if (overflow == .safe) return between(.center, overflow, start, open, length, lo_in, hi_in, outer, held);
+    return holdIn(at, start, open, length, lo_in, hi_in, outer, held);
+}
+
+/// A margin box `outer` long at `at`, longer than the room its insets
+/// leave, moved in to stay in that room and its containing block
+/// together - at the block's start where it is longer than both -, but
+/// for the sides `open` (`between`).
+fn holdIn(at_given: i32, start: Share, open: [2]bool, length: i32, lo_in: i32, hi_in: i32, outer: i32, held: [2]i32) i32 {
+    var at = at_given;
+    const lo: ?i32 = if (open[0]) null else @min(held[0], lo_in);
+    const hi: ?i32 = if (open[1]) null else @max(held[1], length -| hi_in);
+    if (start == .end) {
+        if (lo) |v| at = @max(at, v);
+        if (hi) |v| at = @min(at, v -| outer);
+    } else {
+        if (hi) |v| at = @min(at, v -| outer);
+        if (lo) |v| at = @max(at, v);
+    }
+    return at;
 }
 
 /// Where alignment puts a box positioned absolutely between two insets
@@ -891,8 +1104,10 @@ fn openSides(w: Waiting, frame: Frame) [2][2]bool {
 /// `safe`; else - the default - is moved in to stay in that room and
 /// its containing block together, at the block's start where it is
 /// longer than both, but for the sides `open` (`openSides`, low then
-/// high), which hold it in nowhere (Blink's `ComputeInsets`).
-fn between(side: Share, overflow: css.OverflowPosition, start: Share, open: [2]bool, length: i32, lo_in_given: i32, hi_in_given: i32, outer: i32) i32 {
+/// high), which hold it in nowhere (Blink's `ComputeInsets`). `held`:
+/// the containing block's low and high sides in the frame - other than
+/// 0 and `length` in a frame cut to an area (`Frame.bounds`).
+fn between(side: Share, overflow: css.OverflowPosition, start: Share, open: [2]bool, length: i32, lo_in_given: i32, hi_in_given: i32, outer: i32, held: [2]i32) i32 {
     // A room of less than none: none, its end side's inset giving way.
     var lo_in = lo_in_given;
     var hi_in = hi_in_given;
@@ -907,8 +1122,8 @@ fn between(side: Share, overflow: css.OverflowPosition, start: Share, open: [2]b
         .end => lo_in +| free,
     };
     if (free < 0 and overflow == .none) {
-        const lo: ?i32 = if (open[0]) null else @min(0, lo_in);
-        const hi: ?i32 = if (open[1]) null else @max(length, length -| hi_in);
+        const lo: ?i32 = if (open[0]) null else @min(held[0], lo_in);
+        const hi: ?i32 = if (open[1]) null else @max(held[1], length -| hi_in);
         // The block's start side last, which keeps it then.
         if (start == .end) {
             if (lo) |v| at = @max(at, v);

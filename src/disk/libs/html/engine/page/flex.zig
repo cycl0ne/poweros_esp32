@@ -80,6 +80,7 @@ const box_mod = @import("box.zig");
 const flow = @import("flow.zig");
 const frame_mod = @import("frame.zig");
 const position = @import("position.zig");
+const gaps_mod = @import("gaps.zig");
 const seam = @import("seam.zig");
 const table = @import("table.zig");
 
@@ -356,6 +357,7 @@ pub fn layout(l: *Layout, box: *Box, inner: Containing, height: ?i32, least: i32
     for (f.lines.items()) |ln| placeAlong(&f, ln, main_room);
     for (f.lines.items()) |ln| placeAcross(&f, ln);
     place(&f, main_room, inner_cross);
+    try decorateGaps(&f, main_room, inner_cross);
     baselines(&f);
     try waitAbsolute(&f, main_room, inner_cross);
     return if (f.axes.horizontal) inner_cross else main_room;
@@ -1233,6 +1235,42 @@ fn place(f: *Flex, content_main: i32, inner_cross: i32) void {
                 c.y +|= d[1];
             }
         }
+    }
+}
+
+/// The rules in its gaps (`gaps.zig`, since 1.72): from its lines and
+/// its items' margin boxes in them.
+noinline fn decorateGaps(f: *Flex, content_main: i32, inner_cross: i32) Error!void {
+    const l = f.l;
+    const box = f.box;
+    box.gap_rules = &.{};
+    if (!l.gaps or !gaps_mod.any(box.style)) return;
+    const memory = l.memory;
+    const lines = memory.alloc(gaps_mod.FlexLine, f.lines.len) orelse return error.OutOfMemory;
+    defer memory.free(gaps_mod.FlexLine, lines);
+    for (f.lines.items(), lines) |ln, *out| out.* = .{ .cross = .{ ln.cross_at, ln.cross_at +| ln.cross }, .first = ln.first, .count = ln.count };
+    const items = memory.alloc(gaps_mod.FlexItem, f.items.len) orelse return error.OutOfMemory;
+    defer memory.free(gaps_mod.FlexItem, items);
+    for (f.items.items(), items) |it, *out| out.* = .{ it.main_at, it.main_at +| it.outerMain(it.target) };
+    const axes = f.axes;
+    const frame: gaps_mod.FlexFrame = .{
+        .horizontal = axes.horizontal,
+        .main_reverse = axes.main_reverse,
+        .cross_reverse = axes.cross_reverse,
+        .main = content_main,
+        .cross = inner_cross,
+        .x0 = box.border[left] +| box.padding[left],
+        .y0 = box.border[top] +| box.padding[top],
+        .rtl = axes.rtl,
+    };
+    try gaps_mod.ofFlex(l, box, lines, items, frame);
+    // In a multi-column container's flow: kept for its rules where a
+    // break goes through it (`gaps.ofFlexBroken`).
+    if (box.gap_rules.len > 0 and l.gap_grids != null) {
+        const boxes = memory.alloc(*Box, f.items.len) orelse return error.OutOfMemory;
+        defer memory.free(*Box, boxes);
+        for (f.items.items(), boxes) |it, *out| out.* = it.box;
+        try gaps_mod.planFlex(l, box, lines, items, boxes, frame);
     }
 }
 

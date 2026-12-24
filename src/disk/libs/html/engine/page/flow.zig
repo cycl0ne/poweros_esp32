@@ -82,6 +82,10 @@ const box_mod = @import("box.zig");
 const line = @import("line.zig");
 const hints = @import("hints.zig");
 const tree = @import("../tree.zig");
+
+/// Where a box that scrolls - its element's - was scrolled to, in 64ths
+/// from its start (`Page.kept`).
+pub const KeptScroll = struct { node: *const tree.Node, x: i32, y: i32 };
 const table = @import("table.zig");
 const float_mod = @import("float.zig");
 const position = @import("position.zig");
@@ -97,6 +101,7 @@ const math_layout = @import("math/layout.zig");
 const svg_space = @import("svg_space.zig");
 const trim = @import("trim.zig");
 const ruby = @import("ruby.zig");
+const letter_mod = @import("letter.zig");
 
 const Box = box_mod.Box;
 const Face = box_mod.Face;
@@ -112,6 +117,23 @@ pub const KnownLanguage = struct {
     node: ?*const tree.Node = null,
     language: ?[]const u8 = null,
 };
+
+/// A measure of text the layout keeps (`Layout.keptMeasure`): the
+/// kerning of a space with the character beside it in a face, as
+/// `line.spaceKerning` measured it, or a piece's width shaped with what
+/// is around it (`line.shapedWidth`) - `owner` the face or font, `bytes`
+/// the text with what it was measured from and how, `how` which measure
+/// (since 1.72).
+pub const Measured = struct {
+    owner: usize = 0,
+    bytes: [64]u8 = undefined,
+    len: u8 = 0,
+    how: u8 = 0,
+    value: i32 = 0,
+};
+
+/// How many measures a layout keeps (`Layout.measured`).
+const measured_count = 1024;
 
 /// What a page is laid out with: its fonts, and memory for what layout
 /// leaves.
@@ -138,6 +160,50 @@ pub const Layout = struct {
     /// baseline_source`); else an inline block is aligned by the
     /// baseline `auto` gives it.
     baseline_source: bool = true,
+    /// Whether the styles keep `initial-letter` (`page.Options.
+    /// initial_letter`); else none is laid out as one.
+    initial_letter: bool = true,
+    /// Whether the styles keep anchor positioning (`page.Options.
+    /// anchors`); else nothing is placed by an anchor.
+    anchors: bool = true,
+    /// Whether the styles keep `clip` (`page.Options.clip_rect`); else
+    /// no box is clipped by one.
+    clip_rect: bool = true,
+    /// Whether the styles keep gap decorations (`page.Options.gaps`);
+    /// else a multi-column container's column rule alone is drawn.
+    gaps: bool = true,
+    /// The grids laid out in the flow of the multi-column container being
+    /// laid out, for their rules worked out again where its flow breaks
+    /// them (`gaps.ofGridBroken`); null outside one.
+    gap_grids: ?*@import("gaps.zig").Plans = null,
+    /// The anchors of this layout by name (`anchor.Map`), found the
+    /// first time a box asks for one.
+    anchor_map: ?*@import("anchor.zig").Map = null,
+    /// Whether a box was placed by anchors in this layout: a scroll then
+    /// lays the page out again (`Page.scrollNode`), the boxes where their
+    /// anchors were scrolled to (since 1.72).
+    anchored_any: bool = false,
+    /// Whether the style `anchor.resolve` last worked out asked for its
+    /// box's default anchor: an `anchor()` or `anchor-size()` naming
+    /// none, an area, anchor-centring (`position-visibility:
+    /// anchor-valid`).
+    default_asked: bool = false,
+    /// Whether an anchor a box was placed by was seen through a box that
+    /// scrolls between it and that box's containing block, or one
+    /// `fixed` from one that is not, or the other way round: a scroll of
+    /// a box, or of the page, then lays the page out again
+    /// (`Page.scrollNode`); else what scrolls moves the box and its
+    /// anchors alike (since 1.72).
+    anchored_scrolls: bool = false,
+    anchored_view: bool = false,
+    /// Where the page's boxes that scroll were scrolled to before this
+    /// layout (`Page.kept`), which boxes placed by anchors are placed by
+    /// (since 1.72).
+    kept_scrolls: []const KeptScroll = &.{},
+    /// Where the viewport was scrolled to before it, in 64ths.
+    kept_view: [2]i32 = .{ 0, 0 },
+    /// The cap heights initial letters were last sized by (since 1.72).
+    letter_caps: letter_mod.Caps = .{},
     /// The document's own language, which text with no `lang` over it
     /// is in (`line.documentLanguage`): looked for once the boxes are
     /// made, the document maybe changed, and kept here - `language_length`
@@ -152,6 +218,10 @@ pub const Layout = struct {
     /// language is looked for again.
     languages: [8]KnownLanguage = @splat(.{}),
     languages_next: u8 = 0,
+    /// The measures of text kept (`keptMeasure`), made as the first is
+    /// kept; the faces and fonts they are of stay open with the layout,
+    /// and they with them (since 1.72).
+    measured: ?[]Measured = null,
     /// The fonts opened, one for each font group the cascade made.
     faces: PointerMap(*Face) = .{},
     face_list: memory_mod.List(*Face) = .{},
@@ -285,7 +355,41 @@ pub const Layout = struct {
         if (l.crossed_sized.count > 0) l.crossed_sized.clear();
     }
 
+    /// The measure kept for `owner`, `bytes` and `how` (`keepMeasure`);
+    /// null for none.
+    pub fn keptMeasure(l: *const Layout, owner: *const anyopaque, bytes: []const u8, how: u8) ?i32 {
+        const all = l.measured orelse return null;
+        const k = &all[measuredSlot(owner, bytes, how)];
+        if (k.owner != @intFromPtr(owner) or k.how != how or !std.mem.eql(u8, k.bytes[0..k.len], bytes)) return null;
+        return k.value;
+    }
+
+    /// Keeps a measure, in place of one before it in its slot; none where
+    /// there is not the memory, or `bytes` are longer than kept.
+    pub fn keepMeasure(l: *Layout, owner: *const anyopaque, bytes: []const u8, how: u8, value: i32) void {
+        if (bytes.len > @typeInfo(@FieldType(Measured, "bytes")).array.len) return;
+        const all = l.measured orelse made: {
+            const made = l.memory.alloc(Measured, measured_count) orelse return;
+            @memset(made, .{});
+            l.measured = made;
+            break :made made;
+        };
+        const k = &all[measuredSlot(owner, bytes, how)];
+        k.* = .{ .owner = @intFromPtr(owner), .len = @intCast(bytes.len), .how = how, .value = value };
+        @memcpy(k.bytes[0..bytes.len], bytes);
+    }
+
+    fn measuredSlot(owner: *const anyopaque, bytes: []const u8, how: u8) usize {
+        var h: u32 = 2166136261;
+        const at: usize = @intFromPtr(owner);
+        for ([_]u8{ @truncate(at >> 3), @truncate(at >> 11), @truncate(at >> 19), how }) |b| h = (h ^ b) *% 16777619;
+        for (bytes) |b| h = (h ^ b) *% 16777619;
+        return h % measured_count;
+    }
+
     pub fn deinit(l: *Layout) void {
+        if (l.measured) |all| l.memory.free(Measured, all);
+        l.measured = null;
         for (l.face_list.items()) |f| {
             l.fonts.close(f.font);
             if (f.features.len > 0) l.memory.free(css.FeatureSetting, f.features);
@@ -293,6 +397,7 @@ pub const Layout = struct {
         }
         l.face_list.deinit(l.memory);
         l.faces.deinit(l.memory);
+        l.letter_caps = .{};
         l.variants.deinit(l.memory);
         l.waiting.deinit(l.memory);
         l.frames.deinit(l.memory);
@@ -1431,6 +1536,10 @@ pub fn layoutRoot(l: *Layout, root: *Box, width: i32, height: i32) Error!void {
     l.waiting.clear();
     l.foreigns.clear();
     l.root = root;
+    l.anchor_map = null;
+    l.anchored_any = false;
+    l.anchored_scrolls = false;
+    l.anchored_view = false;
     l.lead = 0;
     l.met_vertical = false;
     l.annotations = holdsAnnotation(root);
@@ -1745,6 +1854,7 @@ pub const Laid = struct {
         clamp_mark: u32,
         clamp_ellipsis: ?[]const u8,
         multicol: ?*box_mod.Multicol,
+        gap_rules: []box_mod.GapRule,
 
         fn of(b: *const Box) Left {
             return .{
@@ -1764,6 +1874,7 @@ pub const Laid = struct {
                 .clamp_mark = b.clamp_mark,
                 .clamp_ellipsis = b.clamp_ellipsis,
                 .multicol = b.multicol,
+                .gap_rules = b.gap_rules,
             };
         }
     };
@@ -1819,6 +1930,7 @@ pub const Laid = struct {
         b.clamp_mark = e.clamp_mark;
         b.clamp_ellipsis = e.clamp_ellipsis;
         b.multicol = e.multicol;
+        b.gap_rules = e.gap_rules;
     }
 };
 
@@ -2809,14 +2921,14 @@ fn keepScroll(l: *Layout, box: *Box, bars: Bars, reach: [2]i32, overflow: [2]css
 /// padding.
 pub fn overflowOf(box: *const Box, flow: i32) [2]i32 {
     var reach = [2]i32{ 0, 0 };
-    reachOf(box, 0, 0, &reach, true);
+    reachOf(box, box, 0, 0, &reach, true);
     const down = box.padding[top] +| flow +| box.padding[bottom];
     return .{ reach[0] -| box.border[left] +| box.padding[right], @max(reach[1] -| box.border[top], down) };
 }
 
 /// The right and bottom edges of what `box` holds, its border box at
 /// (`x`, `y`), into `reach`: not past a box that cuts off what it holds.
-fn reachOf(box: *const Box, x: i32, y: i32, reach: *[2]i32, own: bool) void {
+fn reachOf(scroller: *const Box, box: *const Box, x: i32, y: i32, reach: *[2]i32, own: bool) void {
     if (!own) {
         reach[0] = @max(reach[0], x +| box.width);
         reach[1] = @max(reach[1], y +| box.height);
@@ -2830,7 +2942,7 @@ fn reachOf(box: *const Box, x: i32, y: i32, reach: *[2]i32, own: bool) void {
             // Blink has it).
             if (box.flags.scrolls) return;
             var inner = reach.*;
-            reachOf(box, x, y, &inner, true);
+            reachOf(scroller, box, x, y, &inner, true);
             const a = @import("paint.zig").clipArea(box, x, y);
             const painted = box_mod.containOf(box) & css.CSSCN_PAINT != 0;
             const st = box.style.box;
@@ -2844,7 +2956,7 @@ fn reachOf(box: *const Box, x: i32, y: i32, reach: *[2]i32, own: bool) void {
         // shown: as far across as its last column's, as far down as the
         // lowest.
         var inner = [2]i32{ x, y };
-        reachInside(box, x, y, &inner);
+        reachInside(scroller, box, x, y, &inner);
         for (m.pieces) |p| {
             // Its flow across the page: its pieces' bands across it
             // (since 1.38).
@@ -2858,14 +2970,14 @@ fn reachOf(box: *const Box, x: i32, y: i32, reach: *[2]i32, own: bool) void {
         }
         return;
     }
-    reachInside(box, x, y, reach);
+    reachInside(scroller, box, x, y, reach);
 }
 
 /// The right and bottom edges of a box's lines and children, as they
 /// are laid out - not a fieldset's rendered legend where the fieldset
 /// scrolls, which is out of the anonymous box it scrolls below it, as
 /// Chrome 158 has it (since 1.55).
-fn reachInside(box: *const Box, x: i32, y: i32, reach: *[2]i32) void {
+fn reachInside(scroller: *const Box, box: *const Box, x: i32, y: i32, reach: *[2]i32) void {
     if (box.lines) |ls| {
         const cx = x +| box.border[left] +| box.padding[left];
         const cy = y +| box.border[top] +| box.padding[top];
@@ -2881,7 +2993,7 @@ fn reachInside(box: *const Box, x: i32, y: i32, reach: *[2]i32) void {
     var child = box.first;
     while (child) |c| : (child = c.next) {
         if (scrolled and c.flags.legend) continue;
-        reachChild(c, x, y, reach);
+        reachChild(scroller, c, x, y, reach);
     }
     // A flex or a grid container's items with their margins (CSS
     // Overflow 3's 2.2, as Chrome has it; since 1.49).
@@ -2898,18 +3010,22 @@ fn reachInside(box: *const Box, x: i32, y: i32, reach: *[2]i32) void {
 
 /// A child's reach: a box that is not inline at its place, an inline
 /// box's own children through it.
-fn reachChild(c: *const Box, x: i32, y: i32, reach: *[2]i32) void {
+fn reachChild(scroller: *const Box, c: *const Box, x: i32, y: i32, reach: *[2]i32) void {
     if (c.kind == .text or c.kind == .line_break) return;
     if (c.kind == .@"inline") {
         var g = c.first;
-        while (g) |gc| : (g = gc.next) reachChild(gc, x, y, reach);
+        while (g) |gc| : (g = gc.next) reachChild(scroller, gc, x, y, reach);
         return;
     }
     if (c.out == .fixed) return;
+    // A box positioned absolutely whose containing block is outside the
+    // box that scrolls is none of its (as Chrome has it; since 1.72) -
+    // laid out again in place, where it was put stays.
+    if (c.out == .absolute and !position.withinOf(position.containingBlockOf(c), scroller)) return;
     // What a foreignObject holds is drawn in its svg, a picture, which
     // holds what it draws (since 1.59).
     if (c.foreign != null) return;
-    reachOf(c, x +| c.x, y +| c.y, reach, false);
+    reachOf(scroller, c, x +| c.x, y +| c.y, reach, false);
 }
 
 /// How far left what `box` draws reaches, its border box at `x`, of
@@ -3069,6 +3185,9 @@ pub fn putFloat(l: *Layout, c: *Box, inner: Containing, x0: i32, y0: i32, y: i32
     var at_y = inner.bfc_y +| y;
     if (l.bfc.clearance(clearOf(c, inner.rtl))) |low| at_y = @max(at_y, low);
     const side: float_mod.Side = if (c.out == .float_right) .right else .left;
+    // Below the initial letters on its side (since 1.72), as Blink
+    // places a float (`FindLayoutOpportunityForFloat`).
+    if (l.bfc.letterClearance(if (side == .left) .left else .right)) |low| at_y = @max(at_y, low);
     var at = l.bfc.place(side, w, h, at_y, inner.bfc_x, inner.bfc_x +| inner.width);
     // Pushed to the next column of a multi-column container it is in:
     // there (`Box.pushed`; since 1.69).
@@ -3243,6 +3362,17 @@ fn layoutChildren(l: *Layout, parent: *Box, inner: Containing, top_collapses: bo
         // where its border box fits between them. Floats adjoining its
         // margin come down with it: where it does not fit beside them
         // without it, below them, its margin gone.
+        // A flow root below every initial letter (since 1.72), as Blink
+        // clears it (`ClearanceOffsetIncludingInitialLetter`).
+        if (avoidsFloats(c) and l.bfc.floats.len > 0) {
+            if (belowLetters(l, inner.bfc_y +| est)) |low| {
+                est = low -| inner.bfc_y;
+                cleared = true;
+                cb.strut = .{};
+                cb.adjoining = null;
+                cb.bfc_y = inner.bfc_y +| est;
+            }
+        }
         if (avoidsFloats(c) and l.bfc.floats.len > 0) {
             var placed = Beside{ .y = est, .room = null };
             if (adjoining != null and !cleared) {
@@ -3411,6 +3541,14 @@ fn placeChild(c: *Box, o: Outcome, r: *Children, pending: *Strut, at_top: *bool,
         c.y = y0 +| y +| pending.sum();
     }
     return c.y -| y0;
+}
+
+/// The bottom of the lowest initial letter in the formatting context
+/// where it is below `y`, else null (since 1.72): kept out of
+/// `layoutChildren`, whose frame it would grow.
+noinline fn belowLetters(l: *const Layout, y: i32) ?i32 {
+    const low = l.bfc.letterClearance(.both) orelse return null;
+    return if (y < low) low else null;
 }
 
 /// Where a box that avoids floats goes: its border box's top in its
@@ -3858,7 +3996,8 @@ fn widestOption(l: *Layout, select: *const tree.Node, face: *const Face, t: css.
         var text: []const u8 = room[0..@min(w.len, room.len)];
         var changed: [1536]u8 = undefined;
         if (transform.active(t)) text = transformed(l.unicode_base, t, text, &changed);
-        if (text.len > 0) widest = @max(widest, l.fonts.width(face.font, text, .{}));
+        // Each stretch of one level read as it is (1.72).
+        if (text.len > 0) widest = @max(widest, line.widthInLevels(l, face.font, text, .{}, false));
     }
     // Whole pixels, up, as Blink keeps it (`MenuListSelectType::
     // UpdateOptionsWidth`'s ceilf; since 1.46).

@@ -935,6 +935,18 @@ fn openGroup(h: *_page.Held, gb: *GraphicsBase, part: Part, index: usize, item: 
         groups.count += 1;
         return;
     }
+    // One a 2D translate by whole pixels alone moves, drawn at the
+    // page's scale: what it holds drawn straight on what it is in, that
+    // much along, as Chrome draws it (1.72) - no layer rounding its
+    // overlapping glyphs twice.
+    if (w.zoom == null and !keep and depth_of == null) if (fx.drawnStraight(g, h.page.fx.backdrops)) |t| {
+        open[groups.count] = .{ .rp = w.to, .surface = w.surface, .x = w.ox, .y = w.oy, .current = w.current, .cull = w.cull, .layer = undefined, .layer_rp = undefined, .left = left, .top = top, .source = undefined, .effect = item.effect, .bare = true, .moved = true, .zoom = w.zoom };
+        groups.count += 1;
+        w.ox +|= t[0];
+        w.oy +|= t[1];
+        w.cull = .{ .min_x = w.cull.min_x -| t[0], .min_y = w.cull.min_y -| t[1], .max_x = w.cull.max_x -| t[0], .max_y = w.cull.max_y -| t[1] };
+        return;
+    };
     // Where its corner lands on what it is drawn in - which
     // may be drawn at a scale (1.62) -, and it as laid there.
     const place = fx.seatOf(w.zoom, w.ox, w.oy, left, top);
@@ -1021,6 +1033,13 @@ fn closeGroup(h: *_page.Held, gb: *GraphicsBase, effects: *?Effects, groups: *Gr
     if (groups.count == 0) return;
     groups.count -= 1;
     const o = groups.room.?.open[groups.count];
+    // Drawn straight, moved along (`fx.drawnStraight`): where the page
+    // is drawn put back.
+    if (o.moved) {
+        w.ox = o.x;
+        w.oy = o.y;
+        w.cull = o.cull;
+    }
     if (o.bare) return;
     var group = h.page.fx.effects.items()[o.effect].group;
     // A box of a 3D rendering context drawn with the others
@@ -2533,6 +2552,9 @@ const Open = struct {
     /// Drawn as if it were none (`fx.isBare`): no layer, nothing to put
     /// back.
     bare: bool = false,
+    /// Drawn straight but moved along (`fx.drawnStraight`, 1.72): its
+    /// `x`, `y` and `cull` put back as it closes.
+    moved: bool = false,
     /// Of a group that moves, at this index of the list: its layer kept
     /// at its end (`keepLayer`).
     kept: ?u32 = null,

@@ -776,6 +776,7 @@ fn settle(l: *Layout, b: *Box) Error!void {
         if (b.lines) |ls| linesBack(b, ls, f);
         if (b.grid) |g| try gridBack(l, b, g, f);
         if (b.multicol) |m| multicolBack(b, m, f);
+        gapRulesBack(b, f);
     }
     try settleIn(l, b, b, f);
     if (b.marker) |m| {
@@ -955,6 +956,7 @@ pub fn moveContent(container: *Box, parent: *Box, dx: i32) void {
             }
             for (m.rules) |*r| r.x +|= dx;
         }
+        for (container.gap_rules) |*r| r.x +|= dx;
     }
     var at = parent.first;
     while (at) |c| : (at = c.next) {
@@ -1009,6 +1011,21 @@ fn multicolBack(b: *const Box, m: *box_mod.Multicol, f: Frame) void {
     }
     m.across = true;
     m.back = f == .rl;
+}
+
+/// A container's gap decorations put onto the physical frame (since
+/// 1.72): a rule down its frame then across the page, and the other way.
+fn gapRulesBack(b: *Box, f: Frame) void {
+    for (b.gap_rules) |*r| {
+        const turned_back = back(f, .{ .x = r.x, .y = r.y, .width = r.width, .height = r.height }, b.width, b.height);
+        r.x = turned_back.x;
+        r.y = turned_back.y;
+        r.width = turned_back.width;
+        r.height = turned_back.height;
+        r.down = !r.down;
+        r.gap_before = 0;
+        r.gap_after = 0;
+    }
 }
 
 /// A table box's grid put onto the physical frame: its columns rows and
