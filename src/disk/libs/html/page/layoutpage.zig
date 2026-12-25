@@ -125,6 +125,13 @@ const _page = @import("_page.zig");
 /// drawn. Where only a scroll moved them since (`PageStale`), those
 /// elements alone are styled again.
 ///
+/// Since 1.75 the page's frames - `<iframe>`, `<frame>` in a
+/// `<frameset>`, an `<object>` or `<embed>` of a page or an SVG
+/// document - are pages of their own, each fetched through the hook and
+/// laid out in its box as Chrome 159 lays it out, and its `<meta
+/// http-equiv="refresh">` is handed to the program once it is first laid
+/// out (`HPA_Refresh`).
+///
 /// Since 1.11 a block with `column-count` or `column-width` lays its
 /// content out in columns (CSS Multi-column Layout 1): as many and as
 /// wide as its width, the count and the width and `column-gap` make
@@ -210,5 +217,7 @@ pub fn LayoutPage(hb: *HTMLBase, page: *html.Page, width: u32, height: u32) i32 
         error.OutOfMemory => html.HTMLERR_NOMEM,
         error.Aborted => html.HTMLERR_ABORTED,
     };
+    // Its refresh handed to the program once it is laid out (since 1.75).
+    _page.tellRefresh(h);
     return html.HTML_OK;
 }

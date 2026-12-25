@@ -748,7 +748,86 @@ pub const LIBRARY_VERSION = 1;
 /// write it). Inline SVG takes CSS width and height on rect, image,
 /// foreignObject and an inner svg. New features need css.library 1.44;
 /// before it they are left out.
-pub const LIBRARY_REVISION = 74;
+/// 75: Frames: `<iframe>` (src, srcdoc, loading=lazy),
+/// `<frame>`/`<frameset>` as Blink lays them out, `<object>`/`<embed>`
+/// of a page or an SVG document - each a page of its own with its own
+/// viewport, scroll bars, scheme and background, its links opening in
+/// it or where their target says, points, focus, keys and scrolls
+/// reaching it, Tab going down into it and out again; clipped to their
+/// rounded content box and kept inside a blending group's layer; a
+/// frame's canvas following the used colour schemes, its page
+/// preferring its element's scheme; a text document in a frame as
+/// Chrome's TextDocument; frames sharing the system sheets, documents
+/// with held elements kept until the page goes. `frame-sizing` for
+/// responsive iframes. `<details name>` groups; fragments open shut
+/// details and `hidden=until-found`. Image maps (area hit testing,
+/// links, focus, hand pointer). `<marquee>` that moves. `HPA_Refresh`
+/// / `RefreshHook` for `<meta http-equiv=refresh>`, parsed and chosen
+/// as Chrome does (fewest seconds, the later on a tie), in frames
+/// through AnimatePage (none in a sandbox without scripts). `<meta
+/// name=color-scheme>` read. `srcdoc` documents never in quirks mode;
+/// the initial `color` is the used scheme's CanvasText.
+/// `-webkit-cross-fade()` blended in backgrounds as Blink's
+/// CrossfadeGeneratedImage. An inline box hit only inside its box.
+/// Grid items aligned by their baselines in both axes as Blink groups
+/// them (justify-self baseline, major and minor groups by baseline
+/// writing mode, synthesized baselines, orthogonal items, subgrid
+/// items sharing their column's and crossed baselines, cyclic
+/// fallback, the shim kept past a fixed maximum); grid items of an
+/// aspect-ratio stretched across by `normal` where their height is a
+/// percentage of rows not fixed; the cyclic-percentage fallback
+/// looking at min and max sizes; align-content spreading fixed rows in
+/// the areas items are measured in before the columns are sized; a
+/// grid's scrollable overflow from its aligned tracks. Tables:
+/// stretched as grid items (held by their min and max heights); a
+/// made-up baseline at the block-start edge in vertical-lr; row
+/// groups, rows and cells positioned or stacking painted as layers of
+/// their own, boxes positioned in rows and row groups laid out,
+/// captions positioned relatively; no inline-block baseline from a
+/// table; border-spacing logical and column backgrounds in vertical
+/// tables; orthogonal cells measured with their own edges, aligned and
+/// as long as their rows, their collapsed borders turned into their
+/// frame; cells measured without their set height first, restricted
+/// cells as Blink's; cell box-shadows; row and row-group outlines;
+/// part backgrounds cut to a cell's border shape; columns placed from
+/// the start side of right-to-left tables and made as Blink's
+/// CreateColumn (a percentage one not merged, no max-width, a
+/// min-width their least width); tables' max-width in their intrinsic
+/// contributions; fractional percentages of width and height
+/// attributes, `-0` as a non-negative integer. Positioned boxes:
+/// absolutely positioned tables no narrower than their content and no
+/// wider than their containing block; inline containing blocks from
+/// the first part's start to the last part's end across block splits;
+/// insets leaving negative room giving way at the end side; the room
+/// of centred static areas for orthogonal boxes; colour wells,
+/// sliders, progress bars and meters stretched between insets; sticky
+/// boxes' scroll containers found up their containing blocks (those in
+/// a viewport-fixed box not moved by its scrolling); scroll bars
+/// painted under positioned boxes whose containing block is outside
+/// the scroller; an inline box opened before collapsed white space at
+/// a break kept on the line before. Flex containers broken across
+/// columns as Chrome 159 breaks them: in a column of flex items in
+/// more lines than one the gap and the room `justify-content` spreads
+/// above the first item after a break dropped, a break
+/// `break-before`/`break-after` avoid at the column's end taken before
+/// the item above, an item a break is forced before keeping its
+/// margin, an item pushed whole having its margin cut off, a later
+/// line whose first item a break is forced before below its margin
+/// begun in the next column, an item no wider than nothing at a line's
+/// end edge in the next line; a column's flex item whose `flex-basis`
+/// is its content's grown as what it holds is broken; a column of flex
+/// items' first item pushed whole where the room above it begins in a
+/// column before. A block of a height given that fits a column: a
+/// monolithic box first in it overflowing the column not pushed, what
+/// follows in it in the next column; breaks in what overflows such a
+/// box not taken where a box after it may not break; a last child
+/// ending right at the column's end kept in that column. A
+/// multi-column container that holds nothing broken as an empty block;
+/// a first child, flex row or grid row below its container's
+/// block-start border and padding pushed whole, the break before it a
+/// last resort. New features need css.library 1.45; before it they are
+/// left out.
+pub const LIBRARY_REVISION = 75;
 const BUILD_DATE = "25.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

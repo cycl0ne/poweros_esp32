@@ -144,7 +144,7 @@ pub fn ActivateNode(hb: *HTMLBase, page: *html.Page, node: ?*const html.Node, x:
     const h = _page.heldOf(page);
     damage.* = .{};
     if (node) |n| {
-        if (engine.tree.rootOf(n) != h.document.node) return html.HTMLACT_NONE;
+        if (!_page.ownsNode(h, n)) return html.HTMLACT_NONE;
     }
     const unit = engine.page_seam.unit;
     const answer = h.page.activate(node, x *| unit, y *| unit) catch {

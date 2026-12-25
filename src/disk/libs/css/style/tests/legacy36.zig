@@ -403,6 +403,7 @@ test "WebKit's gradients drawn as Blink draws them (1.44)" {
         \\.n { background-image: -webkit-gradient(radial, 50% 50%, 40, 50% 50%, 0, from(red), color-stop(25%, lime), to(blue)) }
         \\.o { background-image: -webkit-cross-fade(url(a), -webkit-linear-gradient(red, blue), 0.6) }
         \\.p { background-image: -webkit-cross-fade(url(a), -webkit-linear-gradient(red, blue), 40%) }
+        \\.q { background-image: -webkit-cross-fade(none, url(b), 150%) }
     , .{ .origin = .author });
     defer sheet_module.dispose(own);
     try cascade.addSheet(system);
@@ -465,12 +466,30 @@ test "WebKit's gradients drawn as Blink draws them (1.44)" {
     try expectStop(g, 1, 30, 0);
     try expectStop(g, 2, 40, 0);
     try testing.expectEqual(@as(u32, 0xff0000ff), g.stops.?[0].colour.argb);
-    // -webkit-cross-fade(): the picture shown more of.
-    g = try gradientOf(cascade, "o");
-    try testing.expectEqual(@as(f32, 180), g.angle);
+    // -webkit-cross-fade(): both pictures and the amount (1.45).
+    {
+        const st = try enter(cascade, "o");
+        defer cascade.leave();
+        const cf = st.effects.background_images.?[0].crossFade().?;
+        try testing.expectEqual(css.ImageKind.url, cf.from.kind);
+        try testing.expectEqual(css.ImageKind.gradient, cf.to.kind);
+        try testing.expectEqual(@as(f32, 180), cf.to.gradient.?.angle);
+        try testing.expectApproxEqAbs(@as(f32, 0.6), cf.amount, 1e-6);
+    }
     {
         const st = try enter(cascade, "p");
         defer cascade.leave();
-        try testing.expectEqual(css.ImageKind.url, st.effects.background_images.?[0].kind);
+        const cf = st.effects.background_images.?[0].crossFade().?;
+        try testing.expectEqualStrings("a", std.mem.span(cf.from.url.?));
+        try testing.expectApproxEqAbs(@as(f32, 0.4), cf.amount, 1e-6);
+    }
+    {
+        // `none` a picture of nothing; the amount held at 1.
+        const st = try enter(cascade, "q");
+        defer cascade.leave();
+        const cf = st.effects.background_images.?[0].crossFade().?;
+        try testing.expectEqual(css.ImageKind.none, cf.from.kind);
+        try testing.expectEqual(css.ImageKind.url, cf.to.kind);
+        try testing.expectEqual(@as(f32, 1), cf.amount);
     }
 }

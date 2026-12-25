@@ -943,12 +943,24 @@ pub fn shapedBox(p: *Painter, box: *const Box, st: *const css.Style, bs: *const 
 /// What a box with a border shape cuts off what it holds at: the
 /// inner edge of its border (`ShapeSet.inner`), as a link.
 pub fn shapedClip(p: *Painter, box: *const Box, bs: *const css.BorderShape, x: i32, y: i32) Error!?Link {
+    return shapeLink(p, box, bs, x, y, false);
+}
+
+/// What a box with a border shape cuts its background to, its second
+/// shape where it has two, else its one (`shapedBox`), as a link: the
+/// backgrounds of a table's parts behind a cell so cut (since
+/// html.library 1.75).
+fn backgroundShapeClip(p: *Painter, box: *const Box, bs: *const css.BorderShape, x: i32, y: i32) Error!?Link {
+    return shapeLink(p, box, bs, x, y, true);
+}
+
+fn shapeLink(p: *Painter, box: *const Box, bs: *const css.BorderShape, x: i32, y: i32, background: bool) Error!?Link {
     const store = p.fx.?;
     const own = Area{ .x = x, .y = y, .width = box.width, .height = box.height };
     const gx = fx_mod.pixels(x) * seam.unit;
     const gy = fx_mod.pixels(y) * seam.unit;
     const set = try p.shapeSet(store, box, box.style, bs, own, gx, gy) orelse return null;
-    const clip = try fx_mod.regionClip(p.memory, store, set.inner());
+    const clip = try fx_mod.regionClip(p.memory, store, if (!background) set.inner() else if (set.second) |r| r else set.base);
     const index = try store.add(p.memory, .{ .group = .{ .clip_path = clip } });
     const b = clip.bounds;
     const reach = unite(.{ .x = gx, .y = gy, .width = box.width, .height = box.height }, .{
@@ -1170,14 +1182,22 @@ pub fn tableBackground(p: *Painter, box: *const Box, x: i32, y: i32) Error!void 
     while (group) |gb| : (group = gb.next) {
         if (gb.part != .row_group) continue;
         const ga = Area{ .x = x +| gb.x, .y = y +| gb.y, .width = gb.width, .height = gb.height };
+        // A row group's and a row's outlines, over the content of the
+        // stacking context, as a cell's are (since html.library 1.75).
+        if (!isLayer(gb)) try partOutline(p, gb, ga);
         var row = gb.first;
         while (row) |rb| : (row = rb.next) {
             const ra = Area{ .x = ga.x + rb.x, .y = ga.y + rb.y, .width = rb.width, .height = rb.height };
+            if (!isLayer(gb) and !isLayer(rb)) try partOutline(p, rb, ra);
             var cell = rb.first;
             while (cell) |cb| : (cell = cb.next) {
                 if (cb.cell.gone) continue;
                 const ca = Area{ .x = ra.x + cb.x, .y = ra.y + cb.y, .width = cb.width, .height = cb.height };
-                try p.cellBackgrounds(box, g, x, y, gb, ga, rb, ra, cb, ca);
+                // Of a row group, a row or a cell positioned or making a
+                // stacking context, what is behind it: it paints its own
+                // as a layer (`tablePart`, since 1.75).
+                const upto = (layerLevel(gb, rb, cb, .columns) orelse Level.content).before();
+                try cellBackgroundsOf(p, g, x, y, gb, ga, rb, ra, cb, ca, .columns, upto);
             }
         }
     }
@@ -1205,7 +1225,8 @@ pub fn repeatedGroup(p: *Painter, box: *const Box, group: *const Box, x: i32, y:
             if (cb.cell.gone) continue;
             if (backgrounds) {
                 const ca = Area{ .x = ra.x + cb.x, .y = ra.y + cb.y, .width = cb.width, .height = cb.height };
-                try p.cellBackgrounds(box, g, x, y, gb, ga, rb, ra, cb, ca);
+                const upto = (layerLevel(gb, rb, cb, .columns) orelse Level.content).before();
+                try cellBackgroundsOf(p, g, x, y, gb, ga, rb, ra, cb, ca, .columns, upto);
             }
         }
     }
@@ -1213,7 +1234,7 @@ pub fn repeatedGroup(p: *Painter, box: *const Box, group: *const Box, x: i32, y:
     while (row) |rb| : (row = rb.next) {
         var cell = rb.first;
         while (cell) |cb| : (cell = cb.next) {
-            if (cb.cell.gone or isLayer(cb)) continue;
+            if (cb.cell.gone or layerLevel(gb, rb, cb, .columns) != null) continue;
             const cx = x +| gb.x +| rb.x +| cb.x;
             const cy = y +| gb.y +| rb.y +| cb.y;
             if (cb.cell.clipped) try p.pushClip(cb, .{ .x = cx, .y = cy, .width = cb.width, .height = cb.height });
@@ -1244,9 +1265,9 @@ pub fn cellContent(p: *Painter, box: *const Box, x: i32, y: i32, phase: enum { b
         while (row) |rb| : (row = rb.next) {
             var cell = rb.first;
             while (cell) |cb| : (cell = cb.next) {
-                // One positioned paints what is in it as a layer of
-                // its own.
-                if (cb.cell.gone or isLayer(cb)) continue;
+                // One positioned, or in a row or row group positioned,
+                // paints what is in it as a layer of its own.
+                if (cb.cell.gone or layerLevel(gb, rb, cb, .columns) != null) continue;
                 const cx = x +| gb.x +| rb.x +| cb.x;
                 const cy = y +| gb.y +| rb.y +| cb.y;
                 if (cb.cell.clipped) try p.pushClip(cb, .{ .x = cx, .y = cy, .width = cb.width, .height = cb.height });
@@ -1268,15 +1289,147 @@ pub fn cellContent(p: *Painter, box: *const Box, x: i32, y: i32, phase: enum { b
     }
 }
 
+/// A table's row group, row or cell positioned or making a stacking
+/// context, `part` with its border box at (`x`, `y`), painted as a layer
+/// of its own (as Blink's self-painting table parts): for each cell in
+/// it, the backgrounds of its row group, its row and the cell from its
+/// own level in, and its own background and borders - those of a part
+/// in it that is a layer itself left to that one -, then what is in the
+/// cells: the backgrounds of their blocks, their floats, their lines.
+pub fn tablePart(p: *Painter, part: *const Box, x: i32, y: i32) Error!void {
+    const level: Level = switch (part.part) {
+        .row_group => .group,
+        .row => .row,
+        else => .cell,
+    };
+    // The table, and its border box's top left.
+    var tx = x -| part.x;
+    var ty = y -| part.y;
+    var table_box: ?*const Box = part.parent;
+    while (table_box) |t| : (table_box = t.parent) {
+        if (t.part == .table) break;
+        tx -|= t.x;
+        ty -|= t.y;
+    }
+    const t = table_box orelse return;
+    const g = t.grid orelse return;
+    if (level != .cell) try partOutline(p, part, .{ .x = x, .y = y, .width = part.width, .height = part.height });
+    var group = t.first;
+    while (group) |gb| : (group = gb.next) {
+        if (gb.part != .row_group) continue;
+        if (level == .group and gb != part) continue;
+        const ga = Area{ .x = tx +| gb.x, .y = ty +| gb.y, .width = gb.width, .height = gb.height };
+        var row = gb.first;
+        while (row) |rb| : (row = rb.next) {
+            if (level == .row and rb != part) continue;
+            const ra = Area{ .x = ga.x + rb.x, .y = ga.y + rb.y, .width = rb.width, .height = rb.height };
+            var cell = rb.first;
+            while (cell) |cb| : (cell = cb.next) {
+                if (level == .cell and cb != part) continue;
+                if (cb.cell.gone) continue;
+                // Collapsed, within each cell's padding box: the table's
+                // borders, painted where they are before, not covered,
+                // as Chrome 159 leaves them (collapsed-border-positioned-
+                // tr-td).
+                const whole_cell = Area{ .x = ra.x + cb.x, .y = ra.y + cb.y, .width = cb.width, .height = cb.height };
+                const ca = if (g.collapsed) whole_cell.inner(cb, all_sides, .padding_box) else whole_cell;
+                const upto = (layerLevel(gb, rb, cb, level) orelse Level.content).before();
+                try cellBackgroundsOf(p, g, tx, ty, gb, ga, rb, ra, cb, ca, level, upto);
+            }
+        }
+    }
+    for ([_]bool{ true, false }) |backgrounds| {
+        group = t.first;
+        while (group) |gb| : (group = gb.next) {
+            if (gb.part != .row_group) continue;
+            if (level == .group and gb != part) continue;
+            var row = gb.first;
+            while (row) |rb| : (row = rb.next) {
+                if (level == .row and rb != part) continue;
+                var cell = rb.first;
+                while (cell) |cb| : (cell = cb.next) {
+                    if (level == .cell and cb != part) continue;
+                    if (cb.cell.gone or layerLevel(gb, rb, cb, level) != null) continue;
+                    const cx = tx +| gb.x +| rb.x +| cb.x;
+                    const cy = ty +| gb.y +| rb.y +| cb.y;
+                    if (cb.cell.clipped) try p.pushClip(cb, .{ .x = cx, .y = cy, .width = cb.width, .height = cb.height });
+                    const opened = try p.openLinksOf(cb, cx, cy);
+                    if (backgrounds) {
+                        try p.blocks(cb, cx, cy);
+                    } else {
+                        try p.floatsOf(cb, cx, cy);
+                        try p.inlines(cb, cx, cy);
+                        try p.bars(cb, cx, cy);
+                    }
+                    try p.closeLinks(opened);
+                    if (cb.cell.clipped) try p.popClip(cb);
+                }
+            }
+        }
+    }
+}
+
+/// A row group's or a row's outline, its border box `area`, where it
+/// has one shown.
+fn partOutline(p: *Painter, part: *const Box, area: Area) Error!void {
+    if (p.coverage != null or part.flags.anonymous or part.flags.hidden) return;
+    if (part.style.effects.outline_style == .none) return;
+    try p.outlineOf(part, part.style, area);
+}
+
 /// What is drawn behind a cell's content: the backgrounds of its
 /// column group, column, row group and row within it, then its own
 /// background and borders. Nothing for an empty cell whose
 /// `empty-cells` hides it, borders separated.
 pub fn cellBackgrounds(p: *Painter, table_box: *const Box, g: *const box_mod.Grid, tx: i32, ty: i32, gb: *const Box, ga: Area, rb: *const Box, ra: Area, cell: *const Box, ca: Area) Error!void {
     _ = table_box;
+    return cellBackgroundsOf(p, g, tx, ty, gb, ga, rb, ra, cell, ca, .columns, .cell);
+}
+
+/// The levels of what a table paints behind a cell's content, outer to
+/// inner: its columns' backgrounds, its row group's, its row's, the
+/// cell's own background and borders - and then what is in it.
+pub const Level = enum(u8) {
+    columns,
+    group,
+    row,
+    cell,
+    content,
+
+    fn before(l: Level) Level {
+        return @enumFromInt(@intFromEnum(l) -| 1);
+    }
+};
+
+/// The outermost of a cell's row group, row and the cell itself, inside
+/// level `inside`, that paints as a layer of its own: one positioned or
+/// making a stacking context.
+pub fn layerLevel(gb: *const Box, rb: *const Box, cb: *const Box, inside: Level) ?Level {
+    if (@intFromEnum(inside) < @intFromEnum(Level.group) and isLayer(gb)) return .group;
+    if (@intFromEnum(inside) < @intFromEnum(Level.row) and isLayer(rb)) return .row;
+    if (@intFromEnum(inside) < @intFromEnum(Level.cell) and isLayer(cb)) return .cell;
+    return null;
+}
+
+/// `cellBackgrounds` from level `from` to level `to`.
+fn cellBackgroundsOf(p: *Painter, g: *const box_mod.Grid, tx: i32, ty: i32, gb: *const Box, ga: Area, rb: *const Box, ra: Area, cell: *const Box, ca: Area, from: Level, to: Level) Error!void {
+    if (@intFromEnum(to) < @intFromEnum(from)) return;
     if (!g.collapsed and cell.style.layout.empty_cells == .hide and emptyCell(cell)) return;
+    const has = struct {
+        fn of(f: Level, t: Level, l: Level) bool {
+            return @intFromEnum(f) <= @intFromEnum(l) and @intFromEnum(l) <= @intFromEnum(t);
+        }
+    }.of;
+    // The parts' backgrounds behind a cell of a border shape cut to
+    // that shape's inner edge, as Chrome 159 cuts them
+    // (clip-border-shape-table-part-background; since html.library 1.75).
+    const shape_link: ?Link = if (@intFromEnum(from) < @intFromEnum(Level.cell) and p.coverage == null and !cell.flags.anonymous)
+        (if (p.borderShapeOf(cell, cell.style)) |bs| try backgroundShapeClip(p, cell, bs, ca.x, ca.y) else null)
+    else
+        null;
+    if (shape_link) |link| try p.openLink(link);
     const c = cell.cell.column;
-    if (c < g.columns) {
+    if (has(from, to, .columns) and c < g.column_box.len) {
         if (g.column_group[c]) |cg| {
             const area = Area{ .x = tx + cg.x, .y = ty + cg.y, .width = cg.width, .height = cg.height };
             try p.behind(cg, area, ca);
@@ -1287,13 +1440,26 @@ pub fn cellBackgrounds(p: *Painter, table_box: *const Box, g: *const box_mod.Gri
             try p.behind(col, .{ .x = tx + col.x, .y = ty + col.y, .width = col.width, .height = col.height }, ca);
         }
     }
-    try p.behind(gb, ga, ca);
-    try p.behind(rb, ra, ca);
+    if (has(from, to, .group)) try p.behind(gb, ga, ca);
+    if (has(from, to, .row)) try p.behind(rb, ra, ca);
+    if (shape_link) |link| try p.closeLink(link);
+    if (!has(from, to, .cell)) return;
     if (cell.flags.anonymous or cell.flags.hidden) return;
     // Its outline, over its stacking context's content (since 1.56).
     if (p.coverage == null) try p.outlineOf(cell, cell.style, ca);
+    // Its shadows (since html.library 1.75): those outside under its
+    // background, those inset over it and under its borders, from the
+    // inner edge of its borders - a collapsed border's half, which its
+    // box has (CSS Backgrounds 3 §7.1, css-tables' box-shadow-001).
+    const shadows = p.fx != null and p.coverage == null and cell.style.effects.box_shadow_count > 0;
+    if (shadows) try p.boxShadows(cell, cell.style, ca, all_sides, false);
     if (g.collapsed) {
         if (p.canvas_from != cell) try p.background(cell, cell.style, ca, all_sides, ca, null);
+        if (shadows) try p.boxShadows(cell, cell.style, ca, all_sides, true);
+    } else if (shadows) {
+        if (p.canvas_from != cell) try p.background(cell, cell.style, ca, all_sides, ca, null);
+        try p.boxShadows(cell, cell.style, ca, all_sides, true);
+        try p.borderLines(cell, cell.style, ca, all_sides, ca);
     } else {
         try p.borders(cell, cell.style, ca.x, ca.y, ca.width, ca.height, all_sides, ca);
     }

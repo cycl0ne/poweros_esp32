@@ -360,6 +360,16 @@ pub fn containingBlockOf(box: *const Box) ?*Box {
     return null;
 }
 
+/// Whether the boxes positioned in the inline box `c` wait for the
+/// block `cb` laid out: the one whose lines it is on (`lines`), or, for
+/// one a block split, the one that holds its parts' blocks
+/// (`splitHolder`), all of them placed then.
+fn inlineWaitsFor(c: *const Box, cb: *const Box, lines: bool) bool {
+    if (c.kind != .@"inline") return false;
+    if (splitHolder(c)) |h| return h == cb;
+    return lines and containerOf(c) == cb;
+}
+
 /// The boxes put aside from `mark` on that wait for `cb`, laid out now
 /// that it is: those whose containing block it is, and those whose
 /// containing block is an inline box on its lines (`lines`). The last
@@ -377,7 +387,7 @@ pub fn layOutWaiting(l: *Layout, cb: *Box, mark: usize, lines: bool) Error!void 
             i -|= 1;
             if (i >= l.waiting.len) continue;
             const w = l.waiting.items()[i];
-            const mine = if (w.cb) |c| c == cb or (lines and c.kind == .@"inline" and containerOf(c) == cb) else false;
+            const mine = if (w.cb) |c| c == cb or inlineWaitsFor(c, cb, lines) else false;
             if (!mine) continue;
             // Placed by anchors: after the rest, in tree order (below).
             if (anchor.involved(l, w.box)) {
@@ -415,7 +425,7 @@ fn layOutAnchoredWaiting(l: *Layout, mark: usize, cb: ?*Box, lines: bool) Error!
         var k = mark;
         while (k < l.waiting.len) : (k += 1) {
             const w = l.waiting.items()[k];
-            const mine = if (cb) |c| (if (w.cb) |wc| wc == c or (lines and wc.kind == .@"inline" and containerOf(wc) == c) else false) else (w.cb == null or w.cb == l.root);
+            const mine = if (cb) |c| (if (w.cb) |wc| wc == c or inlineWaitsFor(wc, c, lines) else false) else (w.cb == null or w.cb == l.root);
             if (!mine or !anchor.involved(l, w.box)) continue;
             if (first == null) first = k;
         }
@@ -560,31 +570,32 @@ pub fn frameOf(l: *Layout, cb: ?*Box, box: *const Box) Frame {
     const c = cb orelse return .{ .anchor = null, .x = 0, .y = 0, .width = l.viewport_width, .height = l.viewport_height, .rtl = if (l.root) |r| r.style.text.direction == .rtl else false, .fixed = box.out == .fixed };
     const rtl = c.style.text.direction == .rtl;
     if (c.kind == .@"inline") {
-        // The parts of the inline box on its lines, put end to end: from
-        // the padding box of the first to that of the last.
+        // The parts of the inline box on its lines - of every part of it
+        // a block put out of it split it into (CSS 2's 9.2.1.1), in the
+        // blocks around that one -: from the start of the padding box of
+        // the first to the end of that of the last, as Blink makes it
+        // (`ComputeInlineContainingBlocks`; since html.library 1.75: the
+        // parts in the block it ends in alone, all of them bounded).
         const block = containerOf(c) orelse return .{ .anchor = null, .x = 0, .y = 0, .width = 0, .height = 0, .rtl = rtl };
-        const ls = block.lines orelse return .{ .anchor = block, .x = 0, .y = 0, .width = 0, .height = 0, .rtl = rtl };
-        var x0: i32 = std.math.maxInt(i32);
-        var y0: i32 = std.math.maxInt(i32);
-        var x1: i32 = std.math.minInt(i32);
-        var y1: i32 = std.math.minInt(i32);
-        const cx = block.border[left] +| block.padding[left];
-        const cy = block.border[top] +| block.padding[top];
-        for (ls.lines) |ln| {
-            for (ls.fragments[ln.first..][0..ln.count]) |f| {
-                if (f.kind != .box or ls.items[f.item].box != c) continue;
-                const fx = cx +| f.x +| (if (f.left_edge) c.border[left] else 0);
-                const fy = cy +| ln.top +| f.y +| c.border[top];
-                const fr = cx +| f.x +| f.width -| (if (f.right_edge) c.border[right] else 0);
-                const fb = cy +| ln.top +| f.y +| f.height -| c.border[bottom];
-                x0 = @min(x0, fx);
-                y0 = @min(y0, fy);
-                x1 = @max(x1, fr);
-                y1 = @max(y1, fb);
+        const holder = splitHolder(c);
+        const kept_in: *Box = holder orelse block;
+        var ends = InlineEnds{};
+        if (holder) |h| {
+            var ch = h.first;
+            while (ch) |b| : (ch = b.next) {
+                if (b.kind == .block and b.lines != null) ends.take(c, b, b.x, b.y);
             }
-        }
-        if (x0 > x1) return .{ .anchor = block, .x = cx, .y = cy, .width = 0, .height = 0, .rtl = rtl };
-        return .{ .anchor = block, .x = x0, .y = y0, .width = x1 -| x0, .height = y1 -| y0, .rtl = rtl };
+        } else ends.take(c, block, 0, 0);
+        const first = ends.first orelse return .{ .anchor = kept_in, .x = block.border[left] +| block.padding[left], .y = block.border[top] +| block.padding[top], .width = 0, .height = 0, .rtl = rtl };
+        const last = ends.last.?;
+        const sx = if (rtl) first[2] else first[0];
+        const ex = if (rtl) last[0] else last[2];
+        // An end before the start: none wide, at the start.
+        const x0 = if (rtl) @min(sx, ex) else sx;
+        const x1 = if (rtl) sx else @max(sx, ex);
+        const y0 = @min(first[1], last[1]);
+        const y1 = @max(first[3], last[3]);
+        return .{ .anchor = kept_in, .x = x0, .y = y0, .width = x1 -| x0, .height = y1 -| y0, .rtl = rtl };
     }
     // A fieldset's padding box below its rendered legend, where that
     // reaches below its block-start border: that of the anonymous box
@@ -601,6 +612,47 @@ pub fn frameOf(l: *Layout, cb: ?*Box, box: *const Box) Frame {
         .rtl = rtl,
     };
 }
+
+/// The block that holds the parts a block put out of an inline box split
+/// it into - the anonymous blocks they are in -, for one so split; null
+/// for one not.
+pub fn splitHolder(c: *const Box) ?*Box {
+    if (c.kind != .@"inline" or !(c.flags.split_start or c.flags.split_end)) return null;
+    const block = containerOf(c) orelse return null;
+    if (!block.flags.anonymous) return null;
+    return containerOf(block);
+}
+
+/// The padding boxes of the first and the last part of an inline box on
+/// the lines of the blocks `take` is given: left, top, right, bottom,
+/// from the top left of the border box of the box those are placed in.
+const InlineEnds = struct {
+    first: ?[4]i32 = null,
+    last: ?[4]i32 = null,
+
+    /// Those of `c` - of the element it is the box of - on the lines of
+    /// `block`, whose border box is at (`bx`, `by`).
+    fn take(e: *InlineEnds, c: *const Box, block: *const Box, bx: i32, by: i32) void {
+        const ls = block.lines orelse return;
+        const cx = bx +| block.border[left] +| block.padding[left];
+        const cy = by +| block.border[top] +| block.padding[top];
+        for (ls.lines) |ln| {
+            for (ls.fragments[ln.first..][0..ln.count]) |f| {
+                if (f.kind != .box) continue;
+                const fb = ls.items[f.item].box;
+                if (fb != c and (c.node == null or fb.node != c.node or fb.pseudo != c.pseudo or fb.kind != .@"inline")) continue;
+                const r = [4]i32{
+                    cx +| f.x +| (if (f.left_edge) fb.border[left] else 0),
+                    cy +| ln.top +| f.y +| fb.border[top],
+                    cx +| f.x +| f.width -| (if (f.right_edge) fb.border[right] else 0),
+                    cy +| ln.top +| f.y +| f.height -| fb.border[bottom],
+                };
+                if (e.first == null) e.first = r;
+                e.last = r;
+            }
+        }
+    }
+};
 
 /// Whether `box` is in the rendered legend (`Box.Flags.legend`) of its
 /// containing block `cb`.
@@ -744,8 +796,14 @@ fn layOutIn(l: *Layout, w: Waiting, frame_given: Frame, mid: [2]?i32) Error!Plac
     const mr_auto = margins[right].kind == .auto;
     const mt_auto = margins[top].kind == .auto;
     const mb_auto = margins[bottom].kind == .auto;
-    const l_in = insetOf(l, inset[left], W);
-    const r_in = insetOf(l, inset[right], W);
+    var l_in = insetOf(l, inset[left], W);
+    var r_in = insetOf(l, inset[right], W);
+    // Insets that leave less than no room: none, the one at the
+    // containing block's end side giving way (CSS Position 3's 4.1, as
+    // Blink has it; since 1.75).
+    if (l_in != null and r_in != null and W -| l_in.? -| r_in.? < 0) {
+        if (frame.rtl) l_in = W -| r_in.? else r_in = W -| l_in.?;
+    }
     // Where no inset puts it across and its static position is an area:
     // its width solved in the room the area leaves it (`Area.span`), as
     // between insets at the room's sides - its place in the area after.
@@ -761,13 +819,27 @@ fn layOutIn(l: *Layout, w: Waiting, frame_given: Frame, mid: [2]?i32) Error!Plac
         }
     }
     const t_in = insetOf(l, inset[top], H);
-    const b_in = insetOf(l, inset[bottom], H);
+    var b_in = insetOf(l, inset[bottom], H);
+    if (t_in != null and b_in != null and H -| t_in.? -| b_in.? < 0) b_in = H -| t_in.?;
     // An orthogonal flow: as wide as its content makes it laid out down
     // the room its insets leave it (CSS Writing Modes 3's 7.3), its
     // margins in that room.
     const crossing_kept = l.crossing;
     defer l.crossing = crossing_kept;
-    if (frame_mod.crossing(l, box)) l.crossing = .{ .box = box, .room = @max(0, H -| (t_in orelse 0) -| (b_in orelse 0)) };
+    if (frame_mod.crossing(l, box)) {
+        var room = @max(0, H -| (t_in orelse 0) -| (b_in orelse 0));
+        // No inset down, its static position an area: the room the area
+        // leaves as it aligns it - centred, twice the way from its middle
+        // to the nearer edge (CSS Align 3's 2.4 for boxes positioned
+        // absolutely, as Blink has it; since 1.75).
+        if (t_in == null and b_in == null) {
+            if (area) |a| {
+                const span = Area.span(a.down, static_y, a.height, H);
+                room = @max(0, span[1] -| span[0]);
+            }
+        }
+        l.crossing = .{ .box = box, .room = room };
+    }
 
     // --- across (10.3.7, 10.3.8) ---
     // Its `justify-self` between two insets, its `align-self` between
@@ -781,15 +853,21 @@ fn layOutIn(l: *Layout, w: Waiting, frame_given: Frame, mid: [2]?i32) Error!Plac
     var replaced_size: ?[2]i32 = null;
     // A picture stretched so, across or down: laid out that high.
     var stretched_picture = false;
+    // A colour well, a slider, a progress bar or a meter drawn whole is
+    // no replaced element in Blink: between two insets `normal`
+    // stretches it as any box (since 1.75).
+    const semi = box.field == .color or box.field == .range or box.field == .progress or box.field == .meter;
+    const semi_across = semi and l_in != null and r_in != null and justify == null;
+    const semi_down = semi and t_in != null and b_in != null and al == null;
     if (box.flags.replaced) {
         replaced_size = flow.replacedSize(l, box, W, H, bp_x, bp_y);
-        if (stretches and st.box.width.kind == .auto) {
+        if ((stretches or semi_across) and st.box.width.kind == .auto) {
             stretched_picture = true;
             const ml: i32 = if (ml_auto) 0 else box.margin[left];
             const mr: i32 = if (mr_auto) 0 else box.margin[right];
             replaced_size = flow.stretchedSize(l, box, W -| l_in.? -| r_in.? -| ml -| mr -| bp_x, W, H, replaced_size.?, bp_x, bp_y);
         }
-        if (stretches_down and st.box.height.kind == .auto) {
+        if ((stretches_down or semi_down) and st.box.height.kind == .auto) {
             replaced_size = stretchedDown(l, box, H -| t_in.? -| b_in.?, W, H, replaced_size.?, !stretched_picture, bp_x, bp_y);
             stretched_picture = true;
         }
@@ -823,10 +901,25 @@ fn layOutIn(l: *Layout, w: Waiting, frame_given: Frame, mid: [2]?i32) Error!Plac
         const room = if (area != null and l_in == null and r_in == null) fit_frame.width -| fit_x -| ml -| mr -| bp_x else W -| (l_in orelse 0) -| (r_in orelse 0) -| ml -| mr -| bp_x;
         if (flow.needsSizes(st.box.width)) {
             given_w = flow.specified(l, box, st.box.width, W, bp_x, try flow.intrinsic(l, box), room +| bp_x);
-        } else if (box.part == .wrapper and l_in != null and r_in != null and !stretches) {
+        } else if (box.part == .wrapper and area == null and !stretches) {
+            // A table's room no more than its containing block's width
+            // - nor more than its insets, or its static position, leave
+            // it -, a negative inset giving it no more, as Chrome 159
+            // sizes it (Blink's out-of-flow table, css-tables'
+            // absolute-tables-008 to -011; since html.library 1.75).
+            const from: i32 = l_in orelse (if (r_in == null and !static_rtl) static_x else 0);
+            const to: i32 = r_in orelse (if (l_in == null and static_rtl) W -| static_x else 0);
+            const held = @min(W -| from -| to, W) -| ml -| mr -| bp_x;
             const sizes = try flow.intrinsic(l, box);
-            given_w = @min(@max(sizes.min, room), sizes.max);
+            given_w = @min(@max(sizes.min, held), sizes.max);
         }
+    }
+    // A table no narrower than its content can be, whatever width it is
+    // given - placed between its insets as that wide, as Chrome 159
+    // places it (css-tables' absolute-tables-002; since html.library
+    // 1.75).
+    if (box.part == .wrapper and replaced_size == null) {
+        if (given_w) |gw| given_w = @max(gw, (try flow.intrinsic(l, box)).min);
     }
     // A ratio's width of its height: a height given, or one its insets
     // stretch it to - by `normal` or `stretch` down - where its width is
@@ -1283,7 +1376,13 @@ fn solveAcross(l: *Layout, box: *Box, frame: Frame, width_in: ?i32, l_in: ?i32, 
     if (left_v == null and right_v == null and width == null) {
         // Its static position on the side it starts at.
         if (static_rtl) right_v = W -| static_x else left_v = static_x;
-    } else if (left_v != null and right_v != null and width != null) {
+    } else if (left_v != null and right_v != null and width == null and (ml_auto or mr_auto)) {
+        // Between its insets, its `auto` margins none; then as if that
+        // width were given - wider than the room, they go below none
+        // (since 1.75).
+        width = @max(0, W -| left_v.? -| right_v.? -| ml -| mr -| bp);
+    }
+    if (left_v != null and right_v != null and width != null) {
         const left_over = W -| left_v.? -| right_v.? -| width.? -| bp;
         if (ml_auto and mr_auto) {
             if (left_over >= 0) {
@@ -1340,14 +1439,23 @@ pub fn settleSticky(l: *Layout, box: *Box) Error!void {
 }
 
 fn settleOne(l: *Layout, box: *Box) Error!void {
-    // Its scroll container: the nearest box above it that scrolls.
+    // Its scroll container: the nearest box above it that scrolls, up
+    // its containing blocks - from one positioned absolutely or `fixed`
+    // on at its containing block, the viewport for none (Blink's
+    // `ContainingScrollContainer`; since 1.75).
     var scroller: ?*Box = null;
+    var in_fixed = false;
     var at = box.parent;
-    while (at) |a| : (at = a.parent) {
+    while (at) |a| {
         if (a.flags.scrolls and a.scroll != null) {
             scroller = a;
             break;
         }
+        if (a.out.absolutely()) {
+            const up = containingBlockOf(a);
+            if (a.out == .fixed and up == null) in_fixed = true;
+            at = up;
+        } else at = a.parent;
     }
     var port = [4]i32{ 0, 0, l.viewport_width, l.viewport_height };
     if (scroller) |s| {
@@ -1361,6 +1469,7 @@ fn settleOne(l: *Layout, box: *Box) Error!void {
     const s = l.pool.create(box_mod.Sticky) orelse return error.OutOfMemory;
     s.* = .{
         .scroller = scroller,
+        .fixed = scroller == null and in_fixed,
         .x = own[0] -| port[0],
         .y = own[1] -| port[1],
         .width = box.width,
@@ -1396,6 +1505,7 @@ pub fn stickyOffset(box: *const Box, viewport: [4]i32) [2]i32 {
     const s = box.sticky orelse return .{ 0, 0 };
     var scroll = [2]i32{ viewport[0], viewport[1] };
     var port = [2]i32{ viewport[2], viewport[3] };
+    if (s.fixed) scroll = .{ 0, 0 };
     if (s.scroller) |sc| {
         const st = sc.scroll orelse return .{ 0, 0 };
         scroll = .{ st.x, st.y };

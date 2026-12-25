@@ -94,7 +94,7 @@ pub fn ScrollNode(hb: *HTMLBase, page: *html.Page, node: ?*const html.Node, x: i
     damage.* = .{};
     if (node) |n| {
         if (n.kind != html.HTML_ELEMENT) return false;
-        if (engine.tree.rootOf(n) != h.document.node) return false;
+        if (!_page.ownsNode(h, n)) return false;
     }
     const unit = engine.page_seam.unit;
     const area = h.page.scrollNode(node, x *| unit, y *| unit) catch return false;

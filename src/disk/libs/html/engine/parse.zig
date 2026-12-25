@@ -15,6 +15,7 @@ const tree = @import("tree.zig");
 const encoding = @import("encoding.zig");
 const builder_mod = @import("builder.zig");
 const xml = @import("xml.zig");
+const dom = @import("dom.zig");
 const sdk_html = @import("sdk").html;
 
 const Node = tree.Node;
@@ -35,6 +36,9 @@ pub const Options = struct {
     address: ?[]const u8 = null,
     /// The bytes are XML (`HTMLA_XML`).
     xml: bool = false,
+    /// The document is an iframe's `srcdoc`, never in quirks mode
+    /// (HTML's §13.2.6.4.1; since 1.75).
+    srcdoc: bool = false,
 };
 
 pub const Parsed = struct {
@@ -80,6 +84,7 @@ fn parseXml(memory: Memory, bytes: []const u8, options: Options) Error!Parsed {
         .found = if (sniffed.source == .given) null else sniffed.encoding,
     });
     try finish(doc, sniffed, options);
+    if (options.context == null) try closeExclusiveDetails(memory, doc.public.node);
     return .{ .doc = doc, .encoding = sniffed.encoding, .source = sniffed.source };
 }
 
@@ -97,6 +102,7 @@ pub fn parse(memory: Memory, bytes: []const u8, options: Options) Error!Parsed {
             .context = options.context,
             .context_quirks = options.context_quirks,
             .allow_shadow_roots = options.allow_shadow_roots,
+            .srcdoc = options.srcdoc,
             .encoding = sniffed.encoding,
             .confidence = sniffed.confidence,
         });
@@ -113,7 +119,30 @@ pub fn parse(memory: Memory, bytes: []const u8, options: Options) Error!Parsed {
         };
         errdefer doc.destroy();
         try finish(doc, sniffed, options);
+        if (!fragment) try closeExclusiveDetails(memory, doc.public.node);
         return .{ .doc = doc, .encoding = sniffed.encoding, .source = sniffed.source };
+    }
+}
+
+/// HTML's "ensure details exclusivity by closing the given element if
+/// needed", done as each `<details>` is put in the tree, as Chrome 159
+/// does it for those the parser puts there (since 1.75): one with a
+/// `name` and `open` closed where one before it in the tree with that
+/// name is open.
+fn closeExclusiveDetails(memory: Memory, top: *Node) Error!void {
+    var open: List([]const u8) = .{};
+    defer open.deinit(memory);
+    var at = top.first;
+    while (at) |n| : (at = tree.nextInTree(n, top)) {
+        if (!tree.isHtml(n, .details) or tree.attribute(n, "open") == null) continue;
+        const name = tree.attributeValue(n, "name") orelse continue;
+        if (name.len == 0) continue;
+        for (open.items()) |o| {
+            if (std.mem.eql(u8, o, name)) {
+                dom.removeAttribute(n, "open");
+                break;
+            }
+        } else try open.append(memory, name);
     }
 }
 

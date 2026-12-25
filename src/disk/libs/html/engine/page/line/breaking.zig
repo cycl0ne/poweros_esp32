@@ -249,6 +249,17 @@ pub fn wordBreakingOf(style: *const css.Style) WordBreaking {
     return .no;
 }
 
+/// Whether an inline box's content begins with text that collapsed to
+/// nothing: white space only, collapsible.
+fn collapsedFirst(b: *const Box) bool {
+    const t = b.first orelse return false;
+    if (t.kind != .text or t.style.text.white_space_collapse != .collapse) return false;
+    const own = t.text[@min(t.text_from, t.text.len)..];
+    if (own.len == 0) return false;
+    for (own) |ch| if (ch != ' ' and ch != '\t' and ch != '\n' and ch != '\r' and ch != 0x0c) return false;
+    return true;
+}
+
 /// The content cut into units, each measured.
 pub fn unitsOf(c: *Content, units: *List(Unit)) Error!void {
     const l = c.l;
@@ -418,6 +429,32 @@ pub fn unitsOf(c: *Content, units: *List(Unit)) Error!void {
                 }
             },
         }
+    }
+    // Inline boxes opened where a line may break, white space that
+    // collapsed away inside them after: those opened before it left on
+    // the line before - its trailing white space, which Blink's line
+    // breaker takes with the tags among it -, the break after it, before
+    // the next box opened or what follows. Those opened after it, or
+    // with none, go to the next line (Blink's `RewindTrailingOpenTags`;
+    // position-absolute-in-inline-004; since 1.75).
+    const all = units.items();
+    for (all, 0..) |*u, index| {
+        if (!u.break_before or items[u.item].kind != .open) continue;
+        var to: ?usize = null;
+        var j = index;
+        while (j < all.len) : (j += 1) {
+            const kind = items[all[j].item].kind;
+            if (kind == .close) continue;
+            if (kind != .open) break;
+            if (collapsedFirst(items[all[j].item].box)) to = j + 1;
+        }
+        // Past the white space: before the first box opened after it.
+        const at = to orelse continue;
+        var k = at;
+        while (k < j and items[all[k].item].kind == .close) k += 1;
+        if (k >= all.len or all[k].break_before) continue;
+        u.break_before = false;
+        all[k].break_before = true;
     }
     // Ruby: each column one piece, as wide as it is laid out.
     c.hangs.len = 0;

@@ -1635,6 +1635,17 @@ fn imageText(out: *Writer, image: css.Image) Error!void {
             try colourText(out, image.colour);
             try out.writeByte(')');
         },
+        // Its two pictures and the amount, a number (1.45).
+        .cross_fade => {
+            const cf = image.crossFade().?;
+            try out.writeAll("-webkit-cross-fade(");
+            try imageText(out, cf.from.*);
+            try out.writeAll(", ");
+            try imageText(out, cf.to.*);
+            try out.writeAll(", ");
+            try number(out, cf.amount);
+            try out.writeByte(')');
+        },
     }
 }
 
@@ -2770,6 +2781,7 @@ const writers = std.StaticStringMap(Fn).initComptime(.{
     .{ "-webkit-box-reflect", &boxReflect },
     .{ "text-box-trim", keywordOf("layout", "text_box_trim") },
     .{ "baseline-source", keywordOf("layout", "baseline_source") },
+    .{ "frame-sizing", keywordOf("layout", "frame_sizing") },
     .{ "initial-letter", &initialLetter },
     // CSS Box 4's and CSS Borders 4's (1.43).
     .{ "margin-trim", &marginTrimText },

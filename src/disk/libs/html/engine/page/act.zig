@@ -54,6 +54,7 @@
 
 const std = @import("std");
 const mem = std.mem;
+const ascii = std.ascii;
 const numeral = @import("numeral");
 const sdk_html = @import("sdk").html;
 const tree = @import("../tree.zig");
@@ -336,8 +337,59 @@ fn toggleDetails(page: *Page, details: *const Node) void {
     if (tree.attribute(details, "open") != null) {
         dom.removeAttribute(editable, "open");
     } else {
-        _ = dom.setAttribute(tree.Doc.of(page.document), editable, "open", "");
+        openDetails(page, details);
     }
+}
+
+/// A `<details>` opened, and where it has a `name` the others of its
+/// tree with that name closed: HTML's exclusive accordions (since 1.75).
+pub fn openDetails(page: *Page, details: *const Node) void {
+    _ = dom.setAttribute(tree.Doc.of(page.document), @constCast(details), "open", "");
+    const name = tree.attributeValue(details, "name") orelse return;
+    if (name.len == 0) return;
+    const top = tree.rootOf(details);
+    var at = top.first;
+    while (at) |n| : (at = tree.nextInTree(n, top)) {
+        if (n == details or !isHtml(n, .details) or tree.attribute(n, "open") == null) continue;
+        const other = tree.attributeValue(n, "name") orelse continue;
+        if (mem.eql(u8, other, name)) dom.removeAttribute(n, "open");
+    }
+}
+
+/// HTML's ancestor revealing algorithm, as Chrome 159 runs it on going
+/// to a place (since 1.75): each closed `<details>` `node` is in the
+/// content of - not its summary - opened (`openDetails`), and `node` and
+/// each element it is in with `hidden=until-found` shown, their
+/// `hidden` taken away. Whether any changed.
+pub fn revealAncestors(page: *Page, node: *const Node) bool {
+    var changed = false;
+    var child: ?*const Node = null;
+    var at: ?*const Node = node;
+    while (at) |a| : (at = a.parent) {
+        defer child = a;
+        if (a.kind != tree.ELEMENT) continue;
+        if (tree.attributeValue(a, "hidden")) |v| if (ascii.eqlIgnoreCase(mem.trim(u8, v, " \t\n\r\x0C"), "until-found")) {
+            dom.removeAttribute(@constCast(a), "hidden");
+            changed = true;
+        };
+        if (child != null and isHtml(a, .details) and tree.attribute(a, "open") == null) {
+            const c = child.?;
+            if (!(isHtml(c, .summary) and firstSummary(a) == c)) {
+                openDetails(page, a);
+                changed = true;
+            }
+        }
+    }
+    return changed;
+}
+
+/// A `<details>`' first child that is a `<summary>`: its summary.
+fn firstSummary(details: *const Node) ?*const Node {
+    var c = details.first;
+    while (c) |n| : (c = n.next) {
+        if (isHtml(n, .summary)) return n;
+    }
+    return null;
 }
 
 /// The page laid out again where anything changed; `answer`, or
@@ -573,7 +625,10 @@ fn setFocus(page: *Page, node: ?*const Node, by_keyboard: bool) Error!bool {
 /// Blink decides it: always in a field typed into, else where a key was
 /// given since the last press. Whether that changed.
 pub fn showFocus(page: *Page) bool {
-    const shown = if (page.user.focus) |f| page.keyboard_used or isTextField(f) or isHtml(f, .textarea) else false;
+    // Not on a frame's element, which holds the focus for its page's
+    // element - the ring that one's -, or for the frame itself, with no
+    // ring, as Chrome focuses a frame (since 1.75).
+    const shown = if (page.user.focus) |f| (page.keyboard_used or isTextField(f) or isHtml(f, .textarea)) and !framesPage(page, f) else false;
     if (page.user.focus_visible == shown) return false;
     page.user.focus_visible = shown;
     return true;
@@ -676,21 +731,86 @@ fn tabOrder(page: *Page, out: *List(*const Node)) Error!void {
     }
 }
 
+/// Whether `node` is the element of a frame of the page's - an
+/// `<iframe>`, a `<frame>`, an `<object>` showing a page -, or an
+/// `<iframe>` whose page is not there.
+fn framesPage(page: *const Page, node: *const Node) bool {
+    return page.nested.of(node) != null or isHtml(node, .iframe);
+}
+
 fn moveFocus(page: *Page, back: bool) Error!bool {
+    return try tabStep(page, back, page.holder == null) != .none;
+}
+
+/// What Tab did in a page: moved the focus, ran off the end of a
+/// frame's page - its focus taken away, for the page that holds the
+/// frame to go on from it -, or nothing.
+const Tabbed = enum { moved, off, none };
+
+/// Tab, or Shift-Tab, in `page` (since 1.75 into frames, as Blink's
+/// `FocusController` goes): where the focus is in a frame's page, on in
+/// that page first, and from the frame here where it runs off its end;
+/// on a frame's element, down into its page - to its first element, its
+/// last going back -, or with none there the frame itself focused,
+/// with no ring. From the end of the top page round to its start
+/// (`wrap`); from a frame's, off it.
+fn tabStep(page: *Page, back: bool, wrap: bool) Error!Tabbed {
+    if (page.user.focus) |held| if (page.nested.of(held)) |f| if (f.page) |inner| if (inner.laid and inner.user.focus != null) {
+        const went = try tabStep(inner, back, false);
+        try frameFocused(page, inner);
+        if (went == .moved) return .moved;
+    };
     var order: List(*const Node) = .{};
     defer order.deinit(page.memory);
     try tabOrder(page, &order);
     const list = order.items();
-    if (list.len == 0) return false;
-    const now = page.user.focus;
     var index: ?usize = null;
-    if (now) |f| for (list, 0..) |n, i| {
+    if (page.user.focus) |f| for (list, 0..) |n, i| {
         if (n == f) index = i;
     };
-    const next = if (index) |i|
-        (if (back) (if (i == 0) list.len - 1 else i - 1) else (i + 1) % list.len)
-    else if (back) list.len - 1 else 0;
-    return setFocus(page, list[next], true);
+    const last = list.len -| 1;
+    const next: usize = if (list.len == 0)
+        return if (wrap) .none else tabOff(page)
+    else if (index) |i|
+        (if (back) (if (i > 0) i - 1 else if (wrap) last else return tabOff(page)) else (if (i < last) i + 1 else if (wrap) 0 else return tabOff(page)))
+    else if (back) last else 0;
+    const target = list[next];
+    if (page.nested.of(target)) |f| if (f.page) |inner| if (inner.laid) {
+        _ = try setFocus(inner, null, true);
+        inner.keyboard_used = true;
+        _ = try tabStep(inner, back, false);
+        try frameFocused(page, inner);
+    };
+    _ = try setFocus(page, target, true);
+    return .moved;
+}
+
+/// The focus taken away from a frame's page Tab ran off the end of.
+fn tabOff(page: *Page) Error!Tabbed {
+    _ = try setFocus(page, null, true);
+    return .off;
+}
+
+/// Whether the element with the focus - in the frames' pages too - is
+/// a film or a sound whose menu is open, which takes Tab (since 1.75).
+pub fn menuTakesKeys(page: *Page) bool {
+    var p = page;
+    var depth: u32 = 0;
+    while (depth < 16) : (depth += 1) {
+        const f = p.user.focus orelse return false;
+        if (media_mod.isMedia(f)) return media_mod.menuOpen(p, f);
+        const frame = p.nested.of(f) orelse return false;
+        p = frame.page orelse return false;
+    }
+    return false;
+}
+
+/// A frame's page whose focus Tab moved: shown so - styled and laid out
+/// again -, and the page that holds it painted again with it.
+fn frameFocused(page: *Page, inner: *Page) Error!void {
+    _ = showFocus(inner);
+    if (inner.viewport) |v| try inner.layOut(v[0], v[1]);
+    try page.frameChanged();
 }
 
 // --- a key ------------------------------------------------------------------------------

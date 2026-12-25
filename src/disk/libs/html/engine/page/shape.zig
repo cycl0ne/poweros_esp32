@@ -34,6 +34,7 @@ const seam = @import("seam.zig");
 const fx_mod = @import("fx.zig");
 const motion = @import("motion.zig");
 const pictures_mod = @import("pictures.zig");
+const sources = @import("sources.zig");
 const memory_mod = @import("../memory.zig");
 const Memory = memory_mod.Memory;
 const List = memory_mod.List;
@@ -918,7 +919,10 @@ const most_pixels = 1 << 24;
 /// the content box's corner - a replaced element's as it shows it -, a
 /// gradient as large as the content box.
 fn imageRaster(l: *flow.Layout, box: *const Box, f: Frame, pw: f32, ph: f32, block: i32, margin_rect: [4]i32) ?*Raster {
-    const image = box.style.effects.shape_outside_image;
+    // Of a `-webkit-cross-fade()` the picture it shows more of (since
+    // 1.75, `sources.ofImageSet`).
+    const given = box.style.effects.shape_outside_image;
+    const image = if (given.kind == .cross_fade) ((sources.ofImageSet(given) orelse return null).image) else given;
     var picture: ?*const pictures_mod.Picture = null;
     // Its size as it stands on the page, in 64ths, and its corner.
     const room = [2]i32{ @intFromFloat(@round(pw * seam.unit)), @intFromFloat(@round(ph * seam.unit)) };

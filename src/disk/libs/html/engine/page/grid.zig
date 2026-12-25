@@ -97,6 +97,7 @@ const flow = @import("flow.zig");
 const position = @import("position.zig");
 const frame_mod = @import("frame.zig");
 const gaps_mod = @import("gaps.zig");
+const table = @import("table.zig");
 
 const Box = box_mod.Box;
 const Layout = flow.Layout;
@@ -231,13 +232,21 @@ const Item = struct {
     contained_min: [2]i32 = .{ 0, 0 },
     align_x: Alignment = .{ .place = .stretch, .safe = false },
     align_y: Alignment = .{ .place = .stretch, .safe = false },
-    /// Its border-box width as it was laid out, and its baselines from
-    /// the top of its margin box: first, and from its last to the bottom.
+    /// Its border-box width as it was laid out, and along each axis its
+    /// baseline as its baseline-sharing group sees it (`baselineOf`):
+    /// from its margin edge at the side the group aligns to, and from
+    /// there to its other margin edge; the group, the major one - aligned
+    /// to the tracks' start side - or the minor one.
     width: i32 = 0,
-    ascent: i32 = 0,
-    descent: i32 = 0,
+    ascent: [2]i32 = .{ 0, 0 },
+    descent: [2]i32 = .{ 0, 0 },
+    major: [2]bool = .{ true, true },
+    /// How its ascent grows with its size along the axis, in halves: a
+    /// baseline made up at its far edge from its group's side (2), at
+    /// its middle (1), else none (0).
+    grows: [2]u8 = .{ 0, 0 },
     /// The room its baseline group asks beyond its own (§11.4's shim).
-    shim: i32 = 0,
+    shim: [2]i32 = .{ 0, 0 },
     /// A subgrid along each axis: its tracks there the grid's it spans.
     sub: [2]bool = .{ false, false },
     /// An item of a subgrid's standing in this grid's sizing along one
@@ -287,9 +296,10 @@ pub const Frame = struct {
     names: [2]List(Named) = .{ .{}, .{} },
     sizes: [2]List(i32) = .{ .{}, .{} },
     at: [2]List(i32) = .{ .{}, .{} },
-    /// Its items' shims, by their order in it, where its rows are the
-    /// grid's: their baselines shared with the grid's items there.
-    shims: List(i32) = .{},
+    /// Its items' shims along each of its axes, by their order in it,
+    /// where its tracks there are the grid's (columns since 1.75): their
+    /// baselines shared with the grid's items there.
+    shims: [2]List(i32) = .{ .{}, .{} },
     known: [2]bool = .{ false, false },
     gap: [2]i32 = .{ 0, 0 },
     /// Its writing mode crosses the grid's: its rows' baselines are its
@@ -510,6 +520,10 @@ const Grid = struct {
     frame: ?*const Frame = null,
     /// Its items that are subgrids.
     subs: List(*Sub) = .{},
+    /// What `align-content` puts between its rows where they are all
+    /// fixed and its height known: in the heights of the areas its items
+    /// are measured in before its columns are sized (`rowSpread`).
+    row_spread: i32 = 0,
 
     fn deinit(g: *Grid) void {
         const memory = g.l.memory;
@@ -521,7 +535,8 @@ const Grid = struct {
                 sub.frame.sizes[a].deinit(memory);
                 sub.frame.at[a].deinit(memory);
             }
-            sub.frame.shims.deinit(memory);
+            sub.frame.shims[0].deinit(memory);
+            sub.frame.shims[1].deinit(memory);
             memory.destroy(Sub, sub);
         }
         g.subs.deinit(memory);
@@ -582,6 +597,7 @@ pub fn layout(l: *Layout, box: *Box, inner: Containing, height_in: ?i32, least: 
     try addSubgrids(&g);
     try buildTracks(&g, column, inner.width);
     try buildTracks(&g, row, height);
+    g.row_spread = rowSpread(&g, height);
 
     try columnContributions(&g);
     containedSizes(&g, column);
@@ -677,6 +693,7 @@ pub fn intrinsic(l: *Layout, box: *Box) Error!Sizes {
     try buildTracks(&g, column, null);
     // Its rows, for the heights of items whose rows are fixed.
     try buildTracks(&g, row, fixedSize(st, st.box.height, bp_h));
+    g.row_spread = rowSpread(&g, fixedSize(st, st.box.height, bp_h));
     try columnContributions(&g);
     containedSizes(&g, column);
     var s = Sizes{};
@@ -1504,10 +1521,11 @@ fn fixSubRows(g: *const Grid, sub: *Sub) void {
     }
 }
 
-/// The shims a subgrid's items take as they stand in this grid's rows.
-fn subShims(g: *Grid, sub: *Sub) Error!void {
+/// The shims a subgrid's items take as they stand in this grid's tracks
+/// along `a`.
+fn subShims(g: *Grid, sub: *Sub, a: usize) Error!void {
     const memory = g.l.memory;
-    const shims = &sub.frame.shims;
+    const shims = &sub.frame.shims[sub.own[a]];
     const n = sub.grid.items.len;
     shims.len = 0;
     try shims.reserve(memory, n);
@@ -1517,8 +1535,8 @@ fn subShims(g: *Grid, sub: *Sub) Error!void {
         if (other == sub) break @intCast(i);
     } else return;
     for (g.items.items()) |*it| {
-        if (it.virtual != row or it.sub_index != index or it.inner == Item.none) continue;
-        if (it.inner < n) shims.items()[it.inner] = it.shim;
+        if (it.virtual != a or it.sub_index != index or it.inner == Item.none) continue;
+        if (it.inner < n) shims.items()[it.inner] = it.shim[a];
     }
 }
 
@@ -1687,6 +1705,55 @@ fn columnContributions(g: *Grid) Error!void {
         // (§12.1's first pass); stretched, as high as they are.
         it.contribution[column] = try columnContribution(g, it, measureIn(g, it, fixedRows(g, it)));
     }
+    try columnBaselines(g);
+}
+
+/// The items aligned by their baselines across (`justify-self`), their
+/// baselines found before the columns are sized: each laid out in the
+/// columns it spans where they are fixed, else as wide as it asks - the
+/// room its group asks beyond its own then added to what it contributes
+/// (CSS Grid 2's 11.4, as Blink's `ComputeGridItemBaselines` has it for
+/// the columns; since 1.75).
+fn columnBaselines(g: *Grid) Error!void {
+    var any = false;
+    for (g.items.items()) |*it| {
+        it.shim[column] = 0;
+        if (it.virtual) |v| {
+            // A subgrid's item's as it found them.
+            if (v == column) virtualBaselines(g, it, column);
+        } else if (sharesBaseline(it, column)) {
+            it.align_x = alignOf(g, it.box, column);
+            normalAcross(g, it);
+        }
+        if (sharesBaseline(it, column) and byBaseline(it.align_x)) any = true;
+    }
+    if (!any) return;
+    for (g.items.items(), 0..) |*it, index| {
+        if (it.virtual != null) continue;
+        if (!sharesBaseline(it, column) or !byBaseline(it.align_x)) continue;
+        const c = it.box;
+        const kept_frame = g.l.subgrid;
+        defer g.l.subgrid = kept_frame;
+        g.l.subgrid = if (g.subOf(index)) |sb| &sb.frame else null;
+        const area_h = fixedRows(g, it);
+        // Its baseline found as narrow as its content can be (as Blink
+        // lays an item out in a width not known).
+        const area_w = fixedSpan(g, column, it) orelse it.contribution[column].min;
+        const w = try itemWidth(g, it, area_w, area_h);
+        const kept = c.margin;
+        try layOutItem(g, it, w, area_w, area_h, null, false, true);
+        c.margin = kept;
+        baselineOf(g, it, column);
+    }
+    shimBaselines(g, column);
+    for (g.items.items()) |*it| {
+        if (!sharesBaseline(it, column) or !byBaseline(it.align_x)) continue;
+        withShim(&it.contribution[column], it, column);
+    }
+}
+
+fn byBaseline(al: Alignment) bool {
+    return al.place == .baseline or al.place == .last_baseline;
 }
 
 /// An item's contribution across, its heights known as `m` says.
@@ -1746,7 +1813,9 @@ fn remeasure(g: *Grid) Error!bool {
         if (fixedRows(g, it) != null or !(hangsOnRows(it) or frame_mod.crossing(g.l, it.box))) continue;
         if (fixedSpan(g, column, it) != null) continue;
         const area_h = rows.spanned(it.start[row], it.span[row]);
-        const k = try columnContribution(g, it, measureIn(g, it, area_h));
+        var k = try columnContribution(g, it, measureIn(g, it, area_h));
+        // With the room its baseline group asks.
+        if (byBaseline(it.align_x)) withShim(&k, it, column);
         const was = it.contribution[column];
         if (k.min == was.min and k.max == was.max) continue;
         it.contribution[column] = k;
@@ -1848,9 +1917,46 @@ fn fixedSpan(g: *Grid, a: usize, it: *const Item) ?i32 {
             else => return null,
         }
         v +|= size;
-        if (i +| 1 < n) v +|= t.gap_after;
+        if (i +| 1 < n) {
+            v +|= t.gap_after;
+            if (a == row and t.joins) v +|= g.row_spread;
+        }
     }
     return v;
+}
+
+/// What `align-content` puts between rows all fixed in a content box
+/// `height` high, as Blink's set geometry has it for the areas its items
+/// are measured in (since 1.75): 0 for none, or a height not known.
+fn rowSpread(g: *const Grid, height: ?i32) i32 {
+    const h = height orelse return 0;
+    if (g.frame) |f| {
+        if (f.on[row]) return 0;
+    }
+    const tracks = g.axes[row].tracks.items();
+    var total: i32 = 0;
+    var shown: i32 = 0;
+    for (tracks) |t| {
+        const size = switch (t.min) {
+            .fixed => |f| f,
+            else => return 0,
+        };
+        switch (t.max) {
+            .fixed => |f| if (f != size) return 0,
+            else => return 0,
+        }
+        total +|= size;
+        if (t.joins) total +|= g.axes[row].gap;
+        if (!t.collapsed) shown +|= 1;
+    }
+    const free = h -| total;
+    if (free <= 0) return 0;
+    return switch (g.st.box.align_content) {
+        .space_between => if (shown > 1) @divTrunc(free, shown -| 1) else 0,
+        .space_around => if (shown > 0) @divTrunc(free, shown) else 0,
+        .space_evenly => @divTrunc(free, shown +| 1),
+        else => 0,
+    };
 }
 
 /// The items' contributions down: each laid out as wide as the columns
@@ -1868,9 +1974,10 @@ fn rowContributions(g: *Grid) Error!void {
         const c = it.box;
         const area_w = cols.spanned(it.start[column], it.span[column]);
         it.align_x = alignOf(g, c, column);
+        normalAcross(g, it);
         it.align_y = alignOf(g, c, row);
         subAlign(it);
-        it.shim = 0;
+        it.shim[row] = 0;
         if (it.sub[row]) continue;
         const sub = g.subOf(index);
         if (sub) |sb| {
@@ -1891,9 +1998,15 @@ fn rowContributions(g: *Grid) Error!void {
         // baseline is shared along its row - laid out once each time the
         // grid is, not once for each time the rows are sized.
         const along = sub == null and !h_given and frame_mod.crossing(g.l, c);
-        const shares = it.align_y.place == .baseline or it.align_y.place == .last_baseline;
+        const shares = byBaseline(it.align_y);
         const kept = c.margin;
-        if (!along or shares) try layOutItem(g, it, w, area_w, null, null, false, true);
+        // One aligned by its baseline laid out to find it, as narrow
+        // along its lines as its content can be (as Chrome 159 measures
+        // it: an orthogonal item of a `max-content` row aligned so is as
+        // high as its longest word).
+        const edges_down = c.margin[top] +| c.margin[bottom] +| c.border[top] +| c.border[bottom] +| c.padding[top] +| c.padding[bottom];
+        const room: ?i32 = if (along and shares) (try alongOf(g, it)).min +| edges_down else null;
+        if (!along or shares) try layOutItem(g, it, w, area_w, room, null, false, true);
         c.margin = kept;
         const margins = c.margin[top] +| c.margin[bottom];
         const bp = c.border[top] +| c.border[bottom] +| c.padding[top] +| c.padding[bottom];
@@ -1919,23 +2032,22 @@ fn rowContributions(g: *Grid) Error!void {
             k.content = outer;
         }
         it.contribution[row] = k;
-        it.ascent = c.margin[top] +| (c.first_baseline orelse box_mod.madeUpBaseline(g.box, c));
-        it.descent = outer -| (c.margin[top] +| (c.last_baseline orelse box_mod.madeUpBaseline(g.box, c)));
+        if (shares) baselineOf(g, it, row);
     }
     for (g.items.items()) |*it| {
-        if (it.virtual == row) virtualBaselines(g, it);
+        if (it.virtual == row) virtualBaselines(g, it, row);
     }
     // Baseline groups: the items of one row aligned by their first
     // baselines, and of one by their last, as high as their shared
     // baseline makes them - a subgrid's in its rows too.
-    shimBaselines(g);
+    shimBaselines(g, row);
     for (g.items.items()) |*it| {
         if (it.virtual) |v| {
             if (v == row) {
                 it.contribution[row] = virtualContribution(g, it, row);
-                it.contribution[row].min +|= it.shim;
-                it.contribution[row].max +|= it.shim;
-                it.contribution[row].content +|= it.shim;
+                it.contribution[row].min +|= it.shim[row];
+                it.contribution[row].max +|= it.shim[row];
+                it.contribution[row].content +|= it.shim[row];
             }
             continue;
         }
@@ -1943,10 +2055,22 @@ fn rowContributions(g: *Grid) Error!void {
             it.contribution[row] = .{};
             continue;
         }
-        it.contribution[row].min +|= it.shim;
-        it.contribution[row].max +|= it.shim;
-        it.contribution[row].content +|= it.shim;
+        if (byBaseline(it.align_y)) withShim(&it.contribution[row], it, row);
     }
+}
+
+/// An item's contribution along `a` with the room its baseline group
+/// asks beyond its own: its shim, found as it was laid out to find its
+/// baseline - as narrow as its content can be -, its greatest
+/// contribution less what its ascent grows by as wide as it asks (as
+/// Blink's shim of a baseline found so comes out: an orthogonal item
+/// aligned by a baseline made up at its block-end edge contributes
+/// to a `max-content` row as its longest word does).
+fn withShim(k: *Contribution, it: *const Item, a: usize) void {
+    const grown = @divTrunc((k.max -| k.min) *| it.grows[a], 2);
+    k.min +|= it.shim[a];
+    k.content +|= it.shim[a];
+    k.max = @max(k.min, k.max +| it.shim[a] -| grown);
 }
 
 /// Whether an item's contribution down is its height given: a length,
@@ -1965,34 +2089,45 @@ fn alongOf(g: *Grid, it: *Item) Error!Sizes {
     return s;
 }
 
-/// Whether an item takes part in its rows' baseline groups: not a
-/// subgrid along them, whose items do, standing in.
-fn sharesBaseline(it: *const Item) bool {
-    if (it.sub[row]) return false;
-    if (it.virtual) |v| return v == row and it.inner != Item.none;
+/// Whether an item takes part in the baseline groups along axis `a`:
+/// not a subgrid along it, whose items do, standing in.
+fn sharesBaseline(it: *const Item, a: usize) bool {
+    if (it.sub[a]) return false;
+    if (it.virtual) |v| return v == a and it.inner != Item.none;
     return true;
 }
 
-/// A subgrid's item's baselines as it stands in this grid's rows: its
-/// own, the subgrid's edges or half the gaps' difference beside it.
-fn virtualBaselines(g: *const Grid, v: *Item) void {
-    v.align_y = .{ .place = .start, .safe = false };
-    v.ascent = 0;
-    v.descent = 0;
+/// A subgrid's item's baselines as it stands in this grid's tracks along
+/// `a`: its own, the subgrid's edges or half the gaps' difference beside
+/// it.
+fn virtualBaselines(g: *const Grid, v: *Item, a: usize) void {
+    const al = if (a == row) &v.align_y else &v.align_x;
+    al.* = .{ .place = .start, .safe = false };
+    v.ascent[a] = 0;
+    v.descent[a] = 0;
+    v.major[a] = true;
+    v.grows[a] = 0;
     if (v.inner == Item.none) return;
     const sub = g.subs.items()[v.sub_index];
-    // One whose writing mode crosses the grid's has no baselines along
-    // its rows (since 1.38).
-    if (sub.cross) return;
     const it = g.items.items()[sub.item];
     const inner = sub.grid.items.items()[v.inner];
-    const tracks = g.axes[row].tracks.items();
-    const gap = subGap(sub, row, 0);
-    const above = if (v.start[row] == it.start[row]) sub.edges[row][0] else halfGap(gap, tracks[@intCast(v.start[row] -| 1)]);
-    const below = if (v.end(row) == it.end(row)) sub.edges[row][1] else halfGap(gap, tracks[@intCast(v.end(row) -| 1)]);
-    v.align_y = inner.align_y;
-    v.ascent = above +| inner.ascent;
-    v.descent = inner.descent +| below;
+    // Its baselines along the subgrid's axis that lies along this one:
+    // the other where its writing mode crosses the grid's (since 1.75).
+    const ia = sub.own[a];
+    const tracks = g.axes[a].tracks.items();
+    const gap = subGap(sub, a, 0);
+    const before = if (v.start[a] == it.start[a]) sub.edges[a][0] else halfGap(gap, tracks[@intCast(v.start[a] -| 1)]);
+    const after = if (v.end(a) == it.end(a)) sub.edges[a][1] else halfGap(gap, tracks[@intCast(v.end(a) -| 1)]);
+    al.* = if (ia == row) inner.align_y else inner.align_x;
+    // Its group's side the other one of this grid's where the subgrid's
+    // tracks run the other way.
+    v.major[a] = inner.major[ia] != sub.flip[a];
+    v.grows[a] = inner.grows[ia];
+    // From the side its group aligns to.
+    const near = if (v.major[a]) before else after;
+    const far = if (v.major[a]) after else before;
+    v.ascent[a] = near +| inner.ascent[ia];
+    v.descent[a] = inner.descent[ia] +| far;
 }
 
 /// A subgrid stretched along the axes it is one along: its tracks there
@@ -2056,33 +2191,180 @@ fn crossColumns(g: *Grid, sub: *Sub) Error!void {
     try columnContributions(sg);
 }
 
-fn shimBaselines(g: *Grid) void {
+/// The shims along axis `a` (§11.4): in each baseline-sharing group -
+/// the items aligned by their baselines in the major group of the track
+/// they start in, or in the minor group of the one they end in - each
+/// item's the room the group's greatest ascent leaves above its own.
+fn shimBaselines(g: *Grid, a: usize) void {
     const items = g.items.items();
-    // A subgrid's rows are the grid's: the grid shares its items'
+    // A subgrid's tracks are the grid's: the grid shares its items'
     // baselines.
     if (g.frame) |f| {
-        if (f.on[row] and !f.crossed) {
-            const given = f.shims.items();
-            for (items, 0..) |*it, i| it.shim = if (i < given.len) given[i] else 0;
+        if (f.on[a]) {
+            const given = f.shims[a].items();
+            for (items, 0..) |*it, i| it.shim[a] = if (i < given.len) given[i] else 0;
             return;
         }
     }
-    for (items) |*it| {
-        it.shim = 0;
-        if (!sharesBaseline(it)) continue;
-        const kind = it.align_y.place;
-        if (kind != .baseline and kind != .last_baseline) continue;
-        const key = if (kind == .baseline) it.start[row] else it.end(row);
-        var most: i32 = 0;
-        for (items) |*other| {
-            if (!sharesBaseline(other)) continue;
-            if (other.align_y.place != kind) continue;
-            const other_key = if (kind == .baseline) other.start[row] else other.end(row);
-            if (other_key != key) continue;
-            most = @max(most, if (kind == .baseline) other.ascent else other.descent);
-        }
-        it.shim = most -| (if (kind == .baseline) it.ascent else it.descent);
+    const n = g.axes[a].tracks.len;
+    // The greatest ascent of each track's groups, major and minor, on
+    // the stack for a grid of few tracks, else in the layout's memory -
+    // one pass over the items each way, for a grid of many.
+    var few: [2][32]i32 = undefined;
+    var many: List(i32) = .{};
+    defer many.deinit(g.l.memory);
+    var most: [2][]i32 = undefined;
+    if (n <= 32) {
+        most = .{ few[0][0..n], few[1][0..n] };
+    } else {
+        many.reserve(g.l.memory, n *| 2) catch {
+            for (items) |*it| it.shim[a] = 0;
+            return;
+        };
+        many.len = n *| 2;
+        most = .{ many.items()[0..n], many.items()[n..][0..n] };
     }
+    @memset(most[0], 0);
+    @memset(most[1], 0);
+    for (items) |*it| {
+        it.shim[a] = 0;
+        if (!sharesBaseline(it, a)) continue;
+        if (!byBaseline(if (a == row) it.align_y else it.align_x)) continue;
+        const t = groupTrack(it, a, n) orelse continue;
+        const m = &most[@intFromBool(!it.major[a])][t];
+        m.* = @max(m.*, it.ascent[a]);
+    }
+    for (items) |*it| {
+        if (!sharesBaseline(it, a)) continue;
+        if (!byBaseline(if (a == row) it.align_y else it.align_x)) continue;
+        const t = groupTrack(it, a, n) orelse continue;
+        it.shim[a] = most[@intFromBool(!it.major[a])][t] -| it.ascent[a];
+    }
+}
+
+/// The track whose baseline-sharing group an item is in along `a`: the
+/// one it starts in for the major group, the one it ends in for the
+/// minor (as Blink keys them).
+fn groupTrack(it: *const Item, a: usize, n: usize) ?usize {
+    const t = if (it.major[a]) it.start[a] else it.end(a) -| 1;
+    if (t < 0 or t >= n) return null;
+    return @intCast(t);
+}
+
+/// An item's baseline along axis `a` as it is laid out (CSS Align 3's
+/// 9.1 and 9.3), as Blink finds it (`DetermineBaselineWritingMode`,
+/// `DetermineBaselineGroup`, `GetLogicalBaseline`; since 1.75): read in
+/// a writing mode - down the rows its own where it is parallel to the
+/// container's, else the container's; across the columns its own where
+/// it is orthogonal, else `vertical-lr` (`vertical-rl` in a grid from
+/// right to left) for a `horizontal-tb` item and `horizontal-tb` for a
+/// vertical one -, the item's own baseline where that writing mode is
+/// its own (an orthogonal flow's down its blocks, `Box.own_baselines`;
+/// a scroll container's held in its border box), else one made up of
+/// its border box: its middle where the container's baseline is the
+/// central one, its block-start edge in `vertical-lr`, else its
+/// block-end edge. Its group the major one where that writing mode is
+/// the container's (down the rows), or runs the way the container's
+/// direction does (across), its last baseline turning it; its ascent
+/// from its margin edge at the side its group aligns to. One whose
+/// baseline is made up, whose size along the axis hangs on tracks that
+/// size to their content or share the room (a percentage, `stretch`),
+/// takes no part in its group (§10.5's cyclic dependency): aligned to
+/// its group's side instead, safe (Blink's `SetAlignmentFallback`).
+fn baselineOf(g: *const Grid, it: *Item, a: usize) void {
+    const c = it.box;
+    const al = if (a == row) &it.align_y else &it.align_x;
+    const last = al.place == .last_baseline;
+    const cmode = g.st.text.writing_mode;
+    const own_mode = c.style.text.writing_mode;
+    const ltr = !g.rtl;
+    const parallel = (own_mode == .horizontal_tb) == (cmode == .horizontal_tb);
+    const mode: css.WritingMode = if (a == row)
+        (if (parallel) own_mode else cmode)
+    else if (!parallel)
+        own_mode
+    else if (own_mode == .horizontal_tb)
+        (if (ltr) .vertical_lr else .vertical_rl)
+    else
+        .horizontal_tb;
+    const major = if (a == row) (mode == cmode) != last else switch (mode) {
+        .horizontal_tb, .vertical_lr, .sideways_lr => ltr != last,
+        .vertical_rl, .sideways_rl => ltr == last,
+    };
+    // The physical side the axis starts at, in the container's frame.
+    const sides = frame_mod.sidesOf(g.box.frame);
+    const start_side = if (a == row) sides[0] else if (g.rtl) sides[1] else sides[3];
+    const size = if (a == row) c.height else c.width;
+    // Its baseline from the axis' start edge of its border box.
+    var from: ?i32 = null;
+    if (mode == own_mode) {
+        if (frame_mod.crossing(g.l, c)) {
+            if (if (last) c.own_baselines[1] else c.own_baselines[0]) |b| {
+                from = if (blockStartOf(own_mode) == start_side) b else size -| b;
+            }
+        } else if (if (last) c.last_baseline else c.first_baseline) |b| {
+            // From its top in the container's frame.
+            from = if (a == row) b else null;
+        }
+        if (from) |*b| {
+            if (c.flags.scrolls) b.* = std.math.clamp(b.*, 0, size);
+        }
+    }
+    const made_up = from == null;
+    const p = from orelse made: {
+        const cst = g.st.text;
+        const central = g.box.frame.vertical() and cst.text_orientation != .sideways and
+            (cst.writing_mode == .vertical_rl or cst.writing_mode == .vertical_lr);
+        if (central) break :made @divTrunc(size, 2);
+        // The block-start edge in `vertical-lr`, else the block-end one.
+        const at_start = (blockStartOf(mode) == start_side) == (mode == .vertical_lr);
+        break :made if (at_start) 0 else size;
+    };
+    const m_start = if (a == row) c.margin[top] else if (g.rtl) c.margin[right] else c.margin[left];
+    const m_end = if (a == row) c.margin[bottom] else if (g.rtl) c.margin[left] else c.margin[right];
+    it.major[a] = major;
+    const d = if (major) p else size -| p;
+    it.grows[a] = if (!made_up or d == 0) 0 else if (d == size) 2 else 1;
+    it.ascent[a] = if (major) m_start +| p else m_end +| (size -| p);
+    it.descent[a] = m_start +| size +| m_end -| it.ascent[a];
+    if (made_up and spansContentSized(g, a, it) and hangsOnTracks(c, a)) {
+        al.* = .{ .place = if (major) .start else .end, .safe = true };
+    }
+}
+
+/// The physical side a writing mode's blocks start at.
+fn blockStartOf(mode: css.WritingMode) usize {
+    return switch (mode) {
+        .horizontal_tb => top,
+        .vertical_rl, .sideways_rl => right,
+        .vertical_lr, .sideways_lr => left,
+    };
+}
+
+/// Whether an item spans a track along `a` sized by its content or by
+/// a share of the room.
+fn spansContentSized(g: *const Grid, a: usize, it: *const Item) bool {
+    const tracks = g.axes[a].tracks.items();
+    const first: usize = @intCast(@max(0, it.start[a]));
+    const n: usize = @intCast(@max(0, it.span[a]));
+    if (first >= tracks.len) return false;
+    for (tracks[first..@min(tracks.len, first +| n)]) |t| {
+        if (t.min.intrinsic() or t.max.intrinsic() or t.flexible()) return true;
+    }
+    return false;
+}
+
+/// Whether an item's size along `a` hangs on its area's: its size, its
+/// least or its greatest a percentage of it, or `stretch` (Blink's
+/// `HasPercentOrStretch` of all three).
+fn hangsOnTracks(c: *const Box, a: usize) bool {
+    if (c.flags.anonymous) return false;
+    const b = c.style.box;
+    const sizes = if (a == row) [3]css.Size{ b.height, b.min_height, b.max_height } else [3]css.Size{ b.width, b.min_width, b.max_width };
+    for (sizes) |s| {
+        if ((s.kind == .length_percentage and s.value.kind != .length) or s.kind == .stretch) return true;
+    }
+    return false;
 }
 
 /// An item's least contribution along an axis (§6.6): its min-content
@@ -2093,8 +2375,11 @@ fn shimBaselines(g: *Grid) void {
 fn minimumOf(g: *const Grid, a: usize, it: *const Item) i32 {
     const k = it.contribution[a];
     if (k.definite) return k.min;
-    if (k.least) |v| return v;
-    if (k.scrolls) return k.floor;
+    // The room its baseline group asks beyond its own as a margin of its
+    // (as Blink adds it): past what holds its content in.
+    const shim = it.shim[a];
+    if (k.least) |v| return v +| shim;
+    if (k.scrolls) return k.floor +| shim;
     const tracks = g.axes[a].tracks.items()[@intCast(it.start[a])..][0..@intCast(it.span[a])];
     var auto_min = false;
     var flexible = false;
@@ -2105,10 +2390,10 @@ fn minimumOf(g: *const Grid, a: usize, it: *const Item) i32 {
         if (t.flexible()) flexible = true;
         if (t.fixedMax()) |v| fixed_sum +|= v else fixed = false;
     }
-    if (!auto_min) return k.floor;
-    if (tracks.len > 1 and flexible) return k.floor;
+    if (!auto_min) return k.floor +| shim;
+    if (tracks.len > 1 and flexible) return k.floor +| shim;
     var v = k.content;
-    if (fixed) v = @min(v, @max(k.floor, fixed_sum));
+    if (fixed) v = @min(v -| shim, @max(k.floor, fixed_sum -| shim)) +| shim;
     return v;
 }
 
@@ -2637,8 +2922,12 @@ fn alignOf(g: *const Grid, item: *const Box, a: usize) Alignment {
         // `legacy` alone is `normal`; with a position, that position.
         if (al.kind == .legacy) al = .{ .kind = .normal };
     }
-    // A field drawn whole stretches as a box with no ratio does.
-    const ratio = (item.flags.replaced and (item.field == .none or flow.naturalRatio(item) != null)) or flow.ratioOf(item) != null;
+    // `normal` stretches all but a picture or a field drawn whole that
+    // has a ratio, or a box of an `aspect-ratio` - across, one whose
+    // height is a percentage it stretches where its rows are not fixed
+    // (`normalAcross`), as Blink's `kStretchImplicit` does (since 1.75).
+    const ratio = (item.flags.replaced and (item.field == .none or flow.naturalRatio(item) != null)) or
+        (!item.flags.replaced and flow.ratioOf(item) != null and (a == row or !percentHeight(item)));
     // `self-start` and `self-end` the item's own sides along that axis:
     // an orthogonal flow's along a column its block's, along a row its
     // lines' (since 1.70).
@@ -2655,11 +2944,33 @@ fn alignOf(g: *const Grid, item: *const Box, a: usize) Alignment {
         .left => if (a == column and g.rtl) .end else .start,
         .right => if (a == column and !g.rtl) .end else .start,
         .center, .anchor_center => .center,
-        .baseline => if (a == row) .baseline else .start,
-        .last_baseline => if (a == row) .last_baseline else .end,
+        .baseline => .baseline,
+        .last_baseline => .last_baseline,
         else => .start,
     };
     return .{ .place = p, .safe = al.overflow == .safe };
+}
+
+/// Whether a box's height is a percentage, or a calculation that holds
+/// one.
+fn percentHeight(c: *const Box) bool {
+    if (c.flags.anonymous) return false;
+    const h = c.style.box.height;
+    return h.kind == .length_percentage and h.value.kind != .length;
+}
+
+/// An item's alignment across: a box of an `aspect-ratio` whose height
+/// is a percentage, `normal` there, stretched where its rows are not
+/// fixed - its width, its height not known as the columns are sized -,
+/// else at the start, its width its ratio's of its height (Blink's
+/// `kStretchImplicit`; since 1.75).
+fn normalAcross(g: *Grid, it: *Item) void {
+    const c = it.box;
+    if (it.align_x.place != .stretch or c.flags.replaced or !percentHeight(c) or flow.ratioOf(c) == null) return;
+    var al = c.style.layout.justify_self;
+    if (al.kind == .auto) al = g.st.layout.justify_items;
+    if (al.kind != .normal and al.kind != .legacy) return;
+    if (fixedRows(g, it) != null) it.align_x = .{ .place = .start, .safe = it.align_x.safe };
 }
 
 /// An item's border-box width in an area `area_w` wide, `area_h` high
@@ -2711,10 +3022,15 @@ fn itemWidth(g: *Grid, it: *Item, area_w: i32, area_h: ?i32) Error!i32 {
         }
     }
     var used = w.?;
+    // A table's least and greatest widths hold its table box's border
+    // box: its wrapper has no edges, its table box's taken where they
+    // are of its content box (since 1.75).
+    const held_bp = if (c.part == .wrapper and !frame_mod.crossing(l, c)) (try table.edgesOf(l, c, area_w))[0] else bp;
+    const extra = held_bp -| bp;
     if (st.box.max_width.kind != .none) {
-        if (flow.specified(l, c, st.box.max_width, area_w, bp, sizes, area_w)) |m| used = @min(used, m);
+        if (flow.specified(l, c, st.box.max_width, area_w, held_bp, sizes, area_w)) |m| used = @min(used, m +| extra);
     }
-    if (flow.specified(l, c, st.box.min_width, area_w, bp, sizes, area_w)) |m| used = @max(used, m);
+    if (flow.specified(l, c, st.box.min_width, area_w, held_bp, sizes, area_w)) |m| used = @max(used, m +| extra);
     return used +| bp;
 }
 
@@ -2771,7 +3087,9 @@ fn layOutItems(g: *Grid, width: i32) Error!void {
         for (0..2) |a| {
             if (sub.shares(a)) try subSizes(g, sub, a);
         }
-        if (sub.shares(row) and !sub.cross) try subShims(g, sub);
+        for (0..2) |a| {
+            if (sub.shares(a)) try subShims(g, sub, a);
+        }
     }
     for (g.items.items(), 0..) |*it, index| {
         if (it.virtual != null) continue;
@@ -2785,7 +3103,11 @@ fn layOutItems(g: *Grid, width: i32) Error!void {
         const w = try itemWidth(g, it, area.width, area.height);
         it.width = w;
         const kept = c.margin;
-        const bp_h = c.border[top] +| c.border[bottom] +| c.padding[top] +| c.padding[bottom];
+        var bp_h = c.border[top] +| c.border[bottom] +| c.padding[top] +| c.padding[bottom];
+        // A table's are its table box's: its wrapper has none, and it is
+        // as high as it is given less them (as a flex item is) - an
+        // orthogonal one as wide along its lines as it is given.
+        if (c.part == .wrapper and !frame_mod.crossing(l, c)) bp_h = (try table.edgesOf(l, c, w))[1];
         var forced: ?i32 = null;
         if (stretchesDown(it)) {
             // In rows sized without it (size containment), as high as
@@ -2795,10 +3117,11 @@ fn layOutItems(g: *Grid, width: i32) Error!void {
         }
         try layOutItem(g, it, w, area.width, area.height, forced, true, false);
         c.margin = kept;
-        it.ascent = c.margin[top] +| (c.first_baseline orelse box_mod.madeUpBaseline(g.box, c));
-        it.descent = c.margin[top] +| c.height +| c.margin[bottom] -| (c.margin[top] +| (c.last_baseline orelse box_mod.madeUpBaseline(g.box, c)));
+        if (byBaseline(it.align_y)) baselineOf(g, it, row);
+        if (byBaseline(it.align_x)) baselineOf(g, it, column);
     }
-    shimBaselines(g);
+    shimBaselines(g, row);
+    shimBaselines(g, column);
     for (g.items.items()) |*it| {
         if (it.virtual != null) continue;
         const c = it.box;
@@ -2821,7 +3144,7 @@ fn layOutItems(g: *Grid, width: i32) Error!void {
                     mr +|= free_x -| @divTrunc(free_x, 2);
                 } else if (ml_auto) ml +|= free_x else mr +|= free_x;
             }
-        } else off_x = offsetOf(it.align_x, free_x);
+        } else off_x = offsetIn(it, column, free_x);
         // Down, the same, and the baselines shared.
         var mt = c.margin[top];
         var mb = c.margin[bottom];
@@ -2836,11 +3159,7 @@ fn layOutItems(g: *Grid, width: i32) Error!void {
                     mb +|= free_y -| @divTrunc(free_y, 2);
                 } else if (mt_auto) mt +|= free_y else mb +|= free_y;
             }
-        } else switch (it.align_y.place) {
-            .baseline => off_y = it.shim,
-            .last_baseline => off_y = free_y -| it.shim,
-            else => off_y = offsetOf(it.align_y, free_y),
-        }
+        } else off_y = offsetIn(it, row, free_y);
         c.margin = .{ mt, mr, mb, ml };
         // From the start side: the left, or the right for a grid that
         // runs right to left.
@@ -2915,6 +3234,16 @@ fn stretchesDown(it: *const Item) bool {
     const st = c.style;
     if (st.box.height.kind != .auto) return false;
     return st.edges.margin[top].kind != .auto and st.edges.margin[bottom].kind != .auto;
+}
+
+/// Where an item's margin box goes in its area along `a`, `free` the
+/// room it leaves, from the area's start side: by its alignment, or by
+/// the baseline it shares - the room its group asks beyond its own
+/// from the start for the major group, from the end for the minor.
+fn offsetIn(it: *const Item, a: usize, free: i32) i32 {
+    const al = if (a == row) it.align_y else it.align_x;
+    if (!byBaseline(al)) return offsetOf(al, free);
+    return if (it.major[a]) it.shim[a] else free -| it.shim[a];
 }
 
 /// Where an item's margin box goes in its area, `free` the room it

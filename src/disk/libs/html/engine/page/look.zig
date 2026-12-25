@@ -164,6 +164,7 @@ pub const standard =
     \\  display: none;
     \\}
     \\[hidden]:not([hidden=until-found i]):not(embed) { display: none; }
+    \\frameset, frame { display: block; }
     \\[hidden=until-found i]:not(embed) { content-visibility: hidden; }
     \\embed[hidden] { display: inline; height: 0; width: 0; }
     \\input[type=hidden i] { display: none !important; }
@@ -599,7 +600,10 @@ pub const standard =
     \\  display: inline-block;
     \\  text-align: initial;
     \\  overflow: hidden !important;
+    \\  white-space: nowrap;
+    \\  width: stretch;
     \\}
+    \\marquee[direction=up i], marquee[direction=down i] { white-space: initial; }
     \\
     \\/* 15.5.13 The meter element, 15.5.14 the progress element */
     \\meter { appearance: auto; }

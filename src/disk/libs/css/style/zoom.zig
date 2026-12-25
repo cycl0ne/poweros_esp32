@@ -191,7 +191,7 @@ pub const Scale = struct {
                 try s.gradient(&copy);
                 v.gradient = &(try computed.keepSliceIn(s.context, css.Gradient, &.{copy}))[0];
             },
-            .image_set => v.options = try s.list(css.ImageOption, v.options, v.option_count, option),
+            .image_set, .cross_fade => v.options = try s.list(css.ImageOption, v.options, v.option_count, option),
             else => {},
         }
     }

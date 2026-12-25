@@ -107,14 +107,23 @@ pub fn thumbOf(item: *const Item) ?Area {
 pub const BarColours = struct { track: u32, thumb: u32 };
 
 pub fn barColours(box: *const Box, prefers_dark: bool) BarColours {
-    const st = box.style.layout;
-    if (!st.scrollbar_color_auto) return .{ .track = colourOf(box.style, st.scrollbar_track), .thumb = colourOf(box.style, st.scrollbar_thumb) };
+    const style = barStyle(box);
+    const st = style.layout;
+    if (!st.scrollbar_color_auto) return .{ .track = colourOf(style, st.scrollbar_track), .thumb = colourOf(style, st.scrollbar_thumb) };
     // css.library's used scheme: dark where only dark is named, or both
     // are and the user prefers it.
-    const scheme = box.style.text.color_scheme;
+    const scheme = style.text.color_scheme;
     const dark = scheme.dark and (!scheme.light or prefers_dark);
     if (dark) return .{ .track = bar_dark_track, .thumb = bar_dark_thumb };
     return .{ .track = bar_light_track, .thumb = bar_light_thumb };
+}
+
+/// The style a box's bars take their colours from: its own, a frame's
+/// its page's root's - the viewport's bars' - (CSS Scrollbars 1's
+/// propagation from the root, since 1.75).
+fn barStyle(box: *const Box) *const css.Style {
+    if (box.nested) |f| if (f.page) |inner| if (inner.root) |r| return r.style;
+    return box.style;
 }
 
 /// Chrome's own bars' colours, as its headless shell draws them.

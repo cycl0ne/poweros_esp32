@@ -1090,6 +1090,11 @@ pub fn isolate(p: *Painter, box: *const Box, x: i32, y: i32, mark: usize, before
     if (store.blending <= before) return;
     const index = try store.add(p.memory, .{ .group = .{} });
     try p.list.insert(p.memory, mark, .{ .kind = .group, .box = box, .x = fx_mod.pixels(x) * seam.unit, .y = fx_mod.pixels(y) * seam.unit, .width = box.width, .height = box.height, .effect = index });
+    // The places frames are painted at from there on moved with what is
+    // there (`FramePending`): a frame in a group that blends stays in it.
+    if (p.frames) |frames| for (frames.items()) |*f| {
+        if (f.at >= mark) f.at += 1;
+    };
     try p.add(.{ .kind = .ungroup, .box = box, .x = 0, .y = 0 });
     store.blending = after;
 }

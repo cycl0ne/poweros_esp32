@@ -34,6 +34,7 @@ pub const data = @import("data.zig");
 pub const page = @import("page/page.zig");
 pub const page_seam = @import("page/seam.zig");
 pub const page_box = @import("page/box.zig");
+pub const page_position = @import("page/position.zig");
 pub const page_paint = @import("page/paint.zig");
 pub const page_ink = @import("page/ink.zig");
 pub const page_fx = @import("page/fx.zig");
@@ -111,6 +112,8 @@ test {
     _ = @import("tests/flow_start.zig");
     _ = @import("tests/align_content_block.zig");
     _ = @import("tests/align_insets.zig");
+    _ = @import("tests/grid_tables_r37.zig");
+    _ = @import("tests/review37b.zig");
     _ = @import("tests/webkit_box.zig");
     _ = @import("tests/webkit_line_clamp.zig");
     _ = @import("tests/fieldset_chrome.zig");
@@ -125,6 +128,8 @@ test {
     _ = @import("tests/fragmentation_r33.zig");
     _ = @import("tests/fragmentation_r36.zig");
     _ = @import("tests/fragmentation_r36c.zig");
+    _ = @import("tests/fragmentation_r37.zig");
+    _ = @import("tests/fragmentation_r37c.zig");
     _ = @import("tests/review33a.zig");
     _ = @import("tests/review33b.zig");
     _ = @import("tests/review33c.zig");
@@ -185,5 +190,7 @@ test {
     _ = @import("tests/vwrite_r32.zig");
     _ = @import("tests/review32a.zig");
     _ = @import("tests/review32b.zig");
+    _ = @import("tests/frames_r37.zig");
+    _ = @import("tests/review_r37.zig");
     _ = @import("tests/page.zig");
 }

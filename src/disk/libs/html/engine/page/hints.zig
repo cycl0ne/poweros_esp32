@@ -100,10 +100,47 @@ pub const Hints = struct {
 
     fn addDimension(h: *Hints, name: [*:0]const u8, value: []const u8, zero_ok: bool) void {
         const d = dimension(value) orelse return;
-        if (d.value == 0 and !zero_ok) return;
-        if (d.percent) h.add(name, "{d}%", .{d.value}) else h.add(name, "{d}px", .{d.value});
+        // With its fraction, as Blink keeps it (`0.5%`).
+        if (d.exact <= 0 and !zero_ok) return;
+        if (d.percent) h.add(name, "{d}%", .{d.exact}) else h.add(name, "{d}px", .{d.exact});
     }
 };
+
+/// The content of the first `<meta name="color-scheme">` under `top`
+/// whose content is a `color-scheme` - `normal`, or schemes' names with
+/// `only` once at most -, trimmed; null for none.
+fn metaColourScheme(top: *const Node) ?[]const u8 {
+    var at = top.first;
+    while (at) |n| : (at = tree.nextInTree(n, top)) {
+        if (!tree.isHtml(n, .meta)) continue;
+        const name = tree.attributeValue(n, "name") orelse continue;
+        if (!std.ascii.eqlIgnoreCase(mem.trim(u8, name, " \t\n\r\x0C"), "color-scheme")) continue;
+        const content = mem.trim(u8, tree.attributeValue(n, "content") orelse continue, " \t\n\r\x0C");
+        if (isColourScheme(content)) return content;
+    }
+    return null;
+}
+
+fn isColourScheme(v: []const u8) bool {
+    var names: u32 = 0;
+    var only = false;
+    var normal = false;
+    var it = mem.tokenizeAny(u8, v, " \t\n\r\x0C");
+    while (it.next()) |word| {
+        if (!std.ascii.isAlphabetic(word[0]) and word[0] != '-' and word[0] != '_') return false;
+        for (word) |c| if (!std.ascii.isAlphanumeric(c) and c != '-' and c != '_' and c < 0x80) return false;
+        if (std.ascii.eqlIgnoreCase(word, "only")) {
+            if (only) return false;
+            only = true;
+        } else if (std.ascii.eqlIgnoreCase(word, "normal")) {
+            normal = true;
+        } else if (std.ascii.eqlIgnoreCase(word, "none") or std.ascii.eqlIgnoreCase(word, "inherit") or std.ascii.eqlIgnoreCase(word, "initial") or std.ascii.eqlIgnoreCase(word, "unset") or std.ascii.eqlIgnoreCase(word, "revert") or std.ascii.eqlIgnoreCase(word, "default")) {
+            return false;
+        } else names += 1;
+    }
+    if (normal) return names == 0 and !only;
+    return names > 0;
+}
 
 /// The hints of `node`, an HTML element: none asks what it is in. A
 /// header cell's centring is the system's sheet's since 1.61 (`th {
@@ -122,6 +159,21 @@ pub fn of(node: *const Node, h: *Hints) void {
             if (tree.attributeValue(node, "height")) |v| h.addDimension("height", v, false);
             if (tree.attribute(node, "nowrap") != null) h.add("white-space", "nowrap", .{});
             if (tableAbove(node)) |t| cellHintsOf(t, h);
+        },
+        // A marquee's, as Blink's `HTMLMarqueeElement` maps them (since
+        // 1.75).
+        .marquee => {
+            if (tree.attributeValue(node, "bgcolor")) |v| h.addColour("background-color", v);
+            if (tree.attributeValue(node, "width")) |v| h.addDimension("width", v, true);
+            if (tree.attributeValue(node, "height")) |v| h.addDimension("height", v, true);
+            if (tree.attributeValue(node, "hspace")) |v| {
+                h.addDimension("margin-left", v, true);
+                h.addDimension("margin-right", v, true);
+            }
+            if (tree.attributeValue(node, "vspace")) |v| {
+                h.addDimension("margin-top", v, true);
+                h.addDimension("margin-bottom", v, true);
+            }
         },
         .tr => {
             partHints(node, h);
@@ -154,6 +206,12 @@ pub fn of(node: *const Node, h: *Hints) void {
                     }
                 }
             }
+        },
+        // The root's `color-scheme`: the first `<meta name=color-scheme>`
+        // of its document - in its head or its body - whose content is
+        // one (HTML's 4.2.5.4; since 1.75).
+        .html => if (node.parent) |up| if (up.kind == tree.DOCUMENT) if (metaColourScheme(up)) |v| {
+            h.add("color-scheme", "{s}", .{v});
         },
         .body => {
             if (tree.attributeValue(node, "bgcolor")) |v| h.addColour("background-color", v);
@@ -208,6 +266,9 @@ pub fn of(node: *const Node, h: *Hints) void {
         },
         .hr => hrHints(node, h),
         .img => imageHints(node, h),
+        // The size and place of what an iframe, an embed and an object
+        // show (HTML's §15.4.3), as Blink maps them (since 1.75).
+        .iframe, .embed, .object => embedHints(node, h, tag),
         // A canvas's size in pixels its ratio, not its size (HTML's
         // §15.4.3).
         .canvas => ratioHint(node, h),
@@ -393,6 +454,49 @@ fn imageHints(node: *const Node, h: *Hints) void {
             h.add("border-style", "solid", .{});
         }
     }
+    if (tree.attributeValue(node, "align")) |v| {
+        if (ascii.eqlIgnoreCase(v, "left")) h.add("float", "left", .{}) //
+        else if (ascii.eqlIgnoreCase(v, "right")) h.add("float", "right", .{}) //
+        else if (ascii.eqlIgnoreCase(v, "top")) h.add("vertical-align", "top", .{}) //
+        else if (ascii.eqlIgnoreCase(v, "middle") or ascii.eqlIgnoreCase(v, "absmiddle") or ascii.eqlIgnoreCase(v, "abscenter")) h.add("vertical-align", "middle", .{}) //
+        else if (ascii.eqlIgnoreCase(v, "bottom") or ascii.eqlIgnoreCase(v, "baseline")) h.add("vertical-align", "baseline", .{});
+    }
+}
+
+/// An `<iframe>`'s, an `<embed>`'s or an `<object>`'s hints, as Blink
+/// maps them: its size (`width`, `height`) and place (`align`); an
+/// embed's and an object's spaces (`hspace`, `vspace`); an object's
+/// border (`border`, solid); an iframe with a `frameborder` that reads
+/// as 0 - or as no number - without a border (Blink's
+/// `HTMLIFrameElement`); an embed `hidden` (`yes`, `true`) of no size.
+fn embedHints(node: *const Node, h: *Hints, tag: tree.Tag) void {
+    if (tree.attributeValue(node, "width")) |v| h.addDimension("width", v, true);
+    if (tree.attributeValue(node, "height")) |v| h.addDimension("height", v, true);
+    if (tag != .iframe) {
+        if (tree.attributeValue(node, "hspace")) |v| {
+            h.addDimension("margin-left", v, true);
+            h.addDimension("margin-right", v, true);
+        }
+        if (tree.attributeValue(node, "vspace")) |v| {
+            h.addDimension("margin-top", v, true);
+            h.addDimension("margin-bottom", v, true);
+        }
+    }
+    if (tag == .object) if (tree.attributeValue(node, "border")) |v| {
+        if (nonNegative(v)) |n| {
+            h.add("border-width", "{d}px", .{n});
+            h.add("border-style", "solid", .{});
+        }
+    };
+    if (tag == .iframe) if (tree.attributeValue(node, "frameborder")) |v| {
+        if ((integer(v) orelse 0) == 0) h.add("border-width", "0px", .{});
+    };
+    if (tag == .embed) if (tree.attributeValue(node, "hidden")) |v| {
+        if (ascii.eqlIgnoreCase(v, "yes") or ascii.eqlIgnoreCase(v, "true")) {
+            h.add("width", "0px", .{});
+            h.add("height", "0px", .{});
+        }
+    };
     if (tree.attributeValue(node, "align")) |v| {
         if (ascii.eqlIgnoreCase(v, "left")) h.add("float", "left", .{}) //
         else if (ascii.eqlIgnoreCase(v, "right")) h.add("float", "right", .{}) //
@@ -639,11 +743,17 @@ fn legacyFontSize(input: []const u8) ?[]const u8 {
 pub fn nonNegative(input: []const u8) ?u32 {
     const v = mem.trimStart(u8, input, " \t\n\r\x0C");
     var at: usize = 0;
-    if (at < v.len and v[at] == '+') at += 1;
+    var negative = false;
+    if (at < v.len and (v[at] == '+' or v[at] == '-')) {
+        negative = v[at] == '-';
+        at += 1;
+    }
     var value: u64 = 0;
     const start = at;
     while (at < v.len and ascii.isDigit(v[at])) : (at += 1) value = @min(value * 10 + (v[at] - '0'), std.math.maxInt(u31));
     if (at == start) return null;
+    // `-0` is 0, as the standard's integers are (since 1.75).
+    if (negative and value != 0) return null;
     return @intCast(value);
 }
 
@@ -670,21 +780,32 @@ fn clamp(n: i64) i32 {
     return @intCast(std.math.clamp(n, std.math.minInt(i32), std.math.maxInt(i32)));
 }
 
-pub const Dimension = struct { value: u32, percent: bool };
+pub const Dimension = struct {
+    value: u32,
+    percent: bool,
+    /// With its fraction (since 1.75).
+    exact: f64 = 0,
+};
 
-/// The standard's rules for parsing dimension values, the fraction
-/// dropped: a length in pixels, or a percentage.
+/// The standard's rules for parsing dimension values: a length in
+/// pixels, or a percentage - `value` its whole part, `exact` with its
+/// fraction.
 pub fn dimension(input: []const u8) ?Dimension {
     const v = mem.trimStart(u8, input, " \t\n\r\x0C");
     var at: usize = 0;
     var value: u64 = 0;
     while (at < v.len and ascii.isDigit(v[at])) : (at += 1) value = @min(value * 10 + (v[at] - '0'), std.math.maxInt(u31));
     if (at == 0) return null;
+    var exact: f64 = @floatFromInt(value);
     if (at < v.len and v[at] == '.') {
         at += 1;
-        while (at < v.len and ascii.isDigit(v[at])) at += 1;
+        var scale: f64 = 0.1;
+        while (at < v.len and ascii.isDigit(v[at])) : (at += 1) {
+            exact += @as(f64, @floatFromInt(v[at] - '0')) * scale;
+            scale /= 10;
+        }
     }
-    return .{ .value = @intCast(value), .percent = at < v.len and v[at] == '%' };
+    return .{ .value = @intCast(value), .percent = at < v.len and v[at] == '%', .exact = exact };
 }
 
 /// The standard's rules for parsing a legacy colour value: 0xRRGGBB, or
@@ -813,8 +934,8 @@ test "legacy colours, dimensions and font sizes" {
     try t.expectEqual(@as(?u32, 0x123456), legacyColour(" #123456 "));
     try t.expectEqual(@as(?u32, null), legacyColour("transparent"));
     try t.expectEqual(@as(?u32, null), legacyColour(""));
-    try t.expectEqual(Dimension{ .value = 50, .percent = true }, dimension("50.5%").?);
-    try t.expectEqual(Dimension{ .value = 120, .percent = false }, dimension(" 120px").?);
+    try t.expectEqual(Dimension{ .value = 50, .percent = true, .exact = 50.5 }, dimension("50.5%").?);
+    try t.expectEqual(Dimension{ .value = 120, .percent = false, .exact = 120 }, dimension(" 120px").?);
     try t.expectEqual(@as(?Dimension, null), dimension("px"));
     try t.expectEqualStrings("x-large", legacyFontSize("+2").?);
     try t.expectEqualStrings("x-small", legacyFontSize("-7").?);

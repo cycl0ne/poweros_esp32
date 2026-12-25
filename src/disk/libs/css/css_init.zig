@@ -447,7 +447,12 @@ pub const LIBRARY_VERSION = 1;
 /// appearance base, two-value text-overflow, `caret`, font-synthesis
 /// position. The cascade's style builders kept off the stack (a
 /// style's deepest frame 9 KB -> 0.9 KB).
-pub const LIBRARY_REVISION = 44;
+/// 45: `frame-sizing` (auto | content-width | content-height |
+/// content-block-size | content-inline-size; `css.FrameSizing`,
+/// `css.Layout.frame_sizing`); `-webkit-cross-fade()` keeps both
+/// pictures and the amount, clamped to 0..1
+/// (`css.ImageKind.cross_fade`, `Image.crossFade`, `css.CrossFade`).
+pub const LIBRARY_REVISION = 45;
 const BUILD_DATE = "25.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

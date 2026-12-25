@@ -251,13 +251,20 @@ pub fn ofImage(img: *const Node, screen: Screen) ?Choice {
 /// A picture as CSS gives it and the density it is had at: an
 /// `image-set()`'s choice - of those whose `type()` is a picture's and
 /// whose resolution is above 0, as the module's head says -, any other
-/// picture itself at 1. Null for a set with no such choice.
+/// picture itself at 1. Null for a set with no such choice. Of a
+/// `-webkit-cross-fade()` (since 1.75), where what draws it does not
+/// blend its two (`paint/backgrounds.zig` does): the one it shows more
+/// of - none where either is none, as Chrome then draws nothing.
 pub const Chosen = struct {
     image: css.Image,
     density: f32 = 1,
 };
 
 pub fn ofImageSet(image: css.Image) ?Chosen {
+    if (image.crossFade()) |cf| {
+        if (cf.from.kind == .none or cf.to.kind == .none) return null;
+        return ofImageSet(if (cf.amount > 0.5) cf.to.* else cf.from.*);
+    }
     if (image.kind != .image_set) return .{ .image = image };
     const options = (image.options orelse return null)[0..image.option_count];
     var best: ?Chosen = null;

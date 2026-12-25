@@ -66,6 +66,7 @@ const states = @import("../states.zig");
 const seam = @import("seam.zig");
 const box_mod = @import("box.zig");
 const flow = @import("flow.zig");
+const frameset_mod = @import("frameset.zig");
 const pictures_mod = @import("pictures.zig");
 const sources = @import("sources.zig");
 const position = @import("position.zig");
@@ -316,6 +317,12 @@ pub fn columnPoint(item: *const Item) [2]i32 {
     return .{ item.baseline, if (up) item.y +| item.height else item.y };
 }
 
+/// Where a frame's box is painted (`Painter.frames`, since 1.75): the
+/// place in the list its page's items go, the box, and its content's
+/// corner on the page, in 64ths - what `nested.splice` paints its page
+/// at once the page it is in is painted.
+pub const FramePending = struct { at: usize, box: *const Box, x: i32, y: i32 };
+
 /// The caret in a text field (`Painter.caret`): the field, where the
 /// caret and the other end of what is marked are in what it shows, in
 /// bytes, and the colour that marks.
@@ -556,6 +563,12 @@ fn orderedBefore(_: void, a: *const Box, b: *const Box) bool {
 /// making one of its own.
 pub fn isLayer(b: *const Box) bool {
     return b.flags.positioned or b.flags.stacking;
+}
+
+/// A table's row group, row or cell: one that is a layer paints as
+/// its table paints its cells (`tablePart`).
+fn isTablePart(b: *const Box) bool {
+    return b.part == .row_group or b.part == .row or b.part == .cell;
 }
 
 /// Which of a multi-column container's pieces the place (`x`, `y`) in
@@ -1238,6 +1251,10 @@ pub const Painter = struct {
     /// (`border-area`): the box round that and its border box, which its
     /// layers are painted over (Blink's `PaintFillLayerBorderAreaFillBox`).
     shaped_paint: ?Area = null,
+    /// The natural size a background's layer is sized by while the
+    /// pictures of a `-webkit-cross-fade()` are drawn (`backgrounds.
+    /// crossFade`, since 1.75): the two's, not each one's own.
+    tile_natural: ?pictures_mod.Natural = null,
     /// What a box with a border shape draws of its border, kept while
     /// its background is painted: what `background-clip: border-area`
     /// clips to then (`areaCoverage`).
@@ -1273,6 +1290,13 @@ pub const Painter = struct {
     /// The caret in the text field with the focus, and what is marked in
     /// it; none.
     caret: ?Caret = null,
+    /// Where the boxes of frames are painted, their pages to be painted
+    /// there once the list is made (`FramePending`, since 1.75); none,
+    /// and a frame shows nothing.
+    frames: ?*List(FramePending) = null,
+    /// The area of an image map with the focus shown: its ring drawn on
+    /// its picture (`backgrounds.areaRing`, since 1.75).
+    area_focus: ?*const tree.Node = null,
     /// The boxes above a text whose decorating boxes, up to the flow
     /// root they are in, name no lines on a first formatted line or on
     /// another (`first`), as `decorations` last found them: a text in
@@ -1375,6 +1399,7 @@ pub const Painter = struct {
     pub const cellContent = paint_borders.cellContent;
     pub const repeatedGroup = paint_borders.repeatedGroup;
     pub const cellBackgrounds = paint_borders.cellBackgrounds;
+    pub const tablePart = paint_borders.tablePart;
     pub const behind = paint_borders.behind;
     pub const borders = paint_borders.borders;
     pub const borderImage = paint_borders.borderImage;
@@ -1400,6 +1425,7 @@ pub const Painter = struct {
     pub const openRounded = paint_backgrounds.openRounded;
     pub const closeFixed = paint_backgrounds.closeFixed;
     pub const picture = paint_backgrounds.picture;
+    pub const crossFade = paint_backgrounds.crossFade;
     pub const tileSize = paint_backgrounds.tileSize;
     pub const replacedContent = paint_backgrounds.replacedContent;
     pub const svgItems = paint_backgrounds.svgItems;
@@ -1549,11 +1575,14 @@ pub const Painter = struct {
         } else {
             if (box.part == .table) {
                 try p.table(box, x, y);
+            } else if (isTablePart(box)) {
+                // A row group, row or cell its own layer (since 1.75).
+                try p.tablePart(box, x, y);
             } else {
                 try p.decorate(box, box.style, x, y, box.width, box.height, all_sides, null);
             }
             for (all) |l| if (l.z < 0) try p.paintLayer(l);
-            if (box.part != .table) try p.content(box, x, y);
+            if (box.part != .table and !isTablePart(box)) try p.content(box, x, y);
         }
         // Cut to its `clip-path` each on its own, as Chrome cuts each
         // drawing: its outlines in a group of their own cut so, where
@@ -1565,10 +1594,32 @@ pub const Painter = struct {
             if (p.outlines.len > outlined and !after) try p.splitForOutlines(at);
         }
         try p.drawOutlines(outlined);
-        for (all) |l| if (l.z == 0) try p.layerAndOverlays(l, overlays_from);
-        for (all) |l| if (l.z > 0) try p.layerAndOverlays(l, overlays_from);
-        if (lines_of == null) try p.bars(box, x, y);
+        // Its scroll bars over what is positioned in it, but under a box
+        // positioned absolutely or `fixed` whose containing block is not
+        // in it - painted as if it were its sibling (Blink's reordered
+        // overflow controls; since 1.75).
+        var barred = lines_of != null;
+        for (all) |l| {
+            if (l.z < 0) continue;
+            if (!barred and escapes(l.box, box)) {
+                try p.bars(box, x, y);
+                barred = true;
+            }
+            try p.layerAndOverlays(l, overlays_from);
+        }
+        if (!barred) try p.bars(box, x, y);
         p.links.len = mark;
+    }
+
+    /// Whether a box positioned absolutely or `fixed` has its containing
+    /// block outside `scroller`, which scrolls.
+    fn escapes(b: *const Box, scroller: *const Box) bool {
+        if (scroller.scroll == null or !b.out.absolutely()) return false;
+        const cb = position.containingBlockOf(b);
+        if (cb) |c| {
+            if (c == scroller) return false;
+        }
+        return !position.withinOf(cb, scroller);
     }
 
     /// A layer, then the resizers painted after it (`Overlay`), of
@@ -1632,6 +1683,7 @@ pub const Painter = struct {
     /// a box positioned that makes no stacking context.
     pub fn atomically(p: *Painter, box: *const Box, x: i32, y: i32) Error!void {
         if (box.part == .table) return p.table(box, x, y);
+        if (isTablePart(box)) return p.tablePart(box, x, y);
         const outlined = p.outlines.len;
         try p.decorate(box, box.style, x, y, box.width, box.height, all_sides, null);
         try p.content(box, x, y);
@@ -2057,6 +2109,8 @@ pub const Painter = struct {
             }
             try p.decorate(c, c.style, cx, cy, c.width, c.height, all_sides, null);
             try p.bars(c, cx, cy);
+            // A frameset's borders between its frames (since 1.75).
+            if (frameset_mod.isFrameset(c)) try frameset_mod.paintBorders(p, c, cx, cy);
             const opened = try p.openLinksOf(c, cx, cy);
             try p.gapRules(c, cx, cy);
             if (c.multicol) |m| try p.columns(c, m, cx, cy, .blocks) else try p.blocks(c, cx, cy);

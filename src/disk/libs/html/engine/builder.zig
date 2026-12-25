@@ -51,6 +51,8 @@ pub const Options = struct {
     context_quirks: u32 = sdk_html.HTMLQ_NONE,
     /// Whether `<template shadowrootmode>` makes a shadow root.
     allow_shadow_roots: bool = true,
+    /// An iframe `srcdoc` document: never in quirks mode.
+    srcdoc: bool = false,
     /// The encoding the text was decoded from, and how sure that is.
     encoding: encoding_mod.Encoding = .utf_8,
     confidence: encoding_mod.Confidence = .certain,
@@ -1173,7 +1175,7 @@ pub const Builder = struct {
                     if (c.kind == tree.DOCTYPE or c.kind == tree.ELEMENT) has = true;
                 }
                 if (!has) tree.append(document, node);
-                b.quirks = quirksOf(d);
+                b.quirks = if (b.options.srcdoc) sdk_html.HTMLQ_NONE else quirksOf(d);
                 b.mode = .before_html;
             },
             else => try b.initialElse(t),
@@ -1181,7 +1183,7 @@ pub const Builder = struct {
     }
 
     fn initialElse(b: *Builder, t: Token) Error!void {
-        b.quirks = sdk_html.HTMLQ_QUIRKS;
+        if (!b.options.srcdoc) b.quirks = sdk_html.HTMLQ_QUIRKS;
         return b.reprocess(.before_html, t);
     }
 

@@ -218,6 +218,14 @@ pub const TEXT_SECURITY_REVISION = 44;
 /// (`css.Effects.box_reflect`, 1.44); one before ends its struct before
 /// it, and no box is reflected.
 pub const BOX_REFLECT_REVISION = 44;
+/// The first css.library whose styles keep `frame-sizing`
+/// (`css.Layout.frame_sizing`, 1.45); one before ends its struct before
+/// it, and no frame is sized by its content.
+pub const FRAME_SIZING_REVISION = 45;
+/// The first css.library that keeps both pictures of a
+/// `-webkit-cross-fade()` (`css.ImageKind.cross_fade`, 1.45); one before
+/// keeps the picture it shows more of.
+pub const CROSS_FADE_REVISION = 45;
 /// The first exec that tells how many cores it runs on (`CoreCount`).
 pub const EXEC_CORES_REVISION = 33;
 pub const DISKFONT_REVISION = 19;
@@ -315,6 +323,11 @@ pub const Held = struct {
     /// How a picture of another origin is fetched in CORS mode
     /// (`HPA_CorsFetch`, since 1.74).
     cors_fetch: ?*const html.CorsFetchHook = null,
+    /// What the program does with the page's `<meta http-equiv=refresh>`
+    /// (`HPA_Refresh`, since 1.75), and whether it was told
+    /// (`tellRefresh`).
+    refresh_hook: ?*const html.RefreshHook = null,
+    refresh_told: bool = false,
     /// The bytes of `data:` addresses fetched and not yet released,
     /// decoded here and not by the hook.
     decoded: [4]?[]u8 = @splat(null),
@@ -446,6 +459,14 @@ fn secondsNow(context: ?*anyopaque) f64 {
 /// The memory of the page in the engine: its heap (1.8).
 pub fn pageMemoryOf(h: *Held) engine.memory.Memory {
     return .{ .context = &h.heap, .allocFn = heap_mod.Heap.alloc, .freeFn = heap_mod.Heap.free };
+}
+
+/// Whether `node` is of `h`'s document, or of the document of a frame's
+/// page in it (`nested.zig`, since 1.75): what the calls that take a
+/// node ask of it.
+pub fn ownsNode(h: *const Held, node: *const html.Node) bool {
+    if (engine.tree.rootOf(node) == h.document.node) return true;
+    return engine.page.nested.pageOf(h.page, node) != null;
 }
 
 pub fn heldOf(page: *html.Page) *Held {
@@ -1797,6 +1818,20 @@ pub fn boxReflect(h: *const Held) bool {
     return !(cb.version == css.CSS_VERSION and cb.revision < BOX_REFLECT_REVISION);
 }
 
+/// Whether the styles of `h`'s css.library keep `frame-sizing`
+/// (`FRAME_SIZING_REVISION`).
+pub fn frameSizing(h: *const Held) bool {
+    const cb = h.cb.lib();
+    return !(cb.version == css.CSS_VERSION and cb.revision < FRAME_SIZING_REVISION);
+}
+
+/// Whether `h`'s css.library keeps both pictures of a
+/// `-webkit-cross-fade()` (`CROSS_FADE_REVISION`).
+pub fn crossFade(h: *const Held) bool {
+    const cb = h.cb.lib();
+    return !(cb.version == css.CSS_VERSION and cb.revision < CROSS_FADE_REVISION);
+}
+
 /// Whether the styles of `h`'s css.library keep `flex-wrap: balance`
 /// (`FLEX_BALANCE_REVISION`).
 pub fn flexBalance(h: *const Held) bool {
@@ -2813,6 +2848,24 @@ fn originOf(address: []const u8, into: *[256]u8) ?[]const u8 {
         at += 1 + port.len;
     }
     return into[0..at];
+}
+
+/// The page's `<meta http-equiv=refresh>` handed to the program's hook
+/// (`HPA_Refresh`, since 1.75), once, after it is first laid out: its
+/// address read against the page's and its `<base>`; nothing where it
+/// cannot be read.
+pub noinline fn tellRefresh(h: *Held) void {
+    if (h.refresh_told) return;
+    h.refresh_told = true;
+    const hook = h.refresh_hook orelse return;
+    const asked = engine.page.refresh.of(h.document.node) orelse return;
+    const address = asked.address orelse {
+        hook.refresh(hook, null, asked.seconds);
+        return;
+    };
+    var into: http.address.Location = .{};
+    if (!locate(h, address, h.page.base, &into)) return;
+    hook.refresh(hook, into.name(), asked.seconds);
 }
 
 /// The bytes at `address` of another origin, fetched in CORS mode

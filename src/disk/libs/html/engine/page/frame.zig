@@ -14,8 +14,9 @@
 //! greatest, `overflow-x` and `-y`, `aspect-ratio` and
 //! `contain-intrinsic-*`; its margins, paddings, borders and insets
 //! turned, line-left becoming left, line-right right, block-start top
-//! and block-end bottom; `border-spacing`'s two lengths swapped. What is
-//! line-relative or logical already needs nothing: `float`, `clear`,
+//! and block-end bottom. What is
+//! line-relative or logical already needs nothing: `border-spacing`
+//! (since 1.75), `float`, `clear`,
 //! `text-align`'s left and right, `caption-side`, the axes of flex, grid
 //! and columns, `direction` (inline-start at the bottom is the turned
 //! frame's right). A picture's natural size is turned as it is looked
@@ -83,6 +84,7 @@ const box_mod = @import("box.zig");
 const flow = @import("flow.zig");
 const position = @import("position.zig");
 const line = @import("line.zig");
+const table = @import("table.zig");
 
 const Memory = memory_mod.Memory;
 const PointerMap = memory_mod.PointerMap;
@@ -186,7 +188,6 @@ const Turned = struct {
     edges: css.Edges,
     position: css.Position,
     containment: css.Containment,
-    layout: css.Layout,
     text: css.Text,
 
     fn fill(t: *Turned, own: *const css.Style, f: Frame) void {
@@ -218,12 +219,10 @@ const Turned = struct {
             std.mem.swap(css.IntrinsicSize, &t.containment.intrinsic_width, &t.containment.intrinsic_height);
             t.style.containment = &t.containment;
         }
-        const lay = own.layout;
-        if (lay.border_spacing[0] != lay.border_spacing[1]) {
-            t.layout = lay.*;
-            std.mem.swap(f32, &t.layout.border_spacing[0], &t.layout.border_spacing[1]);
-            t.style.layout = &t.layout;
-        }
+        // `border-spacing` not turned: its first length across the
+        // table's columns, its second between its rows, as Chrome 159
+        // reads it in any writing mode (css-writing-modes'
+        // border-spacing-vrl-002; since html.library 1.75).
         // Upright in a column, read from left to right whatever its
         // `direction` (CSS Writing Modes 3's 5.1, since 1.29).
         const tx = own.text;
@@ -555,7 +554,8 @@ fn putInto(b: *Box, outer: Frame) void {
     b.margin = turned(i32, physical(i32, b.margin, b.frame), outer);
     b.border = turned(i32, physical(i32, b.border, b.frame), outer);
     b.padding = turned(i32, physical(i32, b.padding, b.frame), outer);
-    b.cell.border = turned(i32, physical(i32, b.cell.border, b.frame), outer);
+    // A cell's collapsed borders stay as its table has them, in its
+    // frame (`flow.resolveEdges`).
 }
 
 /// An orthogonal flow laid out in its own frame (CSS Writing Modes 3's
@@ -610,7 +610,15 @@ fn layoutCrossing(l: *Layout, b: *Box, cb: flow.Containing) Error!void {
         in.exact = true;
         in.shrink = false;
     }
-    if (cb.exact) in.forced_height = @max(0, cb.width -| bp_down);
+    if (cb.exact) {
+        if (b.part == .wrapper and cb.item and in.exact) {
+            // A grid or flex item's table given its size both ways: as
+            // high as it is given less its table box's edges down, which
+            // its wrapper has not (since html.library 1.75).
+            in.item = true;
+            in.forced_height = @max(0, cb.width -| (try table.edgesOf(l, b, in.width))[1]);
+        } else in.forced_height = @max(0, cb.width -| bp_down);
+    }
     _ = try flow.layoutFresh(l, b, in);
 }
 
@@ -1032,7 +1040,9 @@ fn gapRulesBack(b: *Box, f: Frame) void {
 /// A table box's grid put onto the physical frame: its columns rows and
 /// its rows columns - the first at the right in `vertical-rl` -, its
 /// collapsed borders with them. Its column boxes are not a physical
-/// column's, and none is kept.
+/// column's: kept as the turned columns' (`Grid.column_box`), as a cell
+/// knows its column (`Cell.column`), their backgrounds behind the cells
+/// in them (since html.library 1.75).
 fn gridBack(l: *Layout, b: *const Box, g: *box_mod.Grid, f: Frame) Error!void {
     const tc = g.columns;
     const tr = g.rows;
@@ -1043,8 +1053,6 @@ fn gridBack(l: *Layout, b: *const Box, g: *box_mod.Grid, f: Frame) Error!void {
     const column_width = pool.alloc(i32, tr) orelse return error.OutOfMemory;
     const row_y = pool.alloc(i32, tc) orelse return error.OutOfMemory;
     const row_height = pool.alloc(i32, tc) orelse return error.OutOfMemory;
-    const none = pool.alloc(?*Box, tr) orelse return error.OutOfMemory;
-    @memset(none, null);
     // Physical column `j` is the turned row `r`, row `i` the turned
     // column `c`.
     for (0..tr) |r| {
@@ -1087,8 +1095,6 @@ fn gridBack(l: *Layout, b: *const Box, g: *box_mod.Grid, f: Frame) Error!void {
     g.column_width = column_width;
     g.row_y = row_y;
     g.row_height = row_height;
-    g.column_box = none;
-    g.column_group = none;
     g.row_box = &.{};
     g.parted = &.{};
     if (g.collapsed) {

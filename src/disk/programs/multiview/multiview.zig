@@ -118,6 +118,24 @@
 //! (`HTMLDTA_PrefsChanged`, html.datatype 2.23): a page's captions are
 //! shown in the new settings at once, as Chrome shows them.
 //!
+//! **A page's refresh** (since 1.21, with html.library 1.75 and
+//! html.datatype 2.25; refresh.zig): the objects are made with
+//! `HPA_Refresh`, so a page's `<meta http-equiv="refresh">` is followed
+//! as Chrome follows it - the page loaded again, or where it says gone
+//! to, after its seconds, in place of the page and not remembered for
+//! Backspace; anything else shown meanwhile cancels it. A page's frames,
+//! its image maps and its marquees are the page's own (html.library
+//! 1.75): a link in a frame opens in it, its `target` saying where else.
+//!
+//! **Tooltips and Tab** (since 1.21, with html.datatype 2.25;
+//! tooltip.zig): the `title` under the pointer the object tells
+//! (`HTMLDTA_Title`) is shown after half a second, just below the
+//! pointer, as Chrome shows its tooltip - its lines as the title breaks
+//! them -, and goes as the pointer comes to another, leaves the page or
+//! presses. Tab gives the page the keyboard (`ActivateGadget`): the
+//! focus goes through its links, areas, fields and frames as Chrome's
+//! Tab takes it.
+//!
 //! **MultiView knows no formats.** Everything it shows it shows by
 //! opening the object and adding it to a window; a new kind of file is a
 //! new class and a new descriptor, and this program does not change. A
@@ -164,6 +182,8 @@ const kinds = @import("kind.zig");
 const places = @import("place.zig");
 const films_mod = @import("films.zig");
 const captions = @import("captions.zig");
+const refresh_mod = @import("refresh.zig");
+const tooltip = @import("tooltip.zig");
 const ExecBase = sdk.interface.exec.ExecBase;
 const DosBase = sdk.interface.dos.DosBase;
 const IntuitionBase = sdk.interface.intuition.IntuitionBase;
@@ -175,7 +195,7 @@ const TagItem = utility.TagItem;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "MultiView";
-const VERSION = "1.20";
+const VERSION = "1.21";
 /// What the program calls itself to a server on the web.
 const USER_AGENT = "PowerOS-" ++ COMMAND_NAME ++ "/" ++ VERSION;
 const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (25.12.2026)\r\n";
@@ -217,6 +237,8 @@ const OPEN_LABEL = "Open...";
 const KEY_BACK = 8;
 /// Ctrl-L: the cursor into the address.
 const KEY_ADDRESS = 12;
+/// Tab (since 1.21): the keyboard given to the page (`ActivateGadget`).
+const KEY_TAB = 9;
 /// The raw keys that end a line typed in as one that is to be gone to.
 const raw_return: u32 = 0x44;
 const raw_enter: u32 = 0x43;
@@ -521,6 +543,10 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     session.films.begin(sys, dl, ib, al, screen);
     defer session.films.end();
     session.caption_settings = captions.hookFor(dl);
+    session.refresh.begin(sys);
+    defer session.refresh.end();
+    session.tip.begin(sys, ib);
+    defer session.tip.end();
 
     const shown = Shown{ .sys = sys, .dl = dl, .ib = ib, .dt = dt, .ub = ub, .al = al, .screen = screen, .scale = argv[arg_scale] != 0, .session = session, .typed = string_lib != null };
 
@@ -582,6 +608,8 @@ fn makeObject(dl: *DosBase, dt: *DataTypesBase, session: *Session, name: [*:0]co
         captions.tag(&session.caption_settings),
         // A picture of another origin fetched in CORS mode (since 1.20).
         .{ .tag = sdk.html.HPA_CorsFetch, .data = @intFromPtr(&session.cors_hook) },
+        // A page's refresh followed (since 1.21).
+        session.refresh.tag(),
         .{ .tag = dtc.DTA_SourceType, .data = source },
         .{ .tag = if (whole) dtc.DTA_SourceAddress else utility.TAG_IGNORE, .data = @intFromPtr(session.address.name()) },
         .{ .tag = dtc.DTA_FetchHook, .data = @intFromPtr(session.hookFor()) },
@@ -614,6 +642,8 @@ fn memoryObject(dt: *DataTypesBase, session: *Session, bytes: []const u8, name: 
         films[1],
         captions.tag(&session.caption_settings),
         .{ .tag = sdk.html.HPA_CorsFetch, .data = @intFromPtr(&session.cors_hook) },
+        // A page's refresh followed (since 1.21).
+        session.refresh.tag(),
         .{ .tag = dtc.DTA_SourceType, .data = dtc.DTST_MEMORY },
         .{ .tag = dtc.DTA_Handle, .data = @intFromPtr(bytes.ptr) },
         .{ .tag = dtc.DTA_SourceSize, .data = bytes.len },
@@ -705,6 +735,10 @@ const Session = struct {
     /// How a page fetches a picture of another origin in CORS mode
     /// (since 1.20).
     cors_hook: sdk.html.CorsFetchHook,
+    /// What follows a page's `<meta http-equiv="refresh">` (since 1.21).
+    refresh: refresh_mod.Refresh,
+    /// The tooltip of the `title` under the pointer (since 1.21).
+    tip: tooltip.Tip,
     /// What a CORS fetch's redirects are read with.
     ub: ?*UtilityBase = null,
 
@@ -907,7 +941,12 @@ const Shown = struct {
         while (true) {
             const films = &shown.session.films;
             const films_signals = films.signals();
-            const got = ib.WaitIMsg(window, target.signal() | exec.SIGBREAKF_CTRL_C | films_signals);
+            const refresh_signals = shown.session.refresh.signals();
+            const tip_signals = shown.session.tip.signals();
+            const got = ib.WaitIMsg(window, target.signal() | exec.SIGBREAKF_CTRL_C | films_signals | refresh_signals | tip_signals);
+            // The pointer has rested on a title: its tooltip shown (since
+            // 1.21).
+            if (got & tip_signals != 0) shown.session.tip.handle(got, window);
             if (got & exec.SIGBREAKF_CTRL_C != 0) return dos.RETURN_WARN;
             if (got & target.signal() != 0) {
                 if (shown.dropped(&target, window, showing.object)) |next| shown.put(&showing, next);
@@ -915,6 +954,12 @@ const Shown = struct {
             // A film's window, its next picture, a film to be saved
             // (since 1.17).
             if (got & films_signals != 0) films.handle(got, window, &shown.session.web);
+            // A page's refresh asked, or due (since 1.21).
+            if (got & refresh_signals != 0) {
+                if (shown.session.refresh.handle(got)) |due| {
+                    if (shown.refreshTo(showing.object, window, due.address)) |next| shown.put(&showing, next);
+                }
+            }
             // Everything waiting is taken first and answered once.
             //
             // A resize on its own is nothing to this program: the object
@@ -938,6 +983,9 @@ const Shown = struct {
                     // on the screen was drawn from the layout before it.
                     wc.WMHI_IDCMPUPDATE => next: {
                         draw = true;
+                        // Or the title under the pointer changed (since
+                        // 1.21): the tooltip follows it.
+                        shown.session.tip.follow(shown_now);
                         break :next null;
                     },
                     // The preferences changed - Prefs' captions used or
@@ -964,6 +1012,13 @@ const Shown = struct {
                         },
                         KEY_ADDRESS => next: {
                             if (field) |line| _ = ib.ActivateGadget(line, window, null);
+                            break :next null;
+                        },
+                        // Tab: the keyboard the page's, the focus moved
+                        // into it - its links, areas, fields and frames
+                        // in turn, as Chrome's Tab goes (since 1.21).
+                        KEY_TAB => next: {
+                            if (shown_now) |object| _ = ib.ActivateGadget(object, window, null);
                             break :next null;
                         },
                         KEY_BACK => if (shown_now) |object| shown.goBack(object, window, made) else null,
@@ -994,6 +1049,11 @@ const Shown = struct {
     fn put(shown: *const Shown, showing: *Showing, next: *Object) void {
         const ib = shown.ib;
         const window = showing.window.?;
+        // A refresh the page left asked for is the page's no more: the
+        // next one asks its own once it is laid out (since 1.21).
+        shown.session.refresh.cancel();
+        // Its tooltip goes with it.
+        shown.session.tip.cancel();
         // The busy pointer the page was waited for with.
         ib.SetWindowPointerA(window, null);
         // What the old object still wants is not fetched for it: it goes
@@ -1197,6 +1257,33 @@ const Shown = struct {
             },
         }
         return null;
+    }
+
+    /// Where a page's refresh leads gone to, as a browser follows one
+    /// (since 1.21): `address` - read against the page's own already -,
+    /// the page itself where it is empty, loaded again; a place on the
+    /// page scrolled to. The page left is not remembered for Backspace:
+    /// a refresh takes its place, as in a browser's history. Null where
+    /// nothing new is shown.
+    fn refreshTo(shown: *const Shown, given: ?*Object, window: *intuition.Window, address: []const u8) ?*Object {
+        const session = shown.session;
+        if (session.now.len == 0) return null;
+        if (address.len == 0) {
+            session.next = session.now;
+        } else switch (links.resolve(shown.ub, &session.now, address, &session.next)) {
+            .nowhere => return null,
+            .here => |name| {
+                if (given) |object| _ = goToPlace(shown.dt, object, window, name);
+                return null;
+            },
+            .there => |name| session.arriveAt(name),
+        }
+        const next = shown.loadWaiting(window, &session.next) orelse {
+            session.arrival = .none;
+            return null;
+        };
+        session.now = session.next;
+        return next;
     }
 
     /// The place `name` on the page shown scrolled to, as a browser goes

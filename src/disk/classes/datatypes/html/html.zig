@@ -130,6 +130,15 @@
 //! read the settings of captions again (`PagePrefsChanged`) on the layout
 //! process, which lays it out again where they changed - where the view
 //! was -: the captions shown change at once, as in Chrome.
+//! Since 2.25, with html.library 1.75, `HPA_Refresh` given among the
+//! object's tags is passed on to the page too: the program hears of the
+//! page's `<meta http-equiv="refresh">` once it is laid out, and loads
+//! it again or goes where it says after its seconds. The `title` under
+//! the pointer is found as it moves (`GM_HOVER`), in a frame's page too,
+//! and told to the object's target where it changed (`HTMLDTA_Title`),
+//! for the program to show as Chrome shows its tooltip; a press or a key
+//! takes it away. Activated from the keyboard (`ActivateGadget`), the
+//! page takes the keys, the focus moved into it as Tab moves it.
 //!
 //! html.library does a press, a key and a state on a Process, laying the
 //! page out again, and the input task is none: they are handed to the
@@ -337,7 +346,7 @@ const TagItem = utility.TagItem;
 pub const Library = gadgets.ClassLibrary(.{
     .name = hdc.HTMLDTCLASS,
     .version = 2,
-    .revision = 24,
+    .revision = 25,
     .date = "25.12.2026",
     .super = dtc.DATATYPESCLASS,
     .opens = &.{ datatypes.DATATYPESNAME, html.HTMLNAME, iffparse.IFFPARSENAME, dos.DOSNAME },
@@ -658,6 +667,18 @@ pub const Data = extern struct {
     /// those that have `:hover` and `:active`, by the layout process.
     hover_asked: ?*const html.Node = null,
     hovered: ?*const html.Node = null,
+    /// The titles found under the pointer (`HTMLDTA_Title`, since 2.25),
+    /// by the input task: two, the one told and the one the next is
+    /// found in, so that what the program reads is not written into as
+    /// the pointer moves on.
+    tips: [2][tip_most + 1]u8 = @splat(@splat(0)),
+    /// Which of them holds the title last found, and whether there is
+    /// one.
+    tip_at: u8 = 0,
+    tip_found: bool = false,
+    /// The title told: the one found, or null - none, or taken away by a
+    /// press or a key (`hushTitle`) until the pointer comes to another.
+    tip: ?[*:0]const u8 = null,
     activated: ?*const html.Node = null,
     /// keymap.library, for the keys typed into the page.
     keymap: ?*exec.Library = null,
@@ -871,6 +892,9 @@ fn make(base: *Base, cl: *Class, o: *Object, dl: *DosBase, given: ?[*]const TagI
         // How a picture of another origin is fetched in CORS mode - a
         // `shape-outside` image -, passed on as given (html.library 1.74).
         pageTag(given, html.HPA_CorsFetch),
+        // What the program does with the page's refresh, passed on as
+        // given (html.library 1.75).
+        pageTag(given, html.HPA_Refresh),
         .{},
     };
     own.page = hb.CreatePageTagList(document, &page_tags) orelse return datatypes.DTERROR_NOT_ENOUGH_DATA;
@@ -2570,12 +2594,152 @@ fn hoverTarget(own: *const Data, hit: html.Hit) ?*const html.Node {
     return null;
 }
 
+/// The most bytes of a title (`HTMLDTA_Title`): 1,024 UTF-16 units, as
+/// Chrome cuts a tooltip (`kMaxTooltipLength`), are at most three bytes
+/// each.
+const tip_most = 3 * 1024;
+const title_units = 1024;
+
+/// The title at `node` written into `out` (`HTMLDTA_Title`), as Blink's
+/// `HitTestResult::Title`: the first element at or above it that has
+/// one decides - an HTML element's `title` attribute, an SVG element's
+/// first `<title>` child's text but the root's of an SVG document -; its
+/// length, null for none. The page held.
+fn titleInto(hb: *HTMLBase, node: ?*const html.Node, out: *[tip_most]u8) ?usize {
+    var at = node;
+    var depth: u32 = 0;
+    while (at) |n| : (at = n.parent) {
+        depth += 1;
+        if (depth > 4096) return null;
+        if (n.kind != html.HTML_ELEMENT) continue;
+        if (n.space == html.HTMLNS_HTML) {
+            const t = hb.GetHTMLAttribute(n, "title") orelse continue;
+            var cut = Cut{ .out = out };
+            cut.add(std.mem.span(t));
+            return cut.length;
+        }
+        if (n.space != html.HTMLNS_SVG) continue;
+        if (n.parent) |up| if (up.kind == html.HTML_DOCUMENT) continue;
+        var child = n.first;
+        while (child) |c| : (child = c.next) {
+            if (c.kind != html.HTML_ELEMENT or c.space != html.HTMLNS_SVG) continue;
+            const name = c.name orelse continue;
+            if (!std.mem.eql(u8, std.mem.span(name), "title")) continue;
+            // Its text: that of every text in it, in order.
+            var cut = Cut{ .out = out };
+            var t = c.first;
+            var steps: u32 = 0;
+            while (t) |tn| : (steps += 1) {
+                if (steps > 1 << 16) break;
+                if (tn.kind == html.HTML_TEXT) if (tn.text) |text| cut.add(text[0..tn.length]);
+                if (tn.first) |first| {
+                    t = first;
+                    continue;
+                }
+                var up: ?*const html.Node = tn;
+                t = null;
+                while (up) |u| : (up = u.parent) {
+                    if (u == c) break;
+                    if (u.next) |after| {
+                        t = after;
+                        break;
+                    }
+                }
+            }
+            return cut.length;
+        }
+    }
+    return null;
+}
+
+/// A title written out as far as Chrome keeps it: 1,024 UTF-16 units,
+/// a character never cut through.
+const Cut = struct {
+    out: *[tip_most]u8,
+    length: usize = 0,
+    units: usize = 0,
+
+    fn add(cut: *Cut, text: []const u8) void {
+        var i: usize = 0;
+        while (i < text.len) {
+            const size = std.unicode.utf8ByteSequenceLength(text[i]) catch 1;
+            if (i + size > text.len) return;
+            const units: usize = if (size == 4) 2 else 1;
+            if (cut.units + units > title_units or cut.length + size > tip_most) return;
+            @memcpy(cut.out[cut.length..][0..size], text[i..][0..size]);
+            cut.length += size;
+            cut.units += units;
+            i += size;
+        }
+    }
+};
+
+/// The title just found in the spare of `titles` - its length, null for
+/// none - taken as the one under the pointer; one of white space alone
+/// is none, as Chrome shows no tooltip for it. Whether what is told
+/// (`title`) changed: not for the one found last again, which stays
+/// taken away after a press.
+fn takeTitle(own: *Data, found: ?usize) bool {
+    const spare: u8 = own.tip_at ^ 1;
+    const told = own.tip;
+    var now = found;
+    if (now) |n| {
+        if (std.mem.trim(u8, own.tips[spare][0..n], " \t\n\r\x0c").len == 0) now = null;
+    }
+    const n = now orelse {
+        own.tip_found = false;
+        own.tip = null;
+        return told != null;
+    };
+    if (own.tip_found and std.mem.eql(u8, own.tips[spare][0..n], std.mem.sliceTo(&own.tips[own.tip_at], 0))) return false;
+    own.tips[spare][n] = 0;
+    own.tip_at = spare;
+    own.tip_found = true;
+    own.tip = @ptrCast(&own.tips[spare]);
+    return true;
+}
+
+/// The object's target told the title changed (`HTMLDTA_Title`).
+fn tellTitle(base: *Base, o: *Object, own: *const Data, info: ?*classusr.GadgetInfo) void {
+    const tags = [_]TagItem{
+        .{ .tag = hdc.HTMLDTA_Title, .data = @intFromPtr(own.tip) },
+        .{ .tag = gc.GA_ID, .data = gc.gadget(o).id },
+        .{},
+    };
+    support.notify(base.intuition_base, o, info, &tags, 0);
+}
+
+/// The title taken away - a press, a key -, until the pointer comes to
+/// another, as Chrome hides its tooltip then.
+fn hushTitle(base: *Base, o: *Object, own: *Data, info: ?*classusr.GadgetInfo) void {
+    if (own.tip == null) return;
+    own.tip = null;
+    tellTitle(base, o, own, info);
+}
+
+/// The hit at (`x`, `y`) for `GM_HOVER`, and the title there found
+/// (`takeTitle`) under the same hold of the page: `.busy` while it is
+/// laid out, the title as it was.
+fn hoverHit(base: *Base, own: *Data, x: i32, y: i32, titled: *bool) Asked {
+    const sys = base.sys_base;
+    if (!sys.AttemptSemaphoreShared(&own.lock)) return .busy;
+    defer sys.ReleaseSemaphore(&own.lock);
+    const hit = hitHeld(base, own, x, y) orelse {
+        titled.* = takeTitle(own, null);
+        return .none;
+    };
+    titled.* = takeTitle(own, titleInto(htmlOf(base), hit.node, own.tips[own.tip_at ^ 1][0..tip_most]));
+    return .{ .hit = hit };
+}
+
 /// `GM_HOVER`: the pointer the page asks for at the point, and `:hover`
-/// asked for what is under it; taken away as it leaves.
+/// asked for what is under it; taken away as it leaves. The title under
+/// it found and, where it changed, told (`HTMLDTA_Title`, since 2.25).
 fn hover(base: *Base, cl: *Class, o: *Object, h: *gc.GpHover) usize {
     const own = classes.instData(Data, cl, o);
     if (!own.forms) return 0;
     if (h.flags & gc.GMHF_LEAVE != 0) {
+        if (takeTitle(own, null)) tellTitle(base, o, own, h.gadget_info);
         askHover(base, o, own, null, false, h.gadget_info);
         // Gone from the page: what it was over of a film's controls
         // drawn as without it (since 2.21).
@@ -2585,7 +2749,13 @@ fn hover(base: *Base, cl: *Class, o: *Object, h: *gc.GpHover) usize {
     }
     const at = placeIn(base, cl, o, h.mouse);
     // The page busy: the pointer as it was.
-    const hit = hitAt(base, own, at.x, at.y, false) orelse return own.pointer_type;
+    var titled = false;
+    const asked = hoverHit(base, own, at.x, at.y, &titled);
+    if (titled) tellTitle(base, o, own, h.gadget_info);
+    const hit = switch (asked) {
+        .hit => |found| found,
+        else => return own.pointer_type,
+    };
     own.pointer_type = pointerOf(hit);
     // Over a resizer the box is still pointed at, as in Blink (since 2.18).
     const over = hit.part == html.HTMLHP_CONTENT or hit.part == html.HTMLHP_RESIZER;
@@ -3011,6 +3181,19 @@ fn wheeled(at: i32, seen: i32, most: i32, notches: i32) i32 {
 fn goActive(base: *Base, cl: *Class, o: *Object, input: *gc.GpInput) u32 {
     const info = input.gadget_info orelse return gc.GMR_NOREUSE;
     const own = classes.instData(Data, cl, o);
+    // Activated from the keyboard (`ActivateGadget`, no event; since
+    // 2.25): the keyboard the page's, as after a press on a field, and
+    // the focus moved into it as Tab moves it - as Chrome's focus comes
+    // into a page from its window -, the focus ring shown.
+    // A press, or the keyboard come in: the title taken away (since 2.25).
+    hushTitle(base, o, own, info);
+    if (input.event == null and own.forms) {
+        own.link[0] = 0;
+        own.field = true;
+        own.mode = .keys;
+        askKey(base, o, own, html.HTMLKEY_TAB, info);
+        return gc.GMR_MEACTIVE;
+    }
     if (!own.forms) own.link[0] = 0;
     notePress(own, input.event);
     return press(base, cl, o, own, info, input.mouse);
@@ -3157,6 +3340,9 @@ fn handleInput(base: *Base, cl: *Class, o: *Object, input: *gc.GpInput) u32 {
     const info = input.gadget_info orelse return gc.GMR_NOREUSE;
     const own = classes.instData(Data, cl, o);
     const event = input.event orelse return gc.GMR_MEACTIVE;
+    // A key typed: the title taken away, as Chrome hides its tooltip
+    // (since 2.25).
+    if (event.class == ie.IECLASS_RAWKEY and event.code & ie.IECODE_UP_PREFIX == 0) hushTitle(base, o, own, info);
     return switch (own.mode) {
         .thumb => thumbInput(base, cl, o, own, input, info, event),
         .repeat => repeatInput(base, cl, o, own, input, info, event),
@@ -3657,6 +3843,7 @@ fn getAttr(own: *Data, attr: utility.Tag, storage: *usize) bool {
         dtc.DTA_LinkType => @intFromPtr(&own.link_type),
         hdc.HDTA_Document => @intFromPtr(own.document),
         hdc.HDTA_Page => @intFromPtr(own.page),
+        hdc.HTMLDTA_Title => @intFromPtr(own.tip),
         else => return false,
     };
     return true;

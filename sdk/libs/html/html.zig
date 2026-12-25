@@ -507,6 +507,25 @@ pub const CorsFetchHook = extern struct {
     data: ?*anyopaque = null,
 };
 
+/// What a page's `<meta http-equiv="refresh">` asks of its program
+/// (`HPA_Refresh`, since 1.75). `refresh` is called once, after the page
+/// is first laid out (`LayoutPage`), for the one of its such elements
+/// whose `content` the HTML standard's shared declarative refresh steps
+/// read - `5`, `0; url=next.html` - that asks for the fewest whole
+/// seconds, the later of two that ask as few, as Chrome picks it, on
+/// the task that laid it out: `address` is
+/// where to go - read against the page's address and its `<base>` -,
+/// null for the page itself, loaded again; `seconds` how long from now.
+/// The program waits that long and goes there, as Chrome does, unless
+/// the user went somewhere else meanwhile; it is to return at once. A
+/// page whose element names an address that cannot be read is not
+/// refreshed, and the hook not called.
+pub const RefreshHook = extern struct {
+    refresh: *const fn (hook: *const RefreshHook, address: ?[*:0]const u8, seconds: u32) callconv(.c) void,
+    /// The program's.
+    data: ?*anyopaque = null,
+};
+
 /// A place in a page's text: a node of text, and the byte in it a
 /// character starts at.
 pub const Place = extern struct {
@@ -673,6 +692,11 @@ pub const HPA_CaptionSettings = HPA_Dummy + 9;
 /// 1.74). Without it such a picture is not had: no shape is taken from
 /// it, as Chrome takes none from a picture its server does not allow.
 pub const HPA_CorsFetch = HPA_Dummy + 10;
+/// `*const RefreshHook`: what the program does with the page's
+/// `<meta http-equiv="refresh">` (since 1.75): the page loaded again, or
+/// another gone to, after the seconds it says. Without it the element
+/// does nothing.
+pub const HPA_Refresh = HPA_Dummy + 11;
 
 /// A video's film shown in a window of the program's own - picture in
 /// picture - (`HPA_PictureInPicture`, since 1.65). `function` is called

@@ -80,7 +80,7 @@ pub fn RevealNode(hb: *HTMLBase, page: *html.Page, node: *const html.Node, to: *
     _ = hb;
     const h = _page.heldOf(page);
     to.* = .{};
-    if (node.kind != html.HTML_ELEMENT or engine.tree.rootOf(node) != h.document.node) return false;
+    if (node.kind != html.HTML_ELEMENT or !_page.ownsNode(h, node)) return false;
     const unit = engine.page_seam.unit;
     const t = h.page.reveal(node) catch return false;
     const found = t orelse return false;

@@ -643,6 +643,9 @@ pub const table = [_]Property{
     long("text-box-trim", false, "none", "none | trim-start | trim-end | trim-both"),
     long("text-box-edge", true, "auto", "auto | text | [ text | cap | ex ] [ text | alphabetic ]"),
     long("baseline-source", false, "auto", "auto | first | last"),
+    // `frame-sizing` (CSS Sizing 4's responsive iframes, 1.45), not
+    // inherited.
+    long("frame-sizing", false, "auto", "auto | content-width | content-height | content-block-size | content-inline-size"),
     // `initial-letter` (1.42), not inherited, as Chrome 159 reads it: a
     // size of 1 or more with a sink - a whole number of 1 or more, `drop`
     // or `raise`, either keyword before the size too - or none; written

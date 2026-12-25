@@ -122,6 +122,8 @@ const position_mod = @import("position.zig");
 const hints_mod = @import("hints.zig");
 const counters_mod = @import("counters.zig");
 const pictures_mod = @import("pictures.zig");
+const nested_mod = @import("nested.zig");
+const page_mod = @import("page.zig");
 const media_mod = @import("media.zig");
 const inline_svg = @import("inline_svg.zig");
 const svg_filter = @import("svg_filter.zig");
@@ -299,6 +301,9 @@ pub const Builder = struct {
     settings: *const seam.Settings,
     /// The page's pictures; none, and every picture is missing.
     pictures: ?*pictures_mod.Pictures = null,
+    /// The page its frames are of, which makes them (`nested.obtain`,
+    /// since 1.75); none, and a frame shows nothing.
+    nested_owner: ?*page_mod.Page = null,
     /// The page's index of ids, what an inline `<svg>` names is found by
     /// (since 1.62); none, and the tree is walked for each.
     svg_ids: ?*svg_filter.Ids = null,
@@ -793,6 +798,9 @@ pub const Builder = struct {
             style.box.display;
         if (display.box == .none) return false;
         if (parent == null and b.root != null) return false;
+        // An `<embed>` with neither `src` nor `type` represents nothing
+        // (HTML's §4.8.6): no box, as Chrome 159 makes none (since 1.75).
+        if (tree.isHtml(node, .embed) and tree.attribute(node, "src") == null and tree.attribute(node, "type") == null) return false;
         // An element of SVG's but an `<svg>` met here - in what a
         // `<foreignObject>` holds, or in an element of another namespace
         // in an XML document - makes no box, nor does what it holds, as
@@ -808,7 +816,12 @@ pub const Builder = struct {
                 if (pb.part == .column) return false;
                 if (pb.part == .column_group and display.internal != .table_column) return false;
             }
+            // A frameset holds frames and framesets alone, as Blink's
+            // `LayoutFrameSet::IsChildAllowed` has it; a `<frame>` makes a
+            // box in a frameset alone (since 1.75).
+            if (tree.isHtml(p.node, .frameset) and !tree.isHtml(node, .frame) and !tree.isHtml(node, .frameset)) return false;
         }
+        if (tree.isHtml(node, .frame) and (parent == null or !tree.isHtml(parent.?.node, .frameset))) return false;
         // A box that holds MathML holds MathML elements alone (Chrome's
         // `LayoutMathMLBlock::IsChildAllowed`): any other element makes
         // no box there, nor does what it holds - but one of `display:
@@ -934,12 +947,36 @@ pub const Builder = struct {
                     replaced = !ms.fallback and ms.sized;
                     if (ms.fallback) missing = try b.fallbackHost(box, style, ms);
                 }
+            } else if (tag == .iframe and node.space == tree.NS_HTML) {
+                // An iframe's document, laid out and painted in its box
+                // (`nested.zig`, since 1.75).
+                if (b.nested_owner) |owner| box.nested = try nested_mod.obtain(owner, node, .iframe);
+            } else if (tag == .frame and node.space == tree.NS_HTML) {
+                // A frameset's frame: the same, in its cell
+                // (`frameset.zig`).
+                if (b.nested_owner) |owner| box.nested = try nested_mod.obtain(owner, node, .frame);
             } else if (tag == .embed or tag == .object) {
-                // An `<embed>` or `<object>` of a picture shows it; an
-                // `<object>` whose picture cannot be had shows what it
-                // holds instead.
-                box.picture = try b.embeddedOf(node, if (tag == .embed) "src" else "data");
-                if (box.picture != null) replaced = true;
+                // An `<embed>` or `<object>` of a picture shows it; one of
+                // an HTML document shows it in a frame (since 1.75); an
+                // `<object>` whose picture or document cannot be had
+                // shows what it holds instead.
+                const name = if (tag == .embed) "src" else "data";
+                const asked = tree.attributeValue(node, "type");
+                const document = if (asked) |t| nested_mod.isDocumentType(t) else false;
+                if (!document) box.picture = try b.embeddedOf(node, name);
+                if (box.picture != null) {
+                    replaced = true;
+                } else if (b.nested_owner) |owner| {
+                    const address = mem.trim(u8, tree.attributeValue(node, name) orelse "", " \t\n\r\x0C");
+                    if (document or (asked == null and nested_mod.looksLikeDocument(address))) {
+                        if (try nested_mod.obtain(owner, node, if (tag == .embed) .embed else .object)) |f| {
+                            if (f.state == .loaded or tag == .embed) {
+                                box.nested = f;
+                                replaced = true;
+                            }
+                        }
+                    }
+                }
             } else if (tag == .video) {
                 // A video: its poster until it is played or moved, else
                 // its film's picture, where it has those (`media.zig`).
@@ -2063,6 +2100,8 @@ pub const Builder = struct {
         if (top.into.math.holdsMath()) return;
         if (top.box) |box| {
             if (box.part == .column or box.part == .column_group) return;
+            // A frameset shows its frames alone (since 1.75).
+            if (tree.isHtml(top.node, .frameset)) return;
             // A list shows its options and their groups' labels alone,
             // an open select's list too.
             if (box.field == .list or box.pseudo == .picker) return;
@@ -3304,6 +3343,9 @@ pub fn layerFlags(box: *Box, style: *const css.Style, root: bool, overflows: boo
     // table's rows', row groups' or columns', as Chrome 158 has it (CSS
     // Overflow 3's 3; html.library 1.61).
     if (box.kind == .@"inline" or box.flags.replaced) return;
+    // Nor a frameset's, which neither clips nor scrolls (Blink's
+    // `LayoutFrameSet`; since 1.75).
+    if (box.node) |n| if (tree.isHtml(n, .frameset)) return;
     switch (box.part) {
         .row, .row_group, .column, .column_group => return,
         else => {},
@@ -3515,7 +3557,7 @@ fn decorates(lines: css.DecorationLine) bool {
 fn isReplaced(node: *const Node) bool {
     if (node.space == tree.NS_SVG) return tree.isNamed(node, tree.NS_SVG, "svg");
     return switch (tree.tagIn(node)) {
-        .img, .video, .canvas, .iframe, .embed, .audio, .input, .select, .textarea, .meter, .progress => true,
+        .img, .video, .canvas, .iframe, .frame, .embed, .audio, .input, .select, .textarea, .meter, .progress => true,
         else => false,
     };
 }

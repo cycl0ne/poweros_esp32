@@ -20,6 +20,7 @@ const media_mod = @import("../media.zig");
 const svg_space = @import("../svg_space.zig");
 const svg_filter = @import("../svg_filter.zig");
 const inline_svg = @import("../inline_svg.zig");
+const imagemap = @import("../imagemap.zig");
 const Box = box_mod.Box;
 const Error = memory_mod.Error;
 const top = box_mod.top;
@@ -188,7 +189,15 @@ pub fn background(p: *Painter, box: *const Box, style: *const css.Style, own: Ar
         // alone where the effects have none for it.
         var image = itemOf(css.Image, e.background_images, e.background_image_count, at, .{});
         if (image.kind == .none and bg.images != null) image = .{ .kind = .url, .url = bg.images.?[at].url, .base = bg.images.?[at].base };
-        if (sources.ofImageSet(image)) |chosen| {
+        if (image.kind == .cross_fade and p.layout.cross_fade and p.fx != null) {
+            // `-webkit-cross-fade()`: its two pictures blended (since
+            // 1.75).
+            const local = scroller and attachmentOf(bg, at) == .local;
+            const opened = if (local) try p.openLinksOf(box, whole.x, whole.y) else 0;
+            const in: ?Area = if (local) scrolled else null;
+            try p.crossFade(box, style, &image, at, own, sides, whole, canvas, if (local) null else rounded, in, null);
+            try p.closeLinks(opened);
+        } else if (sources.ofImageSet(image)) |chosen| {
             const local = scroller and attachmentOf(bg, at) == .local;
             const opened = if (local) try p.openLinksOf(box, whole.x, whole.y) else 0;
             const in: ?Area = if (local) scrolled else null;
@@ -342,7 +351,9 @@ pub fn gradient(p: *Painter, box: *const Box, style: *const css.Style, g: *const
     // finer than one, as its box's colour has none.
     const room = snappedArea(unsnapped);
     const repeat = itemOf(css.BackgroundRepeat, bg.repeats, bg.repeat_count, i, .{});
-    const size = p.tileSize(itemOf(css.BackgroundSize, bg.sizes, bg.size_count, i, .{}), .{}, room, repeat);
+    // None but a cross-fade's where it is one of its pictures
+    // (`crossFade`).
+    const size = p.tileSize(itemOf(css.BackgroundSize, bg.sizes, bg.size_count, i, .{}), p.tile_natural orelse .{}, room, repeat);
     if (size[0] <= 0 or size[1] <= 0) return;
     const initial = css.LengthPercentage{ .kind = .percentage };
     const x = p.layout.length(itemOf(css.LengthPercentage, bg.positions_x, bg.position_x_count, i, initial), room.width - size[0]);
@@ -438,8 +449,9 @@ pub fn picture(p: *Painter, box: *const Box, style: *const css.Style, pictures: 
     else if (scrolled) |a| a.scrolledInner(box, origin) else whole.inner(box, all_sides, origin);
     const repeat = itemOf(css.BackgroundRepeat, bg.repeats, bg.repeat_count, i, .{});
     const as_file = style.effects.image_orientation_none;
-    // Its natural size zoomed, as the box's lengths are (since 1.62).
-    var size = p.tileSize(itemOf(css.BackgroundSize, bg.sizes, bg.size_count, i, .{}), had.naturalAt(as_file, chosen.density / box.zoom), room, repeat);
+    // Its natural size zoomed, as the box's lengths are (since 1.62);
+    // a cross-fade's where it is one of its pictures (`crossFade`).
+    var size = p.tileSize(itemOf(css.BackgroundSize, bg.sizes, bg.size_count, i, .{}), p.tile_natural orelse had.naturalAt(as_file, chosen.density / box.zoom), room, repeat);
     if (size[0] <= 0 or size[1] <= 0) return;
     const initial = css.LengthPercentage{ .kind = .percentage };
     const x = p.layout.length(itemOf(css.LengthPercentage, bg.positions_x, bg.position_x_count, i, initial), room.width - size[0]);
@@ -482,6 +494,99 @@ pub fn picture(p: *Painter, box: *const Box, style: *const css.Style, pictures: 
     if (fixed) {
         try p.closeFixed(box, shape != null);
     } else if (shape != null) try p.add(.{ .kind = .ungroup, .box = box, .x = 0, .y = 0 });
+}
+
+/// A background's layer of `-webkit-cross-fade()` (since 1.75), as
+/// Blink's `CrossfadeGeneratedImage` draws it: sized, placed and
+/// repeated as a picture whose natural size is its two's, each's share
+/// of it as much as is shown of it - each's own size, a gradient's the
+/// room it is placed in (`crossNatural`) -, the one the same size as
+/// the other that size; each drawn at that size, the first as opaque as
+/// it is not shown, the second over it as opaque as it is shown and
+/// added to it (`plus-lighter`), the two in a group of their own. One
+/// that is `none` or cannot be had: nothing drawn. One that is a
+/// cross-fade drawn so in turn, `natural` its size.
+pub fn crossFade(p: *Painter, box: *const Box, style: *const css.Style, image: *const css.Image, i: u32, own: Area, sides: [4]bool, whole: Area, canvas: ?Area, rounded: ?Rounded, scrolled: ?Area, natural: ?pictures_mod.Natural) Error!void {
+    const cf = image.crossFade() orelse return;
+    const bg = style.background;
+    const origin = itemOf(css.VisualBox, bg.origins, bg.origin_count, i, .padding_box);
+    const room = if (p.isFixed(box, bg, i))
+        p.viewportArea()
+    else if (scrolled) |a| a.scrolledInner(box, origin) else whole.inner(box, all_sides, origin);
+    const size = natural orelse (try crossNatural(p, box, style, image, room) orelse return);
+    if (try crossNatural(p, box, style, cf.from, room) == null or try crossNatural(p, box, style, cf.to, room) == null) return;
+    const area = canvas orelse p.shaped_paint orelse own;
+    const was = p.tile_natural;
+    defer p.tile_natural = was;
+    if (cf.amount <= 0 or cf.amount >= 1) {
+        return crossSide(p, box, style, if (cf.amount <= 0) cf.from else cf.to, i, own, sides, whole, canvas, rounded, scrolled, size);
+    }
+    try p.openPlainGroup(box, area, vector.BLEND_NORMAL);
+    try openFade(p, box, area, 1 - cf.amount, vector.BLEND_NORMAL);
+    try crossSide(p, box, style, cf.from, i, own, sides, whole, canvas, rounded, scrolled, size);
+    try p.add(.{ .kind = .ungroup, .box = box, .x = 0, .y = 0 });
+    try openFade(p, box, area, cf.amount, vector.BLEND_PLUS_LIGHTER);
+    try crossSide(p, box, style, cf.to, i, own, sides, whole, canvas, rounded, scrolled, size);
+    try p.add(.{ .kind = .ungroup, .box = box, .x = 0, .y = 0 });
+    try p.add(.{ .kind = .ungroup, .box = box, .x = 0, .y = 0 });
+}
+
+/// One picture of a cross-fade drawn as a background's layer sized by
+/// `size`, the cross-fade's natural size.
+fn crossSide(p: *Painter, box: *const Box, style: *const css.Style, image: *const css.Image, i: u32, own: Area, sides: [4]bool, whole: Area, canvas: ?Area, rounded: ?Rounded, scrolled: ?Area, size: pictures_mod.Natural) Error!void {
+    if (image.kind == .cross_fade) return crossFade(p, box, style, image, i, own, sides, whole, canvas, rounded, scrolled, size);
+    const chosen = sources.ofImageSet(image.*) orelse return;
+    p.tile_natural = size;
+    switch (chosen.image.kind) {
+        .gradient => if (chosen.image.gradient) |g| try p.gradient(box, style, g, i, own, sides, whole, canvas, rounded, scrolled),
+        .url => if (p.pictures) |pictures| try p.picture(box, style, pictures, i, chosen, own, sides, whole, canvas, rounded, scrolled),
+        else => {},
+    }
+}
+
+/// A group that fades what it holds to `opacity` and lays it on what is
+/// under it as `blend` says, its corner at `own`'s.
+fn openFade(p: *Painter, box: *const Box, own: Area, opacity: f32, blend: u32) Error!void {
+    const store = p.fx orelse return;
+    if (blend != vector.BLEND_NORMAL) store.backdrops = true;
+    const index = try store.add(p.memory, .{ .group = .{ .opacity = opacity, .blend = blend } });
+    try p.add(.{ .kind = .group, .box = box, .x = fx_mod.pixels(own.x) * seam.unit, .y = fx_mod.pixels(own.y) * seam.unit, .width = own.width, .height = own.height, .effect = index });
+}
+
+/// The size a cross-fade's picture is drawn at where it is placed in
+/// `room`, in 64ths, as Blink's `StyleCrossfadeImage::ImageSize` gives
+/// it: a picture's natural size - zoomed, at its density, the room's
+/// where it has none -, a gradient's the room's, a cross-fade's its
+/// two's, each's share as much as is shown of it; null for `none` or a
+/// picture that cannot be had.
+pub fn crossNatural(p: *Painter, box: *const Box, style: *const css.Style, image: *const css.Image, room: Area) Error!?pictures_mod.Natural {
+    if (image.crossFade()) |cf| {
+        const a = try crossNatural(p, box, style, cf.from, room) orelse return null;
+        const b = try crossNatural(p, box, style, cf.to, room) orelse return null;
+        if (a.width == b.width and a.height == b.height) return a;
+        const t: f64 = cf.amount;
+        const mix = struct {
+            fn of(x: i32, y: i32, share: f64) i32 {
+                return @intFromFloat(@round(@as(f64, @floatFromInt(x)) * (1 - share) + @as(f64, @floatFromInt(y)) * share));
+            }
+        }.of;
+        return .{ .width = mix(a.width, b.width, t), .height = mix(a.height, b.height, t) };
+    }
+    const chosen = sources.ofImageSet(image.*) orelse return null;
+    switch (chosen.image.kind) {
+        .gradient => return if (chosen.image.gradient != null) .{ .width = room.width, .height = room.height } else null,
+        .url => {
+            const pictures = p.pictures orelse return null;
+            const address = mem.span(chosen.image.url orelse return null);
+            if (address.len == 0) return null;
+            const sheet: ?[]const u8 = if (chosen.image.base) |b| mem.span(b) else null;
+            const had = try pictures.findSchemed(address, sheet, paint_widgets.usedDark(style, p.dark)) orelse return null;
+            const n = had.naturalAt(style.effects.image_orientation_none, chosen.density / box.zoom);
+            const c = pictures_mod.concrete(n, null, null, .{ room.width, room.height });
+            return .{ .width = c[0], .height = c[1] };
+        },
+        else => return null,
+    }
 }
 
 /// A picture's size, in 64ths, as `background-size` gives it in
@@ -571,8 +676,53 @@ pub fn replacedContent(p: *Painter, box: *const Box, x: i32, y: i32) Error!void 
     if (box.node) |node| if (media_mod.isMedia(node)) if (p.media) |ms| if (ms.of(node)) |player| {
         return p.mediaContent(box, node, player, x, y);
     };
+    // A frame: its page painted here once the list is made (since
+    // 1.75), within its content box's rounded corners where it has
+    // them, as Blink clips a frame's content.
+    if (box.nested != null) {
+        if (p.frames) |frames| if (p.coverage == null and p.tint == null) {
+            const own = Area{ .x = x, .y = y, .width = box.width, .height = box.height };
+            const rounded = if (p.fx != null) p.roundOf(box, box.style, own, all_sides, false) else null;
+            if (rounded) |r| try p.openRounded(box, r, own, .content_box);
+            try frames.append(p.memory, .{ .at = p.list.len, .box = box, .x = x +| box.border[left] +| box.padding[left], .y = y +| box.border[top] +| box.padding[top] });
+            if (rounded != null) try p.add(.{ .kind = .ungroup, .box = box, .x = 0, .y = 0 });
+        };
+        return;
+    }
     const shown = box.picture orelse return p.unshown(box, x, y);
-    return p.pictureIn(box, shown, x, y);
+    try p.pictureIn(box, shown, x, y);
+    if (p.area_focus) |area| if (box.node) |n| if (imagemap.imageOf(area) == n) try areaRing(p, box, area, x, y);
+}
+
+/// The focus ring of an image map's area on its picture, its border box
+/// at (`x`, `y`) (since 1.75): as Blink rings a focused element, two
+/// pixels of #101010 across the edge of the box round the area's shape
+/// and a pixel of white round them.
+fn areaRing(p: *Painter, box: *const Box, area: *const tree.Node, x: i32, y: i32) Error!void {
+    const u: f32 = @floatFromInt(seam.unit);
+    const z = box.zoom;
+    const b = imagemap.bounds(area, @as(f32, @floatFromInt(box.contentWidth())) / u / z, @as(f32, @floatFromInt(box.contentHeight())) / u / z) orelse return;
+    const cx = x +| box.border[left] +| box.padding[left];
+    const cy = y +| box.border[top] +| box.padding[top];
+    const ax = cx + @as(i32, @intFromFloat(@round(std.math.clamp(b[0] * z, -1e6, 1e6)))) * seam.unit;
+    const ay = cy + @as(i32, @intFromFloat(@round(std.math.clamp(b[1] * z, -1e6, 1e6)))) * seam.unit;
+    const aw = @as(i32, @intFromFloat(@round(std.math.clamp((b[2] - b[0]) * z, 0, 1e6)))) * seam.unit;
+    const ah = @as(i32, @intFromFloat(@round(std.math.clamp((b[3] - b[1]) * z, 0, 1e6)))) * seam.unit;
+    for ([2]struct { from: i32, to: i32, colour: u32 }{
+        .{ .from = seam.unit, .to = 2 * seam.unit, .colour = 0xFFFFFFFF },
+        .{ .from = -seam.unit, .to = seam.unit, .colour = 0xFF101010 },
+    }) |band| {
+        const ox = ax - band.to;
+        const oy = ay - band.to;
+        const ow = aw + 2 * band.to;
+        const oh = ah + 2 * band.to;
+        const t = band.to - band.from;
+        if (ow <= 2 * t or oh <= 2 * t) continue;
+        try p.rect(box, ox, oy, ow, t, band.colour);
+        try p.rect(box, ox, oy + oh - t, ow, t, band.colour);
+        try p.rect(box, ox, oy + t, t, oh - 2 * t, band.colour);
+        try p.rect(box, ox + ow - t, oy + t, t, oh - 2 * t, band.colour);
+    }
 }
 
 /// The most groups of an `<svg>`'s elements in each other

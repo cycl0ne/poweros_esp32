@@ -99,7 +99,7 @@ pub fn SetNodeState(hb: *HTMLBase, page: *html.Page, node: *const html.Node, whi
     const h = _page.heldOf(page);
     damage.* = .{};
     if (node.kind != html.HTML_ELEMENT) return false;
-    if (engine.tree.rootOf(node) != h.document.node) return false;
+    if (!_page.ownsNode(h, node)) return false;
     const changed = h.page.setState(node, which, set) catch {
         damage.* = whole(h);
         return true;

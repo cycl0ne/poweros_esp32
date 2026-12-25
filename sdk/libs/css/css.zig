@@ -1754,6 +1754,12 @@ pub const ShapeOutside = extern struct {
 /// box is aligned by - `auto` its last for an inline block, its first
 /// else. Since 1.41.
 pub const BaselineSource = enum(u8) { auto, first, last };
+/// `frame-sizing` (CSS Sizing 4's responsive iframes; `Layout.
+/// frame_sizing`, since 1.45): `auto` sizes an iframe as a replaced
+/// element of 300 by 150; the others take its natural width, height,
+/// block size or inline size from its document's content - the block
+/// and inline sizes as the iframe's own writing mode turns them.
+pub const FrameSizing = enum(u8) { auto, content_width, content_height, content_block_size, content_inline_size };
 
 /// `initial-letter` (CSS Inline 3 §7.2) on a `::first-letter` - the
 /// only box Chrome 159 makes an initial letter of -: `normal` (`size`
@@ -1900,6 +1906,10 @@ pub const Layout = extern struct {
     /// cell in quirks mode passes over at its start and end). Not
     /// inherited. Since 1.44.
     margin_quirk: MarginQuirk = .{},
+    /// `frame-sizing` (CSS Sizing 4's responsive iframes): an iframe's
+    /// natural size along a side taken from its document's content,
+    /// where that document opts in. Not inherited. Since 1.45.
+    frame_sizing: FrameSizing = .auto,
 
     /// `-webkit-box-pack` (1.28): `start` and `end` the box's own start
     /// and end along it - reversed with it -; `justify` the room shared
@@ -1982,12 +1992,17 @@ pub const Gradient = extern struct {
     stops: ?[*]const ColourStop = null,
 };
 
-/// What a picture is made of.
-pub const ImageKind = enum(u8) { none, url, gradient, image_set, colour };
+/// What a picture is made of. `cross_fade` since 1.45.
+pub const ImageKind = enum(u8) { none, url, gradient, image_set, colour, cross_fade };
 
 /// A picture as CSS Images 4 computes it (1.9): an address, a gradient,
 /// `image-set()`'s choices, or a colour (`image(red)`). `light-dark()`
-/// is the one of its two the element's colour scheme picks.
+/// is the one of its two the element's colour scheme picks. Since 1.45
+/// also `-webkit-cross-fade()` (`cross_fade`): two pictures blended,
+/// kept as `image_set` keeps its choices - `options` the picture faded
+/// from and the one faded to, `option_count` 2, either `none` (a
+/// picture of kind `none`) - and `colour.alpha` how much of the second
+/// is shown, 0 to 1; `crossFade` reads them.
 pub const Image = extern struct {
     kind: ImageKind = .none,
     /// `url`: the address as written, read against `base` - the address
@@ -2001,6 +2016,22 @@ pub const Image = extern struct {
     option_count: u32 = 0,
     options: ?[*]const ImageOption = null,
     colour: Colour = .{},
+
+    /// A `cross_fade` picture's two pictures and how much of the second
+    /// it shows (since 1.45); null for another kind of picture.
+    pub fn crossFade(image: *const Image) ?CrossFade {
+        if (image.kind != .cross_fade or image.option_count < 2) return null;
+        const two = image.options orelse return null;
+        return .{ .from = &two[0].image, .to = &two[1].image, .amount = image.colour.alpha };
+    }
+};
+
+/// `-webkit-cross-fade()`'s two pictures and its amount, 0 to 1: how
+/// much of `to` is shown over `from` (`Image.crossFade`, since 1.45).
+pub const CrossFade = struct {
+    from: *const Image,
+    to: *const Image,
+    amount: f32,
 };
 
 /// A choice of `image-set()`: a picture - an address or a gradient -

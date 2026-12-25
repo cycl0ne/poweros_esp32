@@ -301,7 +301,8 @@ pub fn holdsItems(box: *const Box) bool {
 
 /// Where a flex or grid container `box` makes up a baseline for an item
 /// `item` that has none, from the item's border box's top in the frame
-/// they are laid out in: its bottom - the line-under edge -, or where the
+/// they are laid out in: its bottom - the line-under edge, its top (the
+/// block-start edge) in `vertical-lr` (since 1.75) -, or where the
 /// container sets its text down a column on its middle line
 /// (`text-orientation` `mixed` or `upright` in a vertical frame) its
 /// middle, the central baseline, as Blink makes one up
@@ -310,7 +311,8 @@ pub fn madeUpBaseline(box: *const Box, item: *const Box) i32 {
     const tx = box.style.text;
     const central = box.frame.vertical() and tx.text_orientation != .sideways and
         (tx.writing_mode == .vertical_rl or tx.writing_mode == .vertical_lr);
-    return if (central) @divTrunc(item.height, 2) else item.height;
+    if (central) return @divTrunc(item.height, 2);
+    return if (tx.writing_mode == .vertical_lr) 0 else item.height;
 }
 
 /// A box whose style makes it a multi-column container, `kind` its kind:
@@ -583,6 +585,11 @@ pub const Box = struct {
     /// The pixels of its file to a CSS pixel it is had at (`srcset`'s,
     /// `image-set()`'s): its natural size is its file's divided by it.
     density: f32 = 1,
+    /// A replaced element's frame: the document an `<iframe>`, an
+    /// `<object>`, an `<embed>` or a `<frame>` shows, laid out and
+    /// painted as a page of its own in its content box (`nested.zig`,
+    /// since 1.75).
+    nested: ?*@import("nested.zig").Frame = null,
     /// Its element's effective zoom (CSS Viewport 1's 5, since 1.62):
     /// its `zoom` times its parent's, on up to the root. Its style's
     /// lengths are zoomed already (css.library 1.33); what is not of its
@@ -1501,6 +1508,9 @@ pub const Fragment = struct {
 pub const Sticky = struct {
     /// The scroll container, or null for the viewport.
     scroller: ?*const Box = null,
+    /// In a box positioned `fixed` to the viewport, which its scrolling
+    /// moves not: held as at no scroll (since 1.75).
+    fixed: bool = false,
     x: i32 = 0,
     y: i32 = 0,
     width: i32 = 0,

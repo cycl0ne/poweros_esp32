@@ -51,6 +51,10 @@ const Held = _page.Held;
 ///   - `HPA_CorsFetch` - a `*const html.CorsFetchHook`: how a picture of
 ///     another origin is fetched in CORS mode - a `shape-outside` image
 ///     - (none: such a picture is not had). Since 1.74.
+///   - `HPA_Refresh` - a `*const html.RefreshHook`: what the program
+///     does with the page's `<meta http-equiv="refresh">`, told once the
+///     page is first laid out (none: the element does nothing). Since
+///     1.75.
 ///
 /// RESULT:
 /// The page, not yet laid out; null without the memory, or without
@@ -234,6 +238,7 @@ pub fn CreatePageTagList(hb: *HTMLBase, document: *html.Document, tags: ?[*]cons
         html.HPA_Download => h.download_hook = if (t.data != 0) @ptrFromInt(t.data) else null,
         html.HPA_CaptionSettings => h.captions_hook = if (t.data != 0) @ptrFromInt(t.data) else null,
         html.HPA_CorsFetch => h.cors_fetch = if (t.data != 0) @ptrFromInt(t.data) else null,
+        html.HPA_Refresh => h.refresh_hook = if (t.data != 0) @ptrFromInt(t.data) else null,
         else => {},
     };
     if (!_page.openLibraries(h)) {
@@ -325,6 +330,10 @@ pub fn CreatePageTagList(hb: *HTMLBase, document: *html.Document, tags: ?[*]cons
         // css.library keeps them (since 1.74).
         .text_security = _page.textSecurity(h),
         .box_reflect = _page.boxReflect(h),
+        .frame_sizing = _page.frameSizing(h),
+        // Both pictures of a `-webkit-cross-fade()` blended where
+        // css.library keeps them (since 1.75).
+        .cross_fade = _page.crossFade(h),
     }) catch {
         undo(h);
         return null;

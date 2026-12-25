@@ -124,6 +124,6 @@ pub fn HitPage(hb: *HTMLBase, page: *html.Page, x: i32, y: i32, hit: *html.Hit) 
     const h = _page.heldOf(page);
     hit.* = .{};
     const unit = engine.page_seam.unit;
-    hit.* = h.page.hit(x * unit + unit / 2, y * unit + unit / 2) orelse return false;
+    hit.* = h.page.hitDeep(x * unit + unit / 2, y * unit + unit / 2) orelse return false;
     return true;
 }

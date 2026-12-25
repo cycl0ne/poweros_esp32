@@ -71,6 +71,7 @@ const seam = @import("seam.zig");
 const box_mod = @import("box.zig");
 const flow = @import("flow.zig");
 const position = @import("position.zig");
+const frame_mod = @import("frame.zig");
 const hints = @import("hints.zig");
 const math_layout = @import("math/layout.zig");
 
@@ -179,6 +180,68 @@ const Row = struct {
     collapsed: bool = false,
     y: i32 = 0,
 };
+
+/// The boxes positioned in a table's row groups and rows that are their
+/// containing blocks - those positioned, transformed -, waiting since
+/// `mark`: laid out once the table is, those of the rows first (since
+/// html.library 1.75; left unlaid before).
+pub fn layOutPartsWaiting(l: *Layout, wrapper: *Box, mark: usize) Error!void {
+    if (l.waiting.len <= mark) return;
+    var group = tableOf(wrapper).first;
+    while (group) |gb| : (group = gb.next) {
+        if (gb.part != .row_group) continue;
+        var row = gb.first;
+        while (row) |rb| : (row = rb.next) {
+            if (rb.part == .row) try position.layOutWaiting(l, rb, mark, false);
+        }
+        try position.layOutWaiting(l, gb, mark, false);
+    }
+}
+
+/// An inline block's last baseline where tables give it none, as Blink
+/// finds it (`BaselineAlgorithmType::kInlineBlock`, Chrome 159): its last
+/// line's, else that of its last block in the flow with one, a block
+/// that holds blocks looked into so - through the blocks that begin
+/// formatting contexts of their own too -, but no table's. `kept` for
+/// one that holds no table on that way: the baseline it has
+/// (`Box.last_baseline`). Since html.library 1.75.
+pub fn inlineBlockBaseline(box: *const Box, kept: ?i32) ?i32 {
+    if (!holdsTableAtEnd(box)) return kept;
+    var found: ?i32 = null;
+    var c = box.first;
+    while (c) |x| : (c = x.next) {
+        if (x.kind != .block or x.out != .none or x.flags.spanner or x.part == .wrapper) continue;
+        if (box_mod.scrollsAlong(x.style.box.overflow_x) or box_mod.scrollsAlong(x.style.box.overflow_y)) {
+            found = x.y +| x.height +| x.margin[bottom];
+        } else if (lookedInto(x) and x.frame.vertical() == box.frame.vertical()) {
+            if (inlineBlockBaseline(x, x.last_baseline)) |v| found = x.y +| v;
+        } else if (x.last_baseline) |v| found = x.y +| v;
+    }
+    return found;
+}
+
+/// A block in the flow `inlineBlockBaseline` looks into: one that holds
+/// blocks or lines, not a table, a field, a picture, MathML, a flex or
+/// grid container, a multi-column one.
+fn lookedInto(x: *const Box) bool {
+    return x.part == .none and x.field == .none and !x.flags.replaced and x.math == .none and !x.flags.multicol and !box_mod.holdsItems(x);
+}
+
+/// Whether the last block in the flow inside `box`, or inside that
+/// one's last, and so on, is a table: one `inlineBlockBaseline` passes.
+fn holdsTableAtEnd(box: *const Box) bool {
+    if (box.lines != null) return false;
+    var last: ?*const Box = null;
+    var c = box.first;
+    while (c) |x| : (c = x.next) {
+        if (x.kind != .block or x.out != .none or x.flags.spanner) continue;
+        last = x;
+    }
+    const x = last orelse return false;
+    if (x.part == .wrapper) return true;
+    if (!lookedInto(x) or box_mod.scrollsAlong(x.style.box.overflow_x) or box_mod.scrollsAlong(x.style.box.overflow_y)) return false;
+    return holdsTableAtEnd(x);
+}
 
 /// Where a row's baseline is in its table: its cells' on it, else the
 /// bottom of a cell's content, else its top.
@@ -343,23 +406,22 @@ fn percentIn(size: css.Size) ?f32 {
 }
 
 /// What a column's or a column group's style says of its width: a
-/// length, held within a `min-width` and a `max-width` that are
-/// lengths, as CSS Tables 3 has it; a percentage, held to a percentage
-/// `max-width`.
-fn widthsOf(l: *Layout, style: *const css.Style) struct { width: ?i32 = null, percent: ?f32 = null } {
+/// length, no less than a `min-width` that is one - its `max-width`
+/// not looked at, as Blink's `CreateColumn` has it (since 1.75) -, and
+/// that least width, which holds where it has no width; a percentage,
+/// held to a percentage `max-width`.
+fn widthsOf(l: *Layout, style: *const css.Style) struct { width: ?i32 = null, min: ?i32 = null, percent: ?f32 = null } {
     const b = style.box;
     var w = fixedOf(l, b.width, 0, .content_box);
+    const min = fixedOf(l, b.min_width, 0, .content_box);
     if (w) |v| {
-        if (fixedOf(l, b.max_width, 0, .content_box)) |most| w = @min(v, most);
-    }
-    if (fixedOf(l, b.min_width, 0, .content_box)) |least| {
-        if (least > 0 or w != null) w = @max(w orelse 0, least);
+        if (min) |least| w = @max(v, least);
     }
     var percent = percentIn(b.width);
     if (percent) |p| {
         if (percentIn(b.max_width)) |most| percent = @min(p, most);
     }
-    return .{ .width = w, .percent = percent };
+    return .{ .width = w, .min = if (min) |v| (if (v > 0) v else null) else null, .percent = percent };
 }
 
 /// The table box a wrapper holds.
@@ -542,10 +604,13 @@ const Grid = struct {
                 column.max = w;
                 column.constrained = true;
             }
+            if (size.min) |least| column.min = least;
             column.percent = size.percent;
             column.collapsed = x.style.text.visibility == .collapse;
         }
-        column.mergeable = !g.fixed and (column.max orelse 0) == 0;
+        // One with a width or a percentage of its own is not merged
+        // (Blink's `CreateColumn`).
+        column.mergeable = !g.fixed and (column.max orelse 0) == 0 and column.percent == null;
         var i: u32 = 0;
         while (i < span and g.columns.len < most_columns) : (i +|= 1) try g.columns.append(m, column);
     }
@@ -718,14 +783,35 @@ const Grid = struct {
         return v;
     }
 
+    /// What an orthogonal cell's width, least and greatest given take on
+    /// top across the table: its borders and paddings along its own lines
+    /// - down them in the table's frame -, a collapsed border the table's
+    /// across (as Blink's `InlineSizesFromStyle` adds the sums of the
+    /// cell's own logical edges: a `horizontal-tb` cell of a `vertical-rl`
+    /// table as long as its `height` and its left and right paddings).
+    fn crossedEdges(g: *Grid, cell: *const Box) i32 {
+        var v: i32 = 0;
+        const e = cell.style.edges;
+        for ([_]usize{ top, bottom }) |side| {
+            if (e.padding[side].kind == .length) v +|= seam.fromPx(e.padding[side].px);
+            if (!g.collapse and e.border_style[side] != .none and e.border_style[side] != .hidden) {
+                v +|= seam.fromPx(e.border_width[side]);
+            }
+        }
+        if (g.collapse) v +|= cell.cell.border[left] +| cell.cell.border[right];
+        return v;
+    }
+
     /// A cell's widths (Blink's `CreateCellInlineConstraint`).
     fn cellWidths(g: *Grid, cell: *Box) Error!Widths {
         const l = g.l;
-        const bp = g.cellEdges(cell);
+        const bp_content = g.cellEdges(cell);
+        // Its sizes given with its own edges where it is orthogonal.
+        const bp = if (!cell.flags.anonymous and frame_mod.crossing(l, cell)) g.crossedEdges(cell) else bp_content;
         if (cell.flags.anonymous) {
             if (g.fixed) return .{};
             const s = try flow.intrinsic(l, cell);
-            return .{ .min = s.min +| bp, .max = @max(s.min, s.max) +| bp };
+            return .{ .min = s.min +| bp_content, .max = @max(s.min, s.max) +| bp_content };
         }
         const st = cell.style.box;
         const given = fixedOf(l, st.width, bp, st.box_sizing);
@@ -736,7 +822,7 @@ const Grid = struct {
         if (!g.fixed) content = try flow.intrinsic(l, cell);
         var min: i32 = 0;
         if (!g.fixed) {
-            min = @max(content.min +| bp, least orelse 0);
+            min = @max(content.min +| bp_content, least orelse 0);
             // The quirk of a cell that does not wrap: its width its
             // least.
             if (given != null and l.quirks) {
@@ -745,7 +831,7 @@ const Grid = struct {
                 }
             }
         }
-        var max = given orelse (@max(content.min, content.max) +| bp);
+        var max = given orelse (@max(content.min, content.max) +| bp_content);
         if (most) |m| {
             max = @min(max, m);
             min = @min(min, m);
@@ -939,9 +1025,12 @@ const Grid = struct {
     /// shares: a column no cell begins in that has none, and with
     /// `shrink` a collapsed one, takes no room and no spacing (Blink's
     /// `ComputeLocationsFromColumns`). The table's width as they put it.
+    /// From its start side: its right where it reads right to left, the
+    /// places turned round once its cells are laid out.
     fn place(g: *Grid, shrink: bool) i32 {
         const t = g.table;
-        var x = t.border[left] +| t.padding[left] +| g.spacing[0];
+        const sides = startSides(t);
+        var x = t.border[sides[0]] +| t.padding[sides[0]] +| g.spacing[0];
         var first = true;
         for (g.columns.items()) |*c| {
             c.hidden = (c.mergeable and c.share == 0) or (shrink and c.collapsed);
@@ -955,7 +1044,7 @@ const Grid = struct {
             c.width = c.share;
             x +|= c.share;
         }
-        return x +| g.spacing[0] +| t.padding[right] +| t.border[right];
+        return x +| g.spacing[0] +| t.padding[sides[1]] +| t.border[sides[1]];
     }
 
     fn anyCollapsed(g: *const Grid) bool {
@@ -1431,6 +1520,11 @@ fn intrinsicOf(l: *Layout, wrapper: *Box, own: bool) Error!flow.Sizes {
             const v = @max(w, s.min);
             s = .{ .min = v, .max = v };
         }
+        // Its greatest width holding its greatest, never below its least
+        // (CSS Tables 3's used min-width of a table).
+        if (st.max_width.kind != .none) {
+            if (fixedOf(l, st.max_width, bp, st.box_sizing)) |w| s.max = @max(s.min, @min(s.max, w));
+        }
         if (fixedOf(l, st.min_width, bp, st.box_sizing)) |w| {
             s.min = @max(s.min, w);
             s.max = @max(s.max, w);
@@ -1584,6 +1678,13 @@ pub fn layoutWrapper(l: *Layout, wrapper: *Box, cb: flow.Containing) Error!flow.
         x.x = x.margin[left];
         x.y = y +| x.margin[top];
         y = x.y +| x.height +| x.margin[bottom];
+        // A caption positioned relatively moved so, after it is placed
+        // (since html.library 1.75).
+        if (x.flags.positioned and x.style.layout.position == .relative) {
+            const d = position.relative(l, x, inner.width, null, inner.rtl);
+            x.x +|= d[0];
+            x.y +|= d[1];
+        }
     }
     wrapper.height = y;
     // A MathML table's middle on the math axis, as Blink's
@@ -1638,7 +1739,16 @@ fn layOutGrid(g: *Grid, before: i32, width: i32, cb: flow.Containing) Error!void
             // table cell height box sizing quirk).
             s.set = fixedOf(l, cell.style.box.height, bp_block, if (l.quirks) .border_box else cell.style.box.box_sizing);
         }
-        try layOutCell(g, s, content_width, s.set);
+        // Measured with percentages of no height, then laid out with
+        // those of the height it is given: what grows taller by them
+        // overflows it, its row not made higher, as Blink measures a
+        // cell (css-tables' td-box-sizing-003; since html.library 1.75).
+        try layOutCell(g, s, content_width, null);
+        if (s.set != null) {
+            const natural = s.natural;
+            try layOutCell(g, s, content_width, s.set);
+            s.natural = natural;
+        }
         s.height = @max(s.natural, s.set orelse 0);
         if (!cell.flags.anonymous) s.on_baseline = cellAlignment(cell) == .baseline;
     }
@@ -1745,7 +1855,18 @@ fn layOutGrid(g: *Grid, before: i32, width: i32, cb: flow.Containing) Error!void
         }
     }
     // A flex item's height, as its container sizes it.
-    if (cb.forced_height) |forced| given = forced +| bp_block;
+    // A grid item's stretched held to its `max-height` and `min-height`
+    // (since 1.75).
+    if (cb.forced_height) |forced| {
+        given = forced +| bp_block;
+        const st = t.style.box;
+        if (!t.flags.anonymous and st.max_height.kind == .length_percentage and st.max_height.value.kind == .length) {
+            if (givenWidth(l, st.max_height, 0, bp_block, st.box_sizing)) |m| given = @min(given.?, m);
+        }
+        if (!t.flags.anonymous and st.min_height.kind == .length_percentage and st.min_height.value.kind == .length) {
+            if (givenWidth(l, st.min_height, 0, bp_block, st.box_sizing)) |m| given = @max(given.?, m);
+        }
+    }
     if (given) |h| {
         const want = h -| bp_block -| spacing_down;
         if (want > rows_total and rows.len > 0) {
@@ -1794,6 +1915,22 @@ fn layOutGrid(g: *Grid, before: i32, width: i32, cb: flow.Containing) Error!void
             const h = rowsHeight(g, s.*);
             if (h > s.natural) try layOutCell(g, s, content_width, h);
         }
+    }
+    // An orthogonal cell laid out again as long along its own lines as
+    // its rows are high: what aligns its lines, `text-align`, in that
+    // room, as Blink lays it out at its row's block size (since
+    // html.library 1.75).
+    for (g.cells.items()) |*s| {
+        const cell = s.box;
+        if (cell.cell.gone or cell.frame.vertical() == t.frame.vertical()) continue;
+        const h = rowsHeight(g, s.*);
+        if (h == cell.height) continue;
+        const natural = s.natural;
+        const baseline = s.baseline;
+        const edges = cell.border[top] +| cell.border[bottom] +| cell.padding[top] +| cell.padding[bottom];
+        try layOutCellAs(g, s, content_width, h, @max(0, h -| edges));
+        s.natural = natural;
+        s.baseline = baseline;
     }
     if (rtl) {
         for (cols) |*c| c.x = width -| c.x -| c.width;
@@ -1853,6 +1990,26 @@ fn layOutGrid(g: *Grid, before: i32, width: i32, cb: flow.Containing) Error!void
         cell.width = spanWidthOf(g, s);
         var shift: i32 = 0;
         var aligned = false;
+        if (!cell.flags.anonymous and cell.frame.vertical() != t.frame.vertical()) {
+            // An orthogonal cell's content put down its own blocks, which
+            // run along the table's lines, in the room its column leaves
+            // it: by its `vertical-align` too, a baseline as the top, as
+            // Chrome 159 puts it (since html.library 1.75).
+            const room = cell.width -| cell.border[left] -| cell.border[right] -| cell.padding[left] -| cell.padding[right];
+            const free = room -| crossedContentHeight(cell, t.frame);
+            switch (cellAlignment(cell)) {
+                .top, .baseline => {},
+                .middle => shift = @divTrunc(free, 2),
+                .bottom => shift = free,
+            }
+            if (shift > 0) flow.shiftContent(cell, shift);
+            cell.height = h;
+            if (first_row.collapsed) cell.cell.gone = true;
+            for (rows[s.row..][0..s.rows]) |r| {
+                if (r.collapsed) cell.cell.clipped = true;
+            }
+            continue;
+        }
         if (!cell.flags.anonymous) {
             switch (cellAlignment(cell)) {
                 .top => {},
@@ -1890,14 +2047,17 @@ fn layOutGrid(g: *Grid, before: i32, width: i32, cb: flow.Containing) Error!void
     }
 
     // Columns and column groups, for their backgrounds.
+    // Those in a column group too: a table laid out again places them
+    // afresh (since html.library 1.75: a column of a span grew over the
+    // place it had before).
     var c = t.first;
     while (c) |box| : (c = box.next) {
         if (box.part != .column and box.part != .column_group) continue;
-        box.margin = .{ 0, 0, 0, 0 };
-        box.padding = .{ 0, 0, 0, 0 };
-        box.border = .{ 0, 0, 0, 0 };
-        box.width = 0;
-        box.height = 0;
+        clearColumn(box);
+        var inner = box.first;
+        while (inner) |col| : (inner = col.next) {
+            if (col.part == .column) clearColumn(col);
+        }
     }
     if (cols.len > 0 and rows.len > 0) {
         const grid_top = rows[0].y;
@@ -1966,6 +2126,11 @@ fn moveRelative(l: *Layout, box: *Box, parent: *Box, width: i32, rtl: bool) void
 /// `height` for what is in it to take percentages of, where that is
 /// known.
 fn layOutCell(g: *Grid, s: *Slot, content_width: i32, height: ?i32) Error!void {
+    return layOutCellAs(g, s, content_width, height, null);
+}
+
+/// `layOutCell`, its content-box height `forced` where that is given.
+fn layOutCellAs(g: *Grid, s: *Slot, content_width: i32, height: ?i32, forced: ?i32) Error!void {
     const cell = s.box;
     const inner = flow.Containing{
         .width = spanWidthOf(g, s.*),
@@ -1973,10 +2138,41 @@ fn layOutCell(g: *Grid, s: *Slot, content_width: i32, height: ?i32) Error!void {
         .exact = true,
         .percent_basis = content_width,
         .cell_height = height,
+        .forced_height = forced,
     };
     _ = try flow.layoutBlock(g.l, cell, inner);
     s.natural = cell.height;
     s.baseline = cell.first_baseline orelse (cell.height -| cell.border[bottom] -| cell.padding[bottom]);
+}
+
+/// A column or column group box with no place yet.
+fn clearColumn(box: *Box) void {
+    box.margin = .{ 0, 0, 0, 0 };
+    box.padding = .{ 0, 0, 0, 0 };
+    box.border = .{ 0, 0, 0, 0 };
+    box.width = 0;
+    box.height = 0;
+}
+
+/// How high an orthogonal cell's content is in its own frame, laid out
+/// in that frame and put into the table's, `outer`: from its content
+/// box's top to the end of its last line, or of its lowest block.
+fn crossedContentHeight(cell: *const Box, outer: box_mod.Frame) i32 {
+    const border = frame_mod.turned(i32, frame_mod.physical(i32, cell.border, outer), cell.frame);
+    const padding = frame_mod.turned(i32, frame_mod.physical(i32, cell.padding, outer), cell.frame);
+    if (cell.lines) |ls| {
+        var end: i32 = 0;
+        for (ls.lines) |ln| end = @max(end, ln.top +| ln.height);
+        return end;
+    }
+    const top_edge = border[top] +| padding[top];
+    var end: i32 = top_edge;
+    var c = cell.first;
+    while (c) |x| : (c = x.next) {
+        if (x.kind != .block or x.out != .none) continue;
+        end = @max(end, x.y +| x.height +| x.margin[bottom]);
+    }
+    return end -| top_edge;
 }
 
 /// Where a cell's content goes down it: its `align-content` where that

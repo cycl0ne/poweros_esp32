@@ -91,6 +91,7 @@ const float_mod = @import("float.zig");
 const position = @import("position.zig");
 const flex = @import("flex.zig");
 const grid = @import("grid.zig");
+const frameset_mod = @import("frameset.zig");
 const shape_mod = @import("shape.zig");
 const fields = @import("fields.zig");
 const transform = @import("transform.zig");
@@ -217,6 +218,9 @@ pub const Layout = struct {
     /// The styles keep `-webkit-box-reflect` (`page.Options.
     /// box_reflect`); else no box is reflected.
     box_reflect: bool = true,
+    /// The styles keep both pictures of a `-webkit-cross-fade()`
+    /// (`page.Options.cross_fade`, since 1.75); else none is blended.
+    cross_fade: bool = true,
     /// The grids laid out in the flow of the multi-column container being
     /// laid out, for their rules worked out again where its flow breaks
     /// them (`gaps.ofGridBroken`); null outside one.
@@ -960,7 +964,15 @@ pub fn resolveEdges(l: *Layout, box: *Box, cb_width: i32) void {
         .table => box.margin = none,
         .cell => {
             box.margin = none;
-            if (box.cell.collapsed) box.border = box.cell.border;
+            // Its collapsed borders are of its table's frame: turned into
+            // its own where it is laid out in that (since 1.75).
+            if (box.cell.collapsed) {
+                const outer = frame_mod.outerOf(l, box);
+                box.border = if (box.frame != outer and frame_mod.inOwn(l, box))
+                    frame_mod.turned(i32, frame_mod.physical(i32, box.cell.border, outer), box.frame)
+                else
+                    box.cell.border;
+            }
         },
         .row_group, .row, .column_group, .column => {
             box.margin = none;
@@ -1494,7 +1506,20 @@ fn naturalOf(box: *const Box) Natural {
             },
             // A picture that is not there has no size of its own: what
             // the page gives it, or none (Blink's).
-            .video, .iframe => n.defaults = true,
+            // A frame's document none either (since 1.75).
+            .video => n.defaults = true,
+            // An iframe's sides its `frame-sizing` takes from its
+            // document's content (`nested.measure`).
+            .iframe => {
+                n.defaults = true;
+                if (box.nested) |f| {
+                    n.width = f.natural[0];
+                    n.height = f.natural[1];
+                }
+            },
+            .object, .embed => if (box.nested != null) {
+                n.defaults = true;
+            },
             else => {},
         }
     }
@@ -1766,13 +1791,16 @@ pub fn fixedBorderPadding(st: *const css.Style, a: usize, b: usize) i32 {
 
 /// A size taken of the containing block's: a percentage, or a
 /// calculation that may hold one.
-/// A table cell whose table, row or own height is given: what is in it
+/// A table cell whose table's height or own height is given: what is in it
 /// is laid out once as if its percentages of the cell's height were of
 /// nothing yet.
 fn restrictedCell(cell: *const Box) bool {
-    if (cell.style.box.height.kind != .auto) return true;
+    // Its own height a length, or its table's any (Blink's
+    // `IsRestrictedBlockSizeTableCell`: a percentage of the cell's own
+    // is not, nor a row's height - since 1.75).
+    const h = cell.style.box.height;
+    if (h.kind == .length_percentage and h.value.kind == .length) return true;
     const row = cell.parent orelse return false;
-    if (row.style.box.height.kind != .auto) return true;
     var at = row.parent;
     while (at) |b| : (at = b.parent) {
         if (b.part == .table) return b.style.box.height.kind != .auto;
@@ -2270,6 +2298,7 @@ pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
         // The boxes positioned in the table laid out once it is.
         const waiting_mark = l.waiting.len;
         const o = try table.layoutWrapper(l, box, cb);
+        try table.layOutPartsWaiting(l, box, waiting_mark);
         try position.layOutWaiting(l, table.tableOf(box), waiting_mark, false);
         try position.layOutWaiting(l, box, waiting_mark, false);
         return o;
@@ -2282,6 +2311,7 @@ pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
     // that (`table.zig`).
     const cell = box.part == .cell;
     var height: ?i32 = null;
+    var forced_set: ?i32 = null;
     // Its height is one what it holds takes percentages of.
     var definite = true;
     // Its height is its ratio's, and grows with its content.
@@ -2290,6 +2320,14 @@ pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
         height = try @call(.never_inline, sizeReplaced, .{ l, box, cb });
     } else {
         try resolveWidth(l, box, cb);
+        // A frameset fills the viewport, at its margins' place, without
+        // its borders and padding (`frameset.zig`, since 1.75).
+        if (frameset_mod.isFrameset(box)) {
+            box.border = .{ 0, 0, 0, 0 };
+            box.padding = .{ 0, 0, 0, 0 };
+            box.width = l.viewport_width;
+            forced_set = l.viewport_height;
+        }
         if (!anonymous and !cell and !cb.unsized) height = specified(l, box, st.box.height, cb.height, borderPadding(box, top, bottom), null, 0);
         if (!anonymous and !cell and !cb.unsized and st.box.height.kind == .stretch) height = stretchedHeight(box, cb);
         if (height == null and cb.measuring_cell and box.flags.scrolls and isPercentage(st.box.height)) height = 0;
@@ -2297,6 +2335,7 @@ pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
             height = forced;
             definite = !cb.forced_indefinite;
         }
+        if (forced_set) |h| height = h;
         // An `auto` height its ratio makes of its width (CSS Sizing 4's
         // 5.1): definite, and as high as its content where its least
         // height is `auto`.
@@ -2321,7 +2360,7 @@ pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
     const bp_given = borderPadding(box, top, bottom);
     // A replaced box's size is held in already; a foreignObject's is its
     // own, its least and greatest of no effect (since 1.59).
-    const unsized = anonymous or replaced or cell or cb.unsized or box.foreign != null;
+    const unsized = anonymous or replaced or cell or cb.unsized or box.foreign != null or forced_set != null;
     const least: i32 = if (unsized) 0 else if (st.box.min_height.kind == .stretch and !replaced) stretchedHeight(box, cb) orelse 0 else specified(l, box, st.box.min_height, cb.height, bp_given, null, 0) orelse 0;
     const most: ?i32 = if (unsized or st.box.max_height.kind == .none) null else if (st.box.max_height.kind == .stretch and !replaced) stretchedHeight(box, cb) else specified(l, box, st.box.max_height, cb.height, bp_given, null, 0);
     // Its height held in by its least and greatest: what what it holds
@@ -2466,6 +2505,10 @@ pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
         // What a MathML box draws laid out with it again.
         if (box.math != .none) box.marks = &.{};
         if (replaced) {
+            empty = false;
+        } else if (forced_set) |h| {
+            try frameset_mod.layOut(l, box, h);
+            content = h;
             empty = false;
         } else if (box.flags.skipped) {
             // Its contents skipped: none of them laid out, its size its
@@ -2688,7 +2731,11 @@ pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
         }
         // What it holds reaches past its scrollport: bars where it may
         // have them, and laid out again with them.
-        var reach = overflowOf(box, if (moved != 0) (held orelse flow_height) +| moved else flow_height);
+        // A grid's in-flow content its tracks where alignment put them
+        // and its items, not as high as its rows add up to - those
+        // moved up past its content box reach nowhere one scrolls to
+        // (since 1.75).
+        var reach = overflowOf(box, if (tracks_reach != null) 0 else if (moved != 0) (held orelse flow_height) +| moved else flow_height);
         // A grid's tracks with its end paddings.
         if (tracks_reach) |r| {
             if (!rtl) reach[0] = @max(reach[0], box.padding[left] +| r[0] +| box.padding[right]);

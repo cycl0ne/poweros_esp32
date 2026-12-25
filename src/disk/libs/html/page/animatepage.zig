@@ -27,6 +27,11 @@ const _page = @import("_page.zig");
 /// How long until the next frame is due, in microseconds: a sixtieth of
 /// a second while an animation or a transition runs - one waiting for
 /// its delay too -; 0 where none does, and for a page not laid out.
+/// Since 1.75 also as long as till the `<meta http-equiv=refresh>` of
+/// one of its frames' documents is due: the call that comes after shows
+/// that frame's document again, or where it names, as Chrome 159 does,
+/// and the page is drawn again (the page's own refresh is the
+/// program's: `HPA_Refresh`).
 ///
 /// BEHAVIOR:
 /// The page's time is timer.device's E-clock, in seconds since the page

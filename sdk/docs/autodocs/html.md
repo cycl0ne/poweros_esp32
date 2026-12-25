@@ -306,6 +306,11 @@ fn AnimatePage(hb: *HTMLBase, page: *html.Page, damage: *graphics.Rect) u32
 How long until the next frame is due, in microseconds: a sixtieth of
 a second while an animation or a transition runs - one waiting for
 its delay too -; 0 where none does, and for a page not laid out.
+Since 1.75 also as long as till the `<meta http-equiv=refresh>` of
+one of its frames' documents is due: the call that comes after shows
+that frame's document again, or where it names, as Chrome 159 does,
+and the page is drawn again (the page's own refresh is the
+program's: `HPA_Refresh`).
 
 **BEHAVIOR**
 
@@ -547,6 +552,10 @@ fn CreatePageTagList(hb: *HTMLBase, document: *html.Document, tags: ?[*]const ut
   - `HPA_CorsFetch` - a `*const html.CorsFetchHook`: how a picture of
     another origin is fetched in CORS mode - a `shape-outside` image
     - (none: such a picture is not had). Since 1.74.
+  - `HPA_Refresh` - a `*const html.RefreshHook`: what the program
+    does with the page's `<meta http-equiv="refresh">`, told once the
+    page is first laid out (none: the element does nothing). Since
+    1.75.
 
 **RESULT**
 
@@ -2298,6 +2307,13 @@ page is laid out: once laid out, what such animations show is styled
 again - the page laid out again where that changes more than what is
 drawn. Where only a scroll moved them since (`PageStale`), those
 elements alone are styled again.
+
+Since 1.75 the page's frames - `<iframe>`, `<frame>` in a
+`<frameset>`, an `<object>` or `<embed>` of a page or an SVG
+document - are pages of their own, each fetched through the hook and
+laid out in its box as Chrome 159 lays it out, and its `<meta
+http-equiv="refresh">` is handed to the program once it is first laid
+out (`HPA_Refresh`).
 
 Since 1.11 a block with `column-count` or `column-width` lays its
 content out in columns (CSS Multi-column Layout 1): as many and as

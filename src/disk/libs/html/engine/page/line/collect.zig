@@ -13,6 +13,7 @@ const List = memory_mod.List;
 const seam = @import("../seam.zig");
 const box_mod = @import("../box.zig");
 const flow = @import("../flow.zig");
+const table_mod = @import("../table.zig");
 const transform = @import("../transform.zig");
 const ruby = @import("../ruby.zig");
 const trim = @import("../trim.zig");
@@ -339,7 +340,7 @@ pub fn collectOne(c: *Content, b: *Box) Error!void {
                     (if (b.first_baseline) |fb| b.margin[top] + fb else outer)
                 else if (field_baseline != null)
                     b.margin[top] + field_baseline.?
-                else if (b.last_baseline != null and placesAll(b.style.box.overflow_x) and placesAll(b.style.box.overflow_y) and !b.flags.replaced) b.margin[top] +| b.last_baseline.? else outer;
+                else if (table_mod.inlineBlockBaseline(b, b.last_baseline)) |lb| (if (placesAll(b.style.box.overflow_x) and placesAll(b.style.box.overflow_y) and !b.flags.replaced) b.margin[top] +| lb else outer) else outer;
                 // One with none of its own, down a column whose
                 // baseline is the central one: that line through its
                 // middle, the larger half toward the over side, as

@@ -439,6 +439,11 @@ pub const Builder = struct {
     /// an animation's or a transition's -: the colours made from
     /// `currentcolor` are worked out again with it (1.29).
     recoloured: bool = false,
+    /// `color` is its initial value: the root's that no declaration
+    /// gives one, or one given `initial` - `CanvasText` of the
+    /// element's scheme, as Chrome 159 has it: white where it is dark
+    /// (`finish`, since 1.45).
+    colour_initial: bool = false,
     /// The element's effective zoom: its `zoom` times the parent's
     /// effective zoom (1.33); its lengths are multiplied by it once
     /// worked out (`zoom.zoomBuilder`).
@@ -490,6 +495,7 @@ pub const Builder = struct {
             for (inherited_spans) |span| b.copyFrom(parent, span);
         } else {
             b.font.size = @floatCast(context.medium);
+            b.colour_initial = true;
         }
     }
 
@@ -509,6 +515,7 @@ pub const Builder = struct {
     pub fn inherit(b: *Builder, property: properties.Id) void {
         const slot = slotOf(property) orelse return;
         const parent = b.context.parent orelse return b.reset(property);
+        if (property == properties.id("color")) b.colour_initial = false;
         b.copyFrom(parent, .{ .group = slot.group, .offset = slot.offset, .size = slot.size });
         if (slot.also) |part| b.copyFrom(parent, part);
     }
@@ -530,6 +537,7 @@ pub const Builder = struct {
     /// The longhand's initial value (`initial`).
     pub fn reset(b: *Builder, property: properties.Id) void {
         const slot = slotOf(property) orelse return;
+        if (property == properties.id("color")) b.colour_initial = true;
         b.copyInitial(.{ .group = slot.group, .offset = slot.offset, .size = slot.size });
         if (slot.also) |part| b.copyInitial(part);
         if (slot.group == .font and property == properties.id("font-size")) {
@@ -608,6 +616,13 @@ pub const Builder = struct {
     /// has no width, `currentcolor` is the element's colour, and so is
     /// it in a colour made from it (1.29).
     pub fn finish(b: *Builder) Error!void {
+        // The initial `color`, `CanvasText`, of a dark scheme (1.45).
+        if (b.colour_initial and b.usedDark()) {
+            const index = @intFromEnum(css.SystemColour.canvas_text);
+            const argb = if (b.context.palette) |palette| palette.dark[index] else colour.dark_palette[index];
+            b.text.color = fromColour(colour.fromRgb24(argb & 0xFFFFFF, @as(f64, @floatFromInt(argb >> 24)) / 255));
+            b.recoloured = true;
+        }
         for (0..4) |i| {
             if (b.edges.border_style[i] == .none or b.edges.border_style[i] == .hidden) b.edges.border_width[i] = 0;
         }
@@ -1319,6 +1334,7 @@ const slot_table = [_]struct { []const u8, Slot }{
     // CSS Inline 3's (1.41).
     .{ "text-box-trim", keywordInto(.layout, "text_box_trim") },
     .{ "baseline-source", keywordInto(.layout, "baseline_source") },
+    .{ "frame-sizing", keywordInto(.layout, "frame_sizing") },
     .{ "initial-letter", field(.layout, "initial_letter", initialLetter) },
     // CSS Box 4's (1.43).
     .{ "margin-trim", field(.layout, "margin_trim", marginTrim) },
@@ -1999,10 +2015,12 @@ fn colourProperty(b: *Builder, s: Source) Error!void {
         const from = if (t.flags.quirky) b.context.body else b.context.parent;
         b.text.color = if (from) |p| p.text.color else initial.text.color;
         b.text.color.current = false;
+        b.colour_initial = from == null;
         return;
     }
     if (b.context.parent) |p| b.text.color = p.text.color;
     b.text.color.current = false;
+    b.colour_initial = false;
     // `light-dark(currentcolor, ...)` is the parent's colour too; the
     // colour is the colour, whatever it was made from (1.29).
     var c = try colourOf(b, s, m);

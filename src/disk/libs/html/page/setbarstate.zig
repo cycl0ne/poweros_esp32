@@ -88,7 +88,7 @@ pub fn SetBarState(hb: *HTMLBase, page: *html.Page, node: ?*const html.Node, par
     damage.* = .{};
     const n = node orelse return false;
     if (n.kind != html.HTML_ELEMENT) return false;
-    if (engine.tree.rootOf(n) != h.document.node) return false;
+    if (!_page.ownsNode(h, n)) return false;
     const unit = engine.page_seam.unit;
     const r = h.page.setBarState(n, part, state) orelse return false;
     damage.* = .{

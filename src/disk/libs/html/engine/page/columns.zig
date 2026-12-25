@@ -1258,6 +1258,7 @@ fn collectIn(l: *Layout, list: *List(Break), c: *const Box, cy: i32, u: Under) E
     var seen: Seen = .{ .cover = false };
     defer seen.deinit(l);
     try collect(l, list, c, cy, u, &seen);
+    try emptyRoom(l, list, c, cy, u);
     try spilled(l, list, &seen);
 }
 
@@ -1624,6 +1625,7 @@ fn breakPositioned(l: *Layout, box: *Box, m: *const box_mod.Multicol, boxes: []c
             if (w.bottom <= ay) continue;
             list.clear();
             try collect(l, &list, a, ay, under(.{}, a, ay), null);
+            try emptyRoom(l, &list, a, ay, under(.{}, a, ay));
             try sortStable(Break, l, list.items(), endsBefore);
             openEnds(list.items());
             const s = @max(ay, w.top);
@@ -3376,6 +3378,13 @@ fn rowTop(c: *const Box, line: bool) i32 {
     return if (line) c.y -| @max(0, c.margin[top]) else c.y;
 }
 
+/// Where a flex item a break is forced before begins down its line:
+/// its margin box's top, a margin below zero too, kept at the next
+/// column's top (`Pusher.lines`).
+fn forcedTop(c: *const Box) i32 {
+    return c.y -| c.margin[top];
+}
+
 fn rowBottom(c: *const Box, line: bool) i32 {
     return if (line) c.y +| c.height +| @max(0, c.margin[bottom]) else c.y +| c.height;
 }
@@ -3504,6 +3513,13 @@ fn collect(l: *Layout, list: *List(Break), box: *const Box, oy: i32, u: Under, s
             // it, the line below the start (since 1.71).
             if (prev == null and (box_mod.isGridContainer(box) or flexLine(box)) and oy +| r.top > begins) {
                 try list.append(l.memory, .{ .end = begins, .start = begins, .avoid = u.avoid, .slack = oy +| r.top -| begins, .reserve = u.reserve, .within = u.within });
+            } else if (prev == null and (box_mod.isGridContainer(box) or box_mod.isFlexContainer(box)) and !box.flags.multicol and !box.style.columns.decoration_clone and begins > oy) {
+                // Its first row right below its block-start border and
+                // padding: a break before it as a last resort, as before
+                // a block's first child (`collect`'s flow).
+                var asks = Asks.nothing;
+                for (all[r.first..r.end]) |c| asks = asks.join(asksBefore(c));
+                if (asks != .forced) try list.append(l.memory, .{ .end = begins, .start = oy +| r.top, .avoid = true, .reserve = u.reserve, .within = u.within });
             }
             if (prev) |p| try rowsBetween(l, list, all, p, r, oy, u, box_mod.isGridContainer(box));
             try rowInside(l, list, box, all, r, oy, u, seen);
@@ -3514,12 +3530,28 @@ fn collect(l: *Layout, list: *List(Break), box: *const Box, oy: i32, u: Under, s
     } else {
         const stack = lieOf(box) == .stack;
         var prev: ?*Box = null;
+        var first_in = true;
         for (all) |c| {
             end = @max(end, oy +| c.y +| c.height);
             if (c.flags.spanner) {
                 prev = null;
+                first_in = false;
                 continue;
             }
+            // Before the first, below the box's block-start border and
+            // padding - not at the top of a column then -: a break, its
+            // margin cut off, the item pushed whole to the next column
+            // where it does not fit - as a last resort, as Blink breaks
+            // before a first child with no container separation
+            // (`kBreakAppealLastResort`; balanced columns not shortened
+            // by it, multicol-fill-balance-008). Not a multi-column
+            // container's own flow, which begins its columns, nor one
+            // that clones its decorations, which begin each of its pieces
+            // alike (box-decoration-break-clone-011).
+            if (first_in and !box.flags.multicol and !box.style.columns.decoration_clone and begins > oy and !(stack and oy +| c.y > @min(begins, oy +| c.y))) {
+                try list.append(l.memory, .{ .end = begins, .start = oy +| c.y, .avoid = true, .reserve = u.reserve, .within = u.within });
+            }
+            first_in = false;
             // A column of flex items: an item's margin above it room a
             // break may be anywhere in, the item below where it is in the
             // next column - not cut off, as Chrome 159 breaks a column of
@@ -3536,6 +3568,11 @@ fn collect(l: *Layout, list: *List(Break), box: *const Box, oy: i32, u: Under, s
                 if (oy +| c.y > from) {
                     const asks = if (prev) |a| asksAfter(a).join(asksBefore(c)) else Asks.nothing;
                     try list.append(l.memory, .{ .end = from, .start = from, .slack = oy +| c.y -| from, .avoid = u.avoid or asks == .avoid, .reserve = u.reserve, .within = u.within });
+                    // Right above the first, where the room begins in a
+                    // column before: the item pushed whole to the next
+                    // column where it does not fit, as Chrome 159 breaks
+                    // it (single-line-column-flex-fragmentation-063).
+                    if (prev == null) try list.append(l.memory, .{ .end = oy +| c.y, .start = oy +| c.y, .avoid = u.avoid, .reserve = u.reserve, .within = u.within });
                 }
             }
             if (prev) |a| {
@@ -3583,6 +3620,8 @@ fn collect(l: *Layout, list: *List(Break), box: *const Box, oy: i32, u: Under, s
                     if (cu.avoid and !u.avoid) try sn.blocked.append(l.memory, .{ cy, cy +| c.height });
                 }
                 try collect(l, list, c, cy, cu, seen);
+                try emptyRoom(l, list, c, cy, cu);
+                if (!stack) try overflowEnd(l, list, first, c, cy, u, seen);
                 // What overflows a box that clips it down not broken: in
                 // its last column, as Chrome 159 lays it out (single-
                 // line-column-flex-fragmentation-024; since 1.71).
@@ -3599,8 +3638,14 @@ fn collect(l: *Layout, list: *List(Break), box: *const Box, oy: i32, u: Under, s
                 // What overflows the box, past its end, apart: the flow
                 // goes on below it there. The multi-column container's
                 // own end is not yet known.
+                // Past the end of a box whose height is given, alike: no
+                // break there where a box after it may not break, as
+                // Chrome 159 breaks before the box (break-between-avoid-
+                // 011).
                 if (seen) |sn| {
-                    if (!box.flags.multicol) try spillOver(l, list, first, oy +| box.height, &sn.spill);
+                    const c_end: i32 = if (heightGiven(c)) cy +| c.height else std.math.maxInt(i32);
+                    const spill_at = if (box.flags.multicol) c_end else @min(oy +| box.height, c_end);
+                    if (spill_at != std.math.maxInt(i32)) try spillOver(l, list, first, spill_at, &sn.spill);
                 }
             } else if (fragmentable(c)) {
                 // A multi-column container: broken anywhere in its content
@@ -3641,6 +3686,38 @@ fn collect(l: *Layout, list: *List(Break), box: *const Box, oy: i32, u: Under, s
     // The multi-column container's own height is not yet known.
     if (box.flags.multicol) return;
     try roomOf(l, list, box, oy, end, u);
+}
+
+/// A box `c` of a height given, last in its flow, its border box `cy`
+/// down the container's, whose content overflows it from where it may
+/// first break inside - from its top, a monolithic box first in it -:
+/// a break at its end, the next column beginning where what overflows
+/// it may break first, its first box left overflowing the column, as
+/// Chrome 159 breaks it where it fits - not before it
+/// (tall-content-inside-constrained-block-000). `first` where its
+/// breaks begin in `list`.
+fn overflowEnd(l: *Layout, list: *List(Break), first: usize, c: *const Box, cy: i32, u: Under, seen: ?*Seen) Error!void {
+    if (u.avoid or c.lines != null or !heightGiven(c) or lieOf(c) != .flow) return;
+    var next = c.next;
+    while (next) |n| : (next = n.next) {
+        if (inFlow(n)) return;
+    }
+    const e = cy +| c.height;
+    var start: i32 = std.math.maxInt(i32);
+    for (list.items()[first..]) |b| {
+        if (b.end > cy and b.end <= e) return;
+        if (b.slack > 0 and b.end < e) return;
+        if (b.end >= e and b.slack == 0 and !b.forced) start = @min(start, b.start);
+    }
+    // Those of a box in it set apart as what overflows that (`spillOver`).
+    if (seen) |sn| {
+        const low = lowestIn(c, cy);
+        for (sn.spill.items()) |b| {
+            if (b.end >= e and b.start <= low and b.slack == 0 and !b.forced) start = @min(start, b.start);
+        }
+    }
+    if (start == std.math.maxInt(i32) or start <= e) return;
+    try list.append(l.memory, .{ .end = e, .start = start, .keep = start, .reserve = u.reserve, .within = u.within });
 }
 
 /// The breaks a nested multi-column container `c`, its border box `cy`
@@ -3744,7 +3821,7 @@ fn rowInside(l: *Layout, list: *List(Break), box: *const Box, all: []const *Box,
             }
             const a = prev orelse continue;
             if (asksAfter(a).join(asksBefore(c)) != .forced) continue;
-            try list.append(l.memory, .{ .end = oy +| a.y +| a.height, .start = oy +| rowTop(c, true), .forced = true, .reserve = u.reserve, .within = u.within });
+            try list.append(l.memory, .{ .end = oy +| a.y +| a.height, .start = oy +| forcedTop(c), .forced = true, .reserve = u.reserve, .within = u.within });
         }
     }
     if (seen) |sn| {
@@ -3825,7 +3902,15 @@ fn roomOf(l: *Layout, list: *List(Break), box: *const Box, oy: i32, end: i32, u:
     const after = box.border[bottom] +| box.padding[bottom];
     const content_end = oy +| box.height -| after;
     if (content_end < end) return;
-    if (content_end > end) try list.append(l.memory, .{ .end = end, .start = end, .avoid = u.avoid, .slack = content_end -| end, .reserve = u.reserve, .within = u.within });
+    if (content_end > end) {
+        // At its top too, where what it holds ends right at the
+        // column's end: no break of what it holds is there (`nextCut`
+        // takes a room's inside alone), as Chrome 159 ends the column
+        // there - not in a box that holds nothing, whose top is the
+        // break before it, with what that avoids (1.75's review).
+        if (end > oy +| box.border[top] +| box.padding[top]) try list.append(l.memory, .{ .end = end, .start = end, .avoid = u.avoid, .reserve = u.reserve, .within = u.within });
+        try list.append(l.memory, .{ .end = end, .start = end, .avoid = u.avoid, .slack = content_end -| end, .reserve = u.reserve, .within = u.within });
+    }
     if (after > 0 and !box.style.columns.decoration_clone) try list.append(l.memory, .{ .end = content_end, .start = content_end, .avoid = u.avoid, .reserve = u.reserve, .within = u.within, .last = true });
 }
 
@@ -3903,7 +3988,11 @@ pub fn breakable(c: *const Box) bool {
 fn breaksInside(c: *const Box) bool {
     if (c.kind != .block) return false;
     const f = c.flags;
-    if (f.replaced or f.scrolls or f.skipped or f.multicol or f.spanner or f.clamps or f.legend) return false;
+    if (f.replaced or f.scrolls or f.skipped or f.spanner or f.clamps or f.legend) return false;
+    // A multi-column container is broken across its own columns
+    // (`fragmentable`); one that holds nothing (`layOnce`, no columns
+    // kept) as an empty block, as Chrome 159 breaks it.
+    if (f.multicol and !emptyMulticol(c)) return false;
     // An orthogonal flow, monolithic as Blink has it.
     if (c.parent) |p| {
         if (c.frame.vertical() != p.frame.vertical()) return false;
@@ -3922,6 +4011,22 @@ fn breaksInside(c: *const Box) bool {
         else => return false,
     }
     return box_mod.containOf(c) & css.CSSCN_SIZE == 0;
+}
+
+/// A multi-column container in the flow of one that holds nothing of
+/// any height, laid out in no columns (`layOnce`): broken as an empty
+/// block (`breaksInside`), its room (`roomOf`), as Chrome 159 breaks it
+/// - not monolithic (multicol-nested-*). Not the container whose flow
+/// is laid out, of no columns yet: none calls this of it.
+fn emptyMulticol(c: *const Box) bool {
+    return c.flags.multicol and c.multicol == null;
+}
+
+/// The room of a multi-column container `c` that holds nothing
+/// (`emptyMulticol`), its border box `cy` down: broken anywhere in it as
+/// an empty block (`roomOf`) - its breaks gathered (`collect`) none.
+fn emptyRoom(l: *Layout, list: *List(Break), c: *const Box, cy: i32, u: Under) Error!void {
+    if (emptyMulticol(c)) try roomOf(l, list, c, cy, cy +| c.border[top] +| c.padding[top], u);
 }
 
 fn forces(v: css.BreakBetween) bool {
@@ -4177,9 +4282,21 @@ fn heightGiven(b: *const Box) bool {
     if (b.part != .none or !ownStyle(b)) return false;
     const hgt = b.style.box.height;
     if (hgt.kind != .length_percentage) return false;
+    const p = b.parent orelse return hgt.value.kind == .length;
+    // A column's flex item whose `flex-basis` is its content's, the
+    // container's height not given: as high as what it holds, grown as
+    // that is broken, as Chrome 159 lets it (single-line-column-flex-
+    // fragmentation-050).
+    if (box_mod.isFlexContainer(p)) {
+        const basis = b.style.layout.flex_basis.kind;
+        const column = switch (flex.direction(p.style.layout)) {
+            .column, .column_reverse => true,
+            .row, .row_reverse => false,
+        };
+        if (column and !p.style.layout.webkit_box and basis != .auto and basis != .length_percentage and p.style.box.height.kind != .length_percentage) return false;
+    }
     if (hgt.value.kind == .length) return true;
     // A percentage of a height that is known.
-    const p = b.parent orelse return false;
     return p.style.box.height.kind == .length_percentage and p.style.box.height.value.kind == .length;
 }
 
@@ -5234,7 +5351,13 @@ const Pusher = struct {
     /// after it in its line moved as far; the rest of the line below the
     /// break moved to the next column. Each line at the column's end, but
     /// one whose item the break is forced before, broken there (since
-    /// 1.72).
+    /// 1.72). Since 1.75 as Chrome 159 lays out the next fragment: the
+    /// first item after the break at its top, the gap and the room
+    /// `justify-content` spread above it dropped; one pushed whole its
+    /// margin cut off; one a break is forced before its margin kept; a
+    /// break `break-before`/`break-after` avoid taken before the item
+    /// above; a line but the first whose first item a break is forced
+    /// before begun in the next column.
     fn lines(p: *Pusher, b: *Box, oy: i32, at: i32, to: i32, limit: i32) Error!Moved {
         const memory = p.l.memory;
         var kids: List(*Box) = .{};
@@ -5250,6 +5373,11 @@ const Pusher = struct {
         @memset(done, false);
         var line: List(*Box) = .{};
         defer line.deinit(memory);
+        // Its first item in the flow, in its first line.
+        var first_kid: ?*Box = b.first;
+        while (first_kid) |c| : (first_kid = c.next) {
+            if (inFlow(c)) break;
+        }
         for (all, 0..) |first, i| {
             if (done[i]) continue;
             // Its line: the items across it as far as it reaches.
@@ -5262,7 +5390,9 @@ const Pusher = struct {
                     if (done[j]) continue;
                     const x = acrossOf(c);
                     if (x[0] >= span[1] or x[1] <= span[0]) {
-                        if (!(x[0] == x[1] and x[0] >= span[0] and x[0] <= span[1])) continue;
+                        // One no wider than nothing at the line's end edge is in the
+                        // next line (multi-line-column-flex-fragmentation-051).
+                        if (!(x[0] == x[1] and x[0] >= span[0] and (x[0] < span[1] or x[0] == span[0]))) continue;
                     }
                     done[j] = true;
                     span = .{ @min(span[0], x[0]), @max(span[1], x[1]) };
@@ -5272,19 +5402,79 @@ const Pusher = struct {
             for (all, 0..) |c, j| {
                 if (j < i) continue;
                 const x = acrossOf(c);
-                if (x[0] >= span[0] and x[1] <= span[1]) try line.append(memory, c);
+                if (x[0] >= span[0] and x[1] <= span[1] and !(x[0] == x[1] and x[0] == span[1] and span[0] != span[1])) try line.append(memory, c);
             }
             // Where it breaks: before an item the break is forced before
             // there, else at the column's end.
             var cut_at = limit;
+            var forced_at: ?usize = null;
+            // A line but the first whose first item a break is forced
+            // before, below its margin: begun in the next column, the
+            // margin kept, as Chrome 159 breaks it where it meets that item
+            // first - not one with no margin above it, as at the line's
+            // start (multi-line-column-flex-fragmentation-039, 029).
+            const lead = line.items()[0];
+            if ((first_kid == null or lead != first_kid.?) and lead.margin[top] > 0 and asksBefore(lead) == .forced) {
+                const ft = oy +| forcedTop(lead);
+                if (ft > p.top or (ft == p.top and oy +| b.border[top] +| b.padding[top] >= p.top)) forced_at = 0;
+            }
             for (line.items(), 0..) |c, k| {
-                if (k == 0) continue;
-                if (oy +| rowTop(c, true) == at and asksAfter(line.items()[k - 1]).join(asksBefore(c)) == .forced) cut_at = at;
+                if (k == 0 or forced_at == 0) continue;
+                if (oy +| forcedTop(c) == at and asksAfter(line.items()[k - 1]).join(asksBefore(c)) == .forced) {
+                    cut_at = at;
+                    forced_at = k;
+                }
+            }
+            // A break at the column's end between two items that
+            // `break-after` and `break-before` avoid there - the one after
+            // it pushed whole - taken before the last item above it that
+            // one may break before, as Chrome 159 breaks a line - the
+            // items as they are down it, in a `column-reverse` too
+            // (multi-line-column-flex-fragmentation-018, 044).
+            var push_from: ?usize = null;
+            if (cut_at == limit) {
+                const items = line.items();
+                for (items, 0..) |c, j| {
+                    if (oy +| rowBottom(c, true) <= limit) continue;
+                    if (j == 0) break;
+                    const whole = oy +| rowTop(c, true) >= limit or try p.cutIn(c, oy +| c.y, limit) == null;
+                    if (!whole or asksAfter(items[j - 1]).join(asksBefore(c)) != .avoid) break;
+                    var k = j - 1;
+                    while (k > 0 and oy +| rowTop(items[k], true) > p.top) : (k -= 1) {
+                        if (asksAfter(items[k - 1]).join(asksBefore(items[k])) == .avoid) continue;
+                        push_from = k;
+                        p.short = @min(p.short, @max(1, oy +| rowBottom(c, true) -| limit));
+                        break;
+                    }
+                    break;
+                }
             }
             var d = to -| cut_at;
             var moved = false;
-            for (line.items()) |c| {
+            for (line.items(), 0..) |c, k| {
+                // The item a break is forced before: its margin kept at
+                // the next column's top, one below zero too, as Chrome 159
+                // places it (multi-line-column-flex-fragmentation-032).
+                if (forced_at == k and !moved) {
+                    d = to -| (oy +| forcedTop(c));
+                    p.move(c, d);
+                    moved = true;
+                    continue;
+                }
+                if (push_from == k) {
+                    d = to -| (oy +| c.y);
+                    p.move(c, d);
+                    moved = true;
+                    continue;
+                }
                 if (moved or oy +| rowTop(c, true) >= cut_at) {
+                    // The first item after the break, the one before it
+                    // ended above it: at the next column's top, the gap
+                    // and the room `justify-content` spread above it past
+                    // the break dropped, as Chrome 159 lays out the next
+                    // fragment (multi-line-column-flex-fragmentation-055,
+                    // 060); a margin it has kept.
+                    if (!moved and k > 0 and oy +| rowBottom(line.items()[k - 1], true) <= cut_at) d = to -| (oy +| rowTop(c, true));
                     p.move(c, d);
                     moved = true;
                     continue;
@@ -5295,8 +5485,13 @@ const Pusher = struct {
                     d = @max(d, try p.box(c, cy, cut.start, to, limit));
                     moved = true;
                 } else if (cy > p.top) {
-                    p.short = @min(p.short, @max(1, cy +| c.height -| limit));
-                    const s = to -| (oy +| rowTop(c, true));
+                    // Pushed whole to the next column: at its top, its
+                    // margin cut off at the break; one that begins below
+                    // the column's end by its margin there as far below
+                    // the next one's top, as Chrome 159 breaks a line
+                    // (multi-line-column-flex-fragmentation-016, 037).
+                    if (cy < limit) p.short = @min(p.short, @max(1, cy +| c.height -| limit));
+                    const s = to -| @min(cy, limit);
                     p.move(c, s);
                     d = @max(d, s);
                     moved = true;

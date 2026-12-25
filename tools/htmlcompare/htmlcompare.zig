@@ -6686,6 +6686,9 @@ const Seen = struct {
     /// what is found in their flows shown where their pieces show it, as
     /// Chrome 159's first fragment of it is (multicol-nested-012).
     up: ?*const Up = null,
+    /// The viewport, scrolled, for where the boxes positioned `sticky`
+    /// are moved to.
+    viewport: [4]i32 = .{ 0, 0, 0, 0 },
 
     const Up = struct { box: *const Box, x: i32, y: i32, up: ?*const Up };
 
@@ -6725,7 +6728,7 @@ const Seen = struct {
     }
 
     fn of(page: *const page_mod.Page, node: *const Node) Seen {
-        var s = Seen{ .node = node };
+        var s = Seen{ .node = node, .viewport = page.viewportRect() };
         const root = page.root orelse return s;
         s.visit(root, root.x, root.y);
         return s;
@@ -6745,8 +6748,17 @@ const Seen = struct {
         if (s.box == null) s.box = box;
     }
 
-    fn visit(s: *Seen, box: *const Box, x: i32, y: i32) void {
+    fn visit(s: *Seen, box: *const Box, x_in: i32, y_in: i32) void {
         if (s.done) return;
+        // One positioned `sticky` where its scroll container holds it,
+        // with what it holds, as `offsetTop` sees it.
+        var x = x_in;
+        var y = y_in;
+        if (box.sticky != null) {
+            const d = html.page_position.stickyOffset(box, s.viewport);
+            x += d[0];
+            y += d[1];
+        }
         if (box.pseudo == .none and !box.flags.anonymous and box.node == s.node and (box.kind == .block or box.kind == .inline_block)) {
             const at = s.shown(x, y);
             s.rect = .{ .x = at[0], .y = at[1], .width = box.width, .height = box.height };

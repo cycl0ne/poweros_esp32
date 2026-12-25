@@ -587,10 +587,12 @@ fn oldGradient(b: *Builder, s: Source, inner: []const Match) Error!css.Image {
     return .{ .kind = .gradient, .gradient = &kept[0] };
 }
 
-/// `-webkit-cross-fade()` (1.44): of its two pictures the one it shows
-/// more of - the second past half -, as no picture of two mixed is
-/// kept; `none` none.
-fn crossFade(b: *Builder, s: Source, inner: []const Match) Error!css.Image {
+/// `-webkit-cross-fade()`: its two pictures - `none` a picture of
+/// nothing - and how much of the second it shows, a percentage or a
+/// number held between 0 and 1, as Blink's `CSSCrossfadeValue` keeps
+/// them; since 1.45 kept so (`css.Image.crossFade`), the 1.44 library
+/// kept the picture it shows more of. Its own frame, not its callers'.
+noinline fn crossFade(b: *Builder, s: Source, inner: []const Match) Error!css.Image {
     var parts: [3][]const Match = .{ &.{}, &.{}, &.{} };
     var n: usize = 0;
     var start: usize = 0;
@@ -605,7 +607,15 @@ fn crossFade(b: *Builder, s: Source, inner: []const Match) Error!css.Image {
     for (parts[2]) |m| if (m.role == .leaf) {
         amount = if (!m.is_calc and computed.token(s, m).kind == .percentage) computed.token(s, m).number / 100 else try computed.numberOf(b, s, m);
     };
-    return imageOf(b, s, if (amount > 0.5) parts[1] else parts[0]);
+    if (!(amount >= 0)) amount = 0;
+    if (amount > 1) amount = 1;
+    const two = [2]css.ImageOption{ .{ .image = try imageOf(b, s, parts[0]) }, .{ .image = try imageOf(b, s, parts[1]) } };
+    return .{
+        .kind = .cross_fade,
+        .option_count = 2,
+        .options = try keepSlice(b, css.ImageOption, &two),
+        .colour = .{ .argb = 0, .alpha = @floatCast(amount) },
+    };
 }
 
 /// A list of pictures, an item for each of the value's.
