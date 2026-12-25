@@ -1255,6 +1255,12 @@ pub const Walk = struct {
     missed: bool = false,
     /// The elements this walk styled ahead in the last `styleAhead`.
     styled_ahead: u32 = 0,
+    /// The builders its styles are worked out in (`builder`), kept and
+    /// used again: one for each style being worked out at once (a
+    /// registered property's initial value in an element's). Not on the
+    /// stack: a builder holds every group, 9 KB (r36).
+    builders: List(*computed.Builder) = .{},
+    builders_used: usize = 0,
 
     pub const containersHold = cascade_matching.containersHold;
     pub const containersOf = cascade_matching.containersOf;
@@ -1376,6 +1382,7 @@ pub const Walk = struct {
         w.group_sorted.deinit(m);
         w.map_entries.deinit(m);
         w.own_key.deinit(m);
+        w.dropBuilders();
         for (&w.custom_rooms) |*room| room.deinit(m);
         w.forgetSubstitutions();
         m.free(?*Substituted, w.substitutions);
@@ -1413,6 +1420,43 @@ pub const Walk = struct {
         w.group_sorted.deinit(m);
         w.map_entries.deinit(m);
         w.own_key.deinit(m);
+        w.dropBuilders();
+    }
+
+    /// A builder for a style to be worked out in, given back with
+    /// `giveBuilder` once it is kept.
+    pub fn takeBuilder(w: *Walk) Error!*computed.Builder {
+        if (w.builders_used == w.builders.len) {
+            const b = w.memory.create(computed.Builder) orelse return error.OutOfMemory;
+            if (!w.builders.append(w.memory, b)) {
+                w.memory.destroy(computed.Builder, b);
+                return error.OutOfMemory;
+            }
+        }
+        w.builders_used += 1;
+        return w.builders.items()[w.builders_used - 1];
+    }
+
+    /// The style of the HTML body - the root `html`'s child - where the
+    /// walk is in it and it is styled (`computed.Context.body`).
+    pub fn bodyStyle(w: *const Walk) ?*const css.Style {
+        if (w.depth < 3) return null;
+        const levels = w.levels.items();
+        const root = levels[0].element;
+        const body = levels[1].element;
+        if (!std.mem.eql(u8, root.name, "html") or !std.mem.eql(u8, body.name, "body")) return null;
+        if (!std.mem.eql(u8, root.namespace, element.html_namespace) or !std.mem.eql(u8, body.namespace, element.html_namespace)) return null;
+        return levels[1].style;
+    }
+
+    pub fn giveBuilder(w: *Walk) void {
+        w.builders_used -= 1;
+    }
+
+    fn dropBuilders(w: *Walk) void {
+        if (w.builders_used != 0) return;
+        for (w.builders.items()) |b| w.memory.destroy(computed.Builder, b);
+        w.builders.deinit(w.memory);
     }
 
     pub fn resetWalk(w: *Walk) void {
@@ -1889,4 +1933,7 @@ test {
     _ = @import("tests/review35f.zig");
     _ = @import("tests/review35e.zig");
     _ = @import("tests/review35d.zig");
+    _ = @import("tests/legacy36.zig");
+    _ = @import("tests/legacy36_selectors.zig");
+    _ = @import("tests/review36a.zig");
 }

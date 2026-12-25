@@ -162,6 +162,17 @@ pub fn decorationKeys(text_box: *const Box, first: bool, out: *[max_decorations]
             chain = chain and (b.flags.continues_line or (b.flags.anonymous and b.line != null));
         }
         if (stopsDecorations(b)) break;
+        // A block put out of inline boxes (CSS 2's 9.2.1.1) - a table
+        // too - takes their decorations, as Blink propagates them in its
+        // styles to an inline box's in-flow children (r36): measured by
+        // its lines' root inline box, as a block's are.
+        if (b.kind != .@"inline") {
+            var split = b.split_from;
+            while (split) |ib| : (split = ib.parent) {
+                if (ib.kind != .@"inline") break;
+                if (!ib.flags.anonymous) addKey(out, &n, .{ .box = ib, .style = ib.style, .font = if (root_style) |r| r.font else ib.style.font, .colour = colourOf(ib.style, ib.style.box.text_decoration_color) });
+            }
+        }
     }
     return n;
 }

@@ -205,6 +205,19 @@ pub const BORDER_AREA_REVISION = 43;
 /// `flex-line-count` (`css.Layout.flex_wrap_balance`, 1.43); one before
 /// ends its struct before them, and every flex line is filled greedily.
 pub const FLEX_BALANCE_REVISION = 43;
+/// The first css.library that reads Blink's `__qem` in a user agent's
+/// sheet and keeps which margins are quirky (`css.Layout.margin_quirk`,
+/// 1.44); one before ends its struct before it, and no margin is
+/// passed over.
+pub const MARGIN_QUIRK_REVISION = 44;
+/// The first css.library whose styles keep `-webkit-text-security`
+/// (`css.Text.text_security`, 1.44); one before ends its struct before
+/// it, and no text is masked.
+pub const TEXT_SECURITY_REVISION = 44;
+/// The first css.library whose styles keep `-webkit-box-reflect`
+/// (`css.Effects.box_reflect`, 1.44); one before ends its struct before
+/// it, and no box is reflected.
+pub const BOX_REFLECT_REVISION = 44;
 /// The first exec that tells how many cores it runs on (`CoreCount`).
 pub const EXEC_CORES_REVISION = 33;
 pub const DISKFONT_REVISION = 19;
@@ -299,6 +312,9 @@ pub const Held = struct {
     surface: rtg.Surface = .{},
     screen: html.Screen = .{},
     fetch: ?*const html.FetchHook = null,
+    /// How a picture of another origin is fetched in CORS mode
+    /// (`HPA_CorsFetch`, since 1.74).
+    cors_fetch: ?*const html.CorsFetchHook = null,
     /// The bytes of `data:` addresses fetched and not yet released,
     /// decoded here and not by the hook.
     decoded: [4]?[]u8 = @splat(null),
@@ -1760,6 +1776,27 @@ pub fn borderArea(h: *const Held) bool {
     return !(cb.version == css.CSS_VERSION and cb.revision < BORDER_AREA_REVISION);
 }
 
+/// Whether the styles of `h`'s css.library keep the quirky margins
+/// (`MARGIN_QUIRK_REVISION`).
+pub fn marginQuirk(h: *const Held) bool {
+    const cb = h.cb.lib();
+    return !(cb.version == css.CSS_VERSION and cb.revision < MARGIN_QUIRK_REVISION);
+}
+
+/// Whether the styles of `h`'s css.library keep `-webkit-text-security`
+/// (`TEXT_SECURITY_REVISION`).
+pub fn textSecurity(h: *const Held) bool {
+    const cb = h.cb.lib();
+    return !(cb.version == css.CSS_VERSION and cb.revision < TEXT_SECURITY_REVISION);
+}
+
+/// Whether the styles of `h`'s css.library keep `-webkit-box-reflect`
+/// (`BOX_REFLECT_REVISION`).
+pub fn boxReflect(h: *const Held) bool {
+    const cb = h.cb.lib();
+    return !(cb.version == css.CSS_VERSION and cb.revision < BOX_REFLECT_REVISION);
+}
+
 /// Whether the styles of `h`'s css.library keep `flex-wrap: balance`
 /// (`FLEX_BALANCE_REVISION`).
 pub fn flexBalance(h: *const Held) bool {
@@ -2721,6 +2758,86 @@ fn fetch(context: *anyopaque, address: []const u8, base: ?[]const u8) ?[]const u
     return bytes[0..length];
 }
 
+/// Whether `address`, read as `locate` reads it, is of another origin
+/// than the page: a scheme, host or port of its own - a file and a page
+/// on the web each of another; a `data:` address none. Apart from
+/// `openPicture`, whose frame does not hold its addresses.
+noinline fn crossOrigin(h: *Held, address: []const u8, base: ?[]const u8) bool {
+    if (engine.data.room(address) != null) return false;
+    var into: http.address.Location = .{};
+    if (!locate(h, address, base, &into)) return false;
+    const page = if (h.document.address) |a| mem.span(a) else "";
+    var own_room: [256]u8 = undefined;
+    var its_room: [256]u8 = undefined;
+    const own = originOf(page, &own_room);
+    const its = originOf(into.slice(), &its_room);
+    if (own == null and its == null) return false;
+    if (own == null or its == null) return true;
+    return !mem.eql(u8, own.?, its.?);
+}
+
+/// An address's origin as a browser writes it (`Origin:`): its scheme,
+/// `://` and host in small letters, the port where it is not the
+/// scheme's own, no user; null for a file's name and a `file:` address,
+/// whose origin a browser writes `null`, and one too long for `into`.
+fn originOf(address: []const u8, into: *[256]u8) ?[]const u8 {
+    const marker = mem.indexOf(u8, address, "://") orelse return null;
+    const scheme = address[0..marker];
+    if (std.ascii.eqlIgnoreCase(scheme, "file")) return null;
+    const from = marker + 3;
+    const end = mem.indexOfAnyPos(u8, address, from, "/?#") orelse address.len;
+    var host = address[from..end];
+    if (mem.lastIndexOfScalar(u8, host, '@')) |at| host = host[at + 1 ..];
+    var port: []const u8 = "";
+    if (mem.lastIndexOfScalar(u8, host, ':')) |colon| if (mem.indexOfScalarPos(u8, host, colon, ']') == null) {
+        port = host[colon + 1 ..];
+        host = host[0..colon];
+    };
+    const own_port = if (std.ascii.eqlIgnoreCase(scheme, "http") or std.ascii.eqlIgnoreCase(scheme, "ws")) "80" else if (std.ascii.eqlIgnoreCase(scheme, "https") or std.ascii.eqlIgnoreCase(scheme, "wss")) "443" else "";
+    if (mem.eql(u8, port, own_port)) port = "";
+    if (scheme.len + 3 + host.len + 1 + port.len > into.len) return null;
+    var at: usize = 0;
+    for (scheme) |b| {
+        into[at] = std.ascii.toLower(b);
+        at += 1;
+    }
+    @memcpy(into[at..][0..3], "://");
+    at += 3;
+    for (host) |b| {
+        into[at] = std.ascii.toLower(b);
+        at += 1;
+    }
+    if (port.len > 0) {
+        into[at] = ':';
+        @memcpy(into[at + 1 ..][0..port.len], port);
+        at += 1 + port.len;
+    }
+    return into[0..at];
+}
+
+/// The bytes at `address` of another origin, fetched in CORS mode
+/// through the program's hook (`HPA_CorsFetch`) with the page's origin;
+/// null without the hook, or where its server does not allow it.
+noinline fn fetchCors(h: *Held, address: []const u8, base: ?[]const u8) ?[]const u8 {
+    const hook = h.cors_fetch orelse return null;
+    var into: http.address.Location = .{};
+    if (!locate(h, address, base, &into)) return null;
+    var own_room: [256]u8 = undefined;
+    const own = originOf(if (h.document.address) |a| mem.span(a) else "", &own_room) orelse "null";
+    var origin: [257]u8 = undefined;
+    if (own.len >= origin.len) return null;
+    @memcpy(origin[0..own.len], own);
+    origin[own.len] = 0;
+    var length: usize = 0;
+    const bytes = hook.fetchCors(hook, into.name(), origin[0..own.len :0], &length) orelse return null;
+    return bytes[0..length];
+}
+
+fn releaseCors(h: *Held, bytes: []const u8) void {
+    const hook = h.cors_fetch orelse return;
+    hook.release(hook, bytes.ptr, bytes.len);
+}
+
 /// `address` read as `locate` reads it, into `room` with a NUL after it:
 /// the address a `<link>`'s sheet has, which its `url()`s are read
 /// against.
@@ -2793,6 +2910,9 @@ pub const Picture = struct {
     /// Its texts drawn as their glyphs' cells, at every size it is made
     /// at (svg.datatype 1.21's `PDTA_HitBoxes`, since 1.65).
     hit_boxes: bool = false,
+    /// Drawn as in a dark colour scheme, at every size it is made at
+    /// (svg.datatype 1.26's `PDTA_Dark`, since 1.74).
+    dark: bool = false,
 
     pub const View = struct { pixels: [*]const u8, pitch: u32, width: u32, height: u32 };
 
@@ -3023,11 +3143,13 @@ fn openPicture(context: *anyopaque, address: []const u8, base: ?[]const u8, size
     const h: *Held = @ptrCast(@alignCast(context));
     // Nothing fetched without datatypes.library to make it.
     _ = datatypesOf(h) orelse return null;
-    const bytes = fetch(context, address, base) orelse return null;
-    defer release(context, bytes);
+    // In CORS mode, one of another origin through the program's hook
+    // (since 1.74).
+    const cors = size.cors and crossOrigin(h, address, base);
+    const bytes = (if (cors) fetchCors(h, address, base) else fetch(context, address, base)) orelse return null;
+    defer if (cors) releaseCors(h, bytes) else release(context, bytes);
     if (bytes.len == 0) return null;
-    const hit_boxes = size.hit_boxes;
-    const picture = made(h, bytes, null, hit_boxes) orelse return null;
+    const picture = made(h, bytes, null, .{ .hit_boxes = size.hit_boxes, .dark = size.dark }) orelse return null;
     // A drawn picture's natural size and ratio are the class's to say
     // (svg.datatype 1.10's PDTA_NaturalWidth ...); a picture of pixels
     // has the file's, a CSS pixel for each of its own.
@@ -3079,15 +3201,20 @@ fn openPictureIn(context: *anyopaque, handle: *anyopaque, width: i32, height: i3
     const from: *Picture = @ptrCast(@alignCast(handle));
     const bytes = from.bytes orelse return null;
     if (width <= 0 or height <= 0) return null;
-    return made(h, bytes, .{ @as(u32, @intCast(width)) << 10, @as(u32, @intCast(height)) << 10 }, from.hit_boxes);
+    return made(h, bytes, .{ @as(u32, @intCast(width)) << 10, @as(u32, @intCast(height)) << 10 }, .{ .hit_boxes = from.hit_boxes, .dark = from.dark });
 }
+
+/// How `made` makes a picture: its texts as their glyphs' cells with
+/// `hit_boxes` (`PDTA_HitBoxes`, which a class that draws no text passes
+/// by), as in a dark colour scheme with `dark` (`PDTA_Dark`, which a
+/// class whose pictures have none passes by).
+const MadeAs = struct { hit_boxes: bool = false, dark: bool = false };
 
 /// The picture datatypes.library makes of a file's `bytes`, as a page's
 /// picture is made (`PDTA_AsImage`: an SVG file reads no file it names);
-/// drawn into a box `box` pixels, 16.16, where given; its texts as their
-/// glyphs' cells with `hit_boxes` (`PDTA_HitBoxes`, which a class that
-/// draws no text passes by); null where it cannot.
-fn made(h: *Held, bytes: []const u8, box: ?[2]u32, hit_boxes: bool) ?*Picture {
+/// drawn into a box `box` pixels, 16.16, where given; as `as` says; null
+/// where it cannot.
+fn made(h: *Held, bytes: []const u8, box: ?[2]u32, as: MadeAs) ?*Picture {
     const dt = datatypesOf(h) orelse return null;
     // datatypes.library copies the bytes as it makes the object.
     const made_tags = [_]utility.TagItem{
@@ -3098,7 +3225,8 @@ fn made(h: *Held, bytes: []const u8, box: ?[2]u32, hit_boxes: bool) ?*Picture {
         .{ .tag = pic.PDTA_AsImage, .data = 1 },
         if (box) |b| .{ .tag = pic.PDTA_ViewportWidth, .data = b[0] } else .{ .tag = utility.TAG_IGNORE, .data = 0 },
         if (box) |b| .{ .tag = pic.PDTA_ViewportHeight, .data = b[1] } else .{ .tag = utility.TAG_IGNORE, .data = 0 },
-        .{ .tag = if (hit_boxes) pic.PDTA_HitBoxes else utility.TAG_IGNORE, .data = 1 },
+        .{ .tag = if (as.hit_boxes) pic.PDTA_HitBoxes else utility.TAG_IGNORE, .data = 1 },
+        .{ .tag = if (as.dark) pic.PDTA_Dark else utility.TAG_IGNORE, .data = 1 },
         .{},
     };
     const object = dt.NewDTObjectA(null, &made_tags) orelse return null;
@@ -3126,7 +3254,8 @@ fn made(h: *Held, bytes: []const u8, box: ?[2]u32, hit_boxes: bool) ?*Picture {
             .width = kept.width,
             .height = kept.height,
             .orientation = if (orientation >= 1 and orientation <= 8) @intCast(orientation) else 1,
-            .hit_boxes = hit_boxes,
+            .hit_boxes = as.hit_boxes,
+            .dark = as.dark,
         };
         break :made p;
     } orelse {

@@ -123,6 +123,8 @@ test {
     _ = @import("tests/columns_pinned.zig");
     _ = @import("tests/columns_r32.zig");
     _ = @import("tests/fragmentation_r33.zig");
+    _ = @import("tests/fragmentation_r36.zig");
+    _ = @import("tests/fragmentation_r36c.zig");
     _ = @import("tests/review33a.zig");
     _ = @import("tests/review33b.zig");
     _ = @import("tests/review33c.zig");
@@ -169,6 +171,11 @@ test {
     _ = @import("tests/review35f.zig");
     _ = @import("tests/review35g.zig");
     _ = @import("tests/review35h.zig");
+    _ = @import("tests/margin_quirk.zig");
+    _ = @import("tests/textfx_r36.zig");
+    _ = @import("tests/review36a.zig");
+    _ = @import("tests/review36b.zig");
+    _ = @import("tests/review36d.zig");
     _ = @import("tests/text_column_around.zig");
     _ = @import("tests/justify_order.zig");
     _ = @import("tests/justify_hyphen.zig");

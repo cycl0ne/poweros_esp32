@@ -685,7 +685,10 @@ const Parser = struct {
             .sign => if (given.len != 1) return null else Type.number,
             .progress => progress: {
                 if (given.len != 3) return null;
-                _ = consistent(given, p.context.want.base) orelse return null;
+                const t = consistent(given, p.context.want.base) orelse return null;
+                // Of a number, a percentage or one dimension: Chrome 159
+                // takes no `10px * 10px` (1.44).
+                if (!t.isUnitless() and t.single() == null) return null;
                 break :progress Type.number;
             },
             else => return null,

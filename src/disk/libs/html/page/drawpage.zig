@@ -1011,7 +1011,7 @@ fn openGroup(h: *_page.Held, gb: *GraphicsBase, part: Part, index: usize, item: 
         return;
     };
     // What is under it, filtered, the first it shows.
-    if (w.surface) |under| @call(.never_inline, backdropUnder, .{ e, h, g, layer, under, w.current, w.ox, w.oy, left, top, source });
+    if (w.surface) |under| @call(.never_inline, backdropUnder, .{ e, h, g, layer, under, w.current, w.ox, w.oy, left, top, source, open[0..groups.count] });
     open[groups.count] = .{ .rp = w.to, .surface = w.surface, .x = w.ox, .y = w.oy, .current = w.current, .cull = w.cull, .layer = layer, .layer_rp = layer_rp, .left = place.corner[0] - w.ox, .top = place.corner[1] - w.oy, .source = source, .effect = item.effect, .kept = if (keep) @intCast(index) else null, .zoom = w.zoom, .pre = place.pre, .raster = plan.r, .at = if (plan.zoomed()) plan.at() else null };
     groups.count += 1;
     if (depth_of) |sp| planes3d.open(groups.count - 1, sp, left, top);
@@ -1499,17 +1499,24 @@ const Depth = fx.Depth(Layer);
 /// What is under group `g` - its corner at (`left`, `top`) of the page,
 /// drawn from (`ox`, `oy`) within `current`, `source` of it on `layer` -
 /// filtered by its `backdrop-filter` onto the layer, the first it shows:
-/// as `drawPart` opens the group, apart from its frame (1.61).
-fn backdropUnder(e: *Effects, h: *_page.Held, g: fx.Group, layer: Layer, under: *rtg.Surface, current: graphics.Rect, ox: i32, oy: i32, left: i32, top: i32, source: fx.Span) void {
+/// as `drawPart` opens the group, apart from its frame (1.61). Past the
+/// groups it is in that only cut what they hold to a rounded box (`fx.
+/// passesBackdrop`, since 1.74) - `opens` those open -, as Chrome reads it.
+fn backdropUnder(e: *Effects, h: *_page.Held, g: fx.Group, layer: Layer, under: *rtg.Surface, current: graphics.Rect, ox: i32, oy: i32, left: i32, top: i32, source: fx.Span, opens: []const Open) void {
     // Under a plane with depth by vector.library 1.7, else under its 2D
     // part.
     const g_seen = asDrawn(e, g);
     const span = fx.backdropSpan(g_seen) orelse return;
+    // Read within its border box past the clips it is in - what is
+    // under them drawn on the same pixels -, as Chrome reads it
+    // (backdrop-filter-edge-behavior, since 1.74): cut by the pixels
+    // drawn on alone.
+    _ = current;
     const b = graphics.Rect{
-        .min_x = @max(current.min_x, ox + left + span[0]),
-        .min_y = @max(current.min_y, oy + top + span[1]),
-        .max_x = @min(current.max_x, ox + left + span[2]),
-        .max_y = @min(current.max_y, oy + top + span[3]),
+        .min_x = @max(0, ox + left + span[0]),
+        .min_y = @max(0, oy + top + span[1]),
+        .max_x = @min(@as(i32, @intCast(under.width)), ox + left + span[2]),
+        .max_y = @min(@as(i32, @intCast(under.height)), oy + top + span[3]),
     };
     if (b.max_x <= b.min_x or b.max_y <= b.min_y) return;
     const path = e.pathOf() orelse return;
@@ -1519,10 +1526,48 @@ fn backdropUnder(e: *Effects, h: *_page.Held, g: fx.Group, layer: Layer, under: 
     const down = b.max_y - b.min_y;
     const copy = Layer.make(e, @intCast(across + 2 * spread), @intCast(down + 2 * spread)) orelse return;
     defer copy.free(e);
-    copyPixels(copy.surface, @intCast(spread), @intCast(spread), under, b);
+    if (!passedUnder(e, h, copy, path, opens, .{ b.min_x - spread, b.min_y - spread }))
+        copyPixels(copy.surface, @intCast(spread), @intCast(spread), under, b);
     const pens: [*]graphics.Pen = @ptrCast(@alignCast(copy.surface.pixels.?));
     fx.mirrorEdges(pens, copy.surface.width, copy.surface.height, copy.surface.pitch, .{ spread, spread, spread + across, spread + down });
     fx.drawBackdrop(e.vb, copy.canvas, layer.canvas, path, &h.page.fx, g_seen, pens, copy.surface.width, copy.surface.height, copy.surface.pitch, @floatFromInt(b.min_x - spread - (ox + left)), @floatFromInt(b.min_y - spread - (oy + top)), @floatFromInt(source[0]), @floatFromInt(source[1]));
+}
+
+/// What is under a backdrop past the groups open (`opens`) that pass it
+/// (`fx.passesBackdrop`) laid onto `copy`, whose pen (0, 0) is at
+/// `corner` of the layer drawn on now: what the outermost is laid on,
+/// each one's layer over it. False, nothing laid, where none passes it.
+fn passedUnder(e: *Effects, h: *_page.Held, copy: Layer, path: *vector.Path, opens: []const Open, corner: [2]i32) bool {
+    const effects = h.page.fx.effects.items();
+    var low = opens.len;
+    while (low > 0) : (low -= 1) {
+        const o = &opens[low - 1];
+        const og = effects[o.effect].group;
+        if (o.bare) {
+            if (og.backdrop_root) break;
+            continue;
+        }
+        if (o.zoom != null or o.pre != null or o.at != null or o.raster != 1 or o.kept != null or !fx.passesBackdrop(og)) break;
+    }
+    if (low == opens.len) return false;
+    const base = opens[low].surface orelse return false;
+    // Where a pixel of the layer drawn on now is on each one down to
+    // what the outermost is laid on.
+    var off = [2]i32{ 0, 0 };
+    for (opens[low..]) |*o| {
+        if (o.bare) continue;
+        off[0] += o.left + o.source[0] + o.x;
+        off[1] += o.top + o.source[1] + o.y;
+    }
+    fx.layUnder(e.vb, copy.canvas, path, @ptrCast(@alignCast(base.pixels orelse return false)), base.width, base.height, base.pitch, @floatFromInt(-off[0] - corner[0]), @floatFromInt(-off[1] - corner[1]));
+    for (opens[low..]) |*o| {
+        if (o.bare) continue;
+        off[0] -= o.left + o.source[0] + o.x;
+        off[1] -= o.top + o.source[1] + o.y;
+        const s = o.layer.surface;
+        fx.layUnder(e.vb, copy.canvas, path, @ptrCast(@alignCast(s.pixels orelse continue)), s.width, s.height, s.pitch, @floatFromInt(-off[0] - corner[0]), @floatFromInt(-off[1] - corner[1]));
+    }
+    return true;
 }
 
 /// The planes of the context whose first is `first` - closed with `root`

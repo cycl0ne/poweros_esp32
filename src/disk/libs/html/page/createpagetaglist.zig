@@ -48,6 +48,9 @@ const Held = _page.Held;
 ///   - `HPA_CaptionSettings` - a `*const html.CaptionSettingsHook`: how
 ///     the program opens the user's settings of captions (none). Since
 ///     1.65.
+///   - `HPA_CorsFetch` - a `*const html.CorsFetchHook`: how a picture of
+///     another origin is fetched in CORS mode - a `shape-outside` image
+///     - (none: such a picture is not had). Since 1.74.
 ///
 /// RESULT:
 /// The page, not yet laid out; null without the memory, or without
@@ -230,6 +233,7 @@ pub fn CreatePageTagList(hb: *HTMLBase, document: *html.Document, tags: ?[*]cons
         html.HPA_PictureInPicture => h.pip_hook = if (t.data != 0) @ptrFromInt(t.data) else null,
         html.HPA_Download => h.download_hook = if (t.data != 0) @ptrFromInt(t.data) else null,
         html.HPA_CaptionSettings => h.captions_hook = if (t.data != 0) @ptrFromInt(t.data) else null,
+        html.HPA_CorsFetch => h.cors_fetch = if (t.data != 0) @ptrFromInt(t.data) else null,
         else => {},
     };
     if (!_page.openLibraries(h)) {
@@ -315,6 +319,12 @@ pub fn CreatePageTagList(hb: *HTMLBase, document: *html.Document, tags: ?[*]cons
         .border_area = _page.borderArea(h),
         // `flex-wrap: balance` where css.library keeps it (since 1.73).
         .flex_balance = _page.flexBalance(h),
+        // The quirky margins where css.library keeps them (since 1.74).
+        .margin_quirk = _page.marginQuirk(h),
+        // `-webkit-text-security` and `-webkit-box-reflect` where
+        // css.library keeps them (since 1.74).
+        .text_security = _page.textSecurity(h),
+        .box_reflect = _page.boxReflect(h),
     }) catch {
         undo(h);
         return null;

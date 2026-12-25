@@ -2112,10 +2112,14 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
                             failed = true;
                             continue;
                         };
-                        if (filter_.build(p, filter, &setup.?, built)) made = true else failed = true;
+                        if (filter_.build(p, filter, &setup.?, built)) {
+                            made = true;
+                            setup.?.tainted = built.taintedResult();
+                        } else failed = true;
                     },
                     .function => |function| {
                         if (filter_.buildFunction(function, &setup.?, built)) made = true;
+                        setup.?.tainted = setup.?.tainted or function.tainted;
                     },
                 }
             }
@@ -2129,7 +2133,7 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
         fn runFilters(p: *P, node: u32, space: Matrix, style: *const Style, viewport: [2]f32) void {
             const built = p.filterRoom() orelse return;
             defer p.freeFilterRoom(built);
-            const setup = p.setupOf(node, space, style, viewport);
+            var setup = p.setupOf(node, space, style, viewport);
             var entries = filter_.Entries.of(style.filter);
             while (entries.next()) |entry| {
                 const mark = p.picture_count;
@@ -2139,6 +2143,13 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
                     .function => |function| filter_.buildFunction(function, &setup, built),
                 };
                 if (made) _ = p.vb.FilterLayer(p.canvas, &built.primitives, built.count, &built.pixels);
+                // What the next filter reads tainted, as Chrome has it.
+                switch (entry) {
+                    .url => if (made) {
+                        setup.tainted = built.taintedResult();
+                    },
+                    .function => |function| setup.tainted = setup.tainted or function.tainted,
+                }
             }
         }
 
@@ -2264,6 +2275,19 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
             var colour = values.fromComputed(computed.shape.flood_color, values.fromComputed(computed.text.color, .{}));
             colour.a *= values.clamp01(computed.shape.flood_opacity);
             return colour;
+        }
+
+        /// Whether its `flood-color` or its `lighting-color` is made
+        /// from `currentcolor`, at any depth: what it makes is tainted
+        /// (since 1.26).
+        pub fn floodTaintedAt(p: *P, node: u32) bool {
+            const computed = p.table.get(node) orelse return false;
+            return computed.shape.flood_color.current or computed.shape.flood_color.via_current;
+        }
+
+        pub fn lightingTaintedAt(p: *P, node: u32) bool {
+            const computed = p.table.get(node) orelse return false;
+            return computed.shape.lighting_color.current or computed.shape.lighting_color.via_current;
         }
 
         pub fn lightingAt(p: *P, node: u32) Colour {

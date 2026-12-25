@@ -128,6 +128,10 @@ pub const Context = struct {
     /// `-webkit-` `text-align` it is given or inherits is `start` there,
     /// as Blink's style adjuster has it (1.26).
     html_table: bool = false,
+    /// The HTML body's style in quirks mode, where it is styled: what a
+    /// user agent's `color: -internal-quirk-inherit` is (r36, the
+    /// Quirks standard's 3.6, Blink's `TextLinkColors::TextColor`).
+    body: ?*const css.Style = null,
     /// The parent's effective zoom: its `zoom` times its parent's, on up
     /// to the root (1.33, `zoom.zig`). `parent` is its style unzoomed -
     /// its lengths divided by it -, and the element's values are worked
@@ -1036,7 +1040,10 @@ fn sideHandler(comptime group: Group, comptime name: []const u8, comptime index:
         fn f(b: *Builder, s: Source) Error!void {
             const target = &@field(@field(b, @tagName(group)), name)[index];
             switch (kind) {
-                .size => target.* = try sizeValue(b, s),
+                .size => {
+                    target.* = try sizeValue(b, s);
+                    if (group == .edges and comptime std.mem.eql(u8, name, "margin")) marginQuirk(b, s, index);
+                },
                 .lp => target.* = try lengthPercentageOf(b, s),
                 .width => target.* = try borderWidth(b, s),
                 .style => if (firstKeyword(s)) |w| {
@@ -1047,6 +1054,24 @@ fn sideHandler(comptime group: Group, comptime name: []const u8, comptime index:
             }
         }
     }.f);
+}
+
+/// A margin's quirk (1.44, `css.MarginQuirk`): whether the user agent's
+/// sheet gave the margin in Blink's `__qem`, kept for the block-start or
+/// block-end side the physical side `index` is in the element's writing
+/// mode.
+fn marginQuirk(b: *Builder, s: Source, index: usize) void {
+    var quirky = false;
+    for (s.matches) |m| {
+        if (m.role == .leaf and m.node.kind == .basic and !m.is_calc and token(s, m).flags.quirky) quirky = true;
+    }
+    const start: usize, const end: usize = switch (b.text.writing_mode) {
+        .horizontal_tb => .{ 0, 2 },
+        .vertical_rl, .sideways_rl => .{ 1, 3 },
+        .vertical_lr, .sideways_lr => .{ 3, 1 },
+    };
+    if (index == start) b.layout.margin_quirk.block_start = quirky;
+    if (index == end) b.layout.margin_quirk.block_end = quirky;
 }
 
 /// `scroll-padding-top` and its kin: the side's length, and its flag of
@@ -1132,6 +1157,7 @@ const slot_table = [_]struct { []const u8, Slot }{
     // CSS Text 4's and 5's (1.43).
     .{ "text-autospace", keywordInto(.text, "text_autospace") },
     .{ "text-fit", field(.text, "text_fit", textFit) },
+    .{ "-webkit-text-security", keywordInto(.text, "text_security") },
     // Lists.
     .{ "list-style-type", field(.list, "list_style_type", listStyleType) },
     .{ "list-style-position", keywordInto(.list, "list_style_position") },
@@ -1351,6 +1377,7 @@ const slot_table = [_]struct { []const u8, Slot }{
     .{ "backface-visibility", keywordInto(.effects, "backface_visibility") },
     .{ "clip", field(.effects, "clip", effects.clipRect) },
     .{ "border-shape", field(.effects, "border_shape", effects.borderShape) },
+    .{ "-webkit-box-reflect", field(.effects, "box_reflect", effects.boxReflect) },
     // The grid group (1.10).
     .{ "grid-template-columns", field(.grid, "template_columns", grid.templateColumns) },
     .{ "grid-template-rows", field(.grid, "template_rows", grid.templateRows) },
@@ -1968,7 +1995,9 @@ fn colourProperty(b: *Builder, s: Source) Error!void {
     const m = s.matches[0];
     const t = token(s, m);
     if (t.kind == .ident and std.ascii.eqlIgnoreCase(s.values.string(t.value), "currentcolor")) {
-        b.text.color = if (b.context.parent) |p| p.text.color else initial.text.color;
+        // A user agent's `-internal-quirk-inherit`: the body's (r36).
+        const from = if (t.flags.quirky) b.context.body else b.context.parent;
+        b.text.color = if (from) |p| p.text.color else initial.text.color;
         b.text.color.current = false;
         return;
     }
@@ -4984,7 +5013,10 @@ test "UI values computed (1.11): fields, the caret, the pointer and scrolling" {
     try testing.expect(!b.ui.caret_color_auto and b.ui.caret_color.current);
     try testing.expect(!b.ui.caret_text_auto);
     try testing.expectEqual(@as(u32, 0xFF0000FF), b.ui.caret_text.argb);
-    try applyText(&b, "caret", "block manual");
+    // No `caret` shorthand since 1.44: Chrome 159 reads none.
+    try applyText(&b, "caret-shape", "block");
+    try applyText(&b, "caret-animation", "manual");
+    try applyText(&b, "caret-color", "auto");
     try testing.expectEqual(css.CaretShape.block, b.ui.caret_shape);
     try testing.expectEqual(css.CaretAnimation.manual, b.ui.caret_animation);
     try testing.expect(b.ui.caret_color_auto);

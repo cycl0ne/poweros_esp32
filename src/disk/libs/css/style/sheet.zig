@@ -467,6 +467,30 @@ pub const Sheet = struct {
 
 // --- reading --------------------------------------------------------------------------
 
+/// Blink's `__qem` in a user agent's sheet (1.44): an em, the margin it
+/// is of a quirky one (`tokens.Flags.quirky`); nowhere else a unit. And
+/// its `-internal-quirk-inherit` (r36), a `color` as the body's: read
+/// as `currentcolor` (its name the pool's) with the same flag.
+fn quirkyEms(m: Memory, values: *syntax.Values) Error!void {
+    var current: ?syntax.Text = null;
+    for (values.list.items()) |*v| {
+        if (v.kind == .ident and std.ascii.eqlIgnoreCase(values.string(v.value), "-internal-quirk-inherit")) {
+            if (current == null) {
+                current = .{ .start = @intCast(values.text.len + values.pool.len), .len = "currentcolor".len };
+                if (!values.pool.appendSlice(m, "currentcolor")) return error.OutOfMemory;
+            }
+            v.flags.quirky = true;
+            v.value = current.?;
+            continue;
+        }
+        if (v.kind != .dimension or v.value.len != 5) continue;
+        if (!std.mem.eql(u8, values.string(v.value), "__qem")) continue;
+        v.flags.quirky = true;
+        v.value.start += 3;
+        v.value.len = 2;
+    }
+}
+
 /// A sheet's bytes read. What it cannot read it passes over; it fails
 /// only for memory.
 pub fn parse(m: Memory, bytes: []const u8, options: Options) Error!*Sheet {
@@ -479,6 +503,7 @@ pub fn parse(m: Memory, bytes: []const u8, options: Options) Error!*Sheet {
     const decoded = try input.decode(m, bytes, .{ .protocol = options.charset, .environment = options.document_charset });
     sheet.declared.text = decoded.text;
     sheet.declared.values = try syntax.read(m, decoded.text, .{});
+    if (options.origin == .user_agent) try quirkyEms(m, &sheet.declared.values);
     if (options.address) |address| {
         sheet.address = m.alloc(u8, address.len) orelse return error.OutOfMemory;
         @memcpy(sheet.address, address);

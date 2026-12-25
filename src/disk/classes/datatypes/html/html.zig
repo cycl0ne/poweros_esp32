@@ -337,8 +337,8 @@ const TagItem = utility.TagItem;
 pub const Library = gadgets.ClassLibrary(.{
     .name = hdc.HTMLDTCLASS,
     .version = 2,
-    .revision = 23,
-    .date = "15.12.2026",
+    .revision = 24,
+    .date = "25.12.2026",
     .super = dtc.DATATYPESCLASS,
     .opens = &.{ datatypes.DATATYPESNAME, html.HTMLNAME, iffparse.IFFPARSENAME, dos.DOSNAME },
     .Instance = Data,
@@ -868,6 +868,9 @@ fn make(base: *Base, cl: *Class, o: *Object, dl: *DosBase, given: ?[*]const TagI
         pageTag(given, html.HPA_PictureInPicture),
         pageTag(given, html.HPA_Download),
         pageTag(given, html.HPA_CaptionSettings),
+        // How a picture of another origin is fetched in CORS mode - a
+        // `shape-outside` image -, passed on as given (html.library 1.74).
+        pageTag(given, html.HPA_CorsFetch),
         .{},
     };
     own.page = hb.CreatePageTagList(document, &page_tags) orelse return datatypes.DTERROR_NOT_ENOUGH_DATA;

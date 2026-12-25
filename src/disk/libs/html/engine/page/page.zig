@@ -213,6 +213,20 @@ pub const Options = struct {
     /// whose `css.Layout` ends before them: every flex line is filled
     /// greedily.
     flex_balance: bool = true,
+    /// Whether the styles keep the user agent's quirky margins
+    /// (`css.Layout.margin_quirk`, css.library 1.44 and later, since
+    /// 1.74); false for an older one, which reads no `__qem`: no margin
+    /// is passed over.
+    margin_quirk: bool = true,
+    /// Whether the styles keep `-webkit-text-security` (`css.Text.
+    /// text_security`, css.library 1.44 and later, since 1.74); false for
+    /// an older one, whose `css.Text` ends before it: no text is masked.
+    text_security: bool = true,
+    /// Whether the styles keep `-webkit-box-reflect` (`css.Effects.
+    /// box_reflect`, css.library 1.44 and later, since 1.74); false for
+    /// an older one, whose `css.Effects` ends before it: no box is
+    /// reflected.
+    box_reflect: bool = true,
 };
 
 /// What a state given an element did to what is drawn (`setState`):
@@ -465,7 +479,7 @@ pub const Page = struct {
             .forms = forms_mod.Forms.init(memory),
         };
         page.forms.patterns = options.patterns;
-        page.layout = .{ .memory = memory, .pool = &page.results, .fonts = options.fonts, .unicode_base = options.unicode_base, .styler = options.styler, .hyphenation = options.hyphenation, .text_justify = options.text_justify, .text_box = options.text_box, .baseline_source = options.baseline_source, .initial_letter = options.initial_letter, .anchors = options.anchors, .clip_rect = options.clip_rect, .gaps = options.gaps, .margin_trim = options.margin_trim, .corner_shape = options.corner_shape, .decoration_inset = options.decoration_inset, .text_autospace = options.text_autospace, .text_fit = options.text_fit, .border_shape = options.border_shape, .border_area = options.border_area, .flex_balance = options.flex_balance, .quirks = document.quirks == sdk_html.HTMLQ_QUIRKS, .line_quirks = document.quirks != sdk_html.HTMLQ_NONE, .abort = &page.abort };
+        page.layout = .{ .memory = memory, .pool = &page.results, .fonts = options.fonts, .unicode_base = options.unicode_base, .styler = options.styler, .hyphenation = options.hyphenation, .text_justify = options.text_justify, .text_box = options.text_box, .baseline_source = options.baseline_source, .initial_letter = options.initial_letter, .anchors = options.anchors, .clip_rect = options.clip_rect, .gaps = options.gaps, .margin_trim = options.margin_trim, .corner_shape = options.corner_shape, .decoration_inset = options.decoration_inset, .text_autospace = options.text_autospace, .text_fit = options.text_fit, .border_shape = options.border_shape, .border_area = options.border_area, .flex_balance = options.flex_balance, .margin_quirk = options.margin_quirk, .text_security = options.text_security, .box_reflect = options.box_reflect, .quirks = document.quirks == sdk_html.HTMLQ_QUIRKS, .line_quirks = document.quirks != sdk_html.HTMLQ_NONE, .abort = &page.abort };
         page.layout.pictures = &page.pictures;
         errdefer page.destroy();
         try page.readSheets();
@@ -540,7 +554,12 @@ pub const Page = struct {
             try page.addSheet(look.mathml, .user_agent, null, null, 0);
             page.mathml_sheet = true;
         }
-        if (page.document.quirks == sdk_html.HTMLQ_QUIRKS) try page.addSheet(look.quirks, .user_agent, null, null, 0);
+        if (page.document.quirks == sdk_html.HTMLQ_QUIRKS) {
+            try page.addSheet(look.quirks, .user_agent, null, null, 0);
+            // Blink's quirky margins (since 1.74), where css.library
+            // reads them.
+            if (page.options.margin_quirk) try page.addSheet(look.margin_quirks, .user_agent, null, null, 0);
+        }
         const top = page.document.node;
         var sheet_text: List(u8) = .{};
         defer sheet_text.deinit(page.memory);
@@ -726,6 +745,7 @@ pub const Page = struct {
         defer b.deinit();
         b.abort = &page.abort;
         b.initial_letter = page.options.initial_letter;
+        b.box_reflect = page.options.box_reflect;
         b.anchors = page.options.anchors;
         b.media = &page.media;
         b.describer.media = &page.media;

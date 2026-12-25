@@ -172,8 +172,12 @@ const system_names = std.StaticStringMapWithEql(System, std.static_string_map.eq
     .{ "mark", .mark },                      .{ "marktext", .mark_text },
     .{ "selecteditem", .selected_item },     .{ "selecteditemtext", .selected_item_text },
     .{ "visitedtext", .visited_text },
+    // Blink's link colours, as Chrome 159 still reads them (r36): no
+    // link is visited here.
+          .{ "-webkit-link", .link_text },
+    .{ "-webkit-activelink", .active_text },
     // The deprecated ones, as CSS Color 4 maps them.
-          .{ "activeborder", .button_border },
+    .{ "activeborder", .button_border },
     .{ "activecaption", .canvas },           .{ "appworkspace", .canvas },
     .{ "background", .canvas },              .{ "buttonhighlight", .button_face },
     .{ "buttonshadow", .button_face },       .{ "captiontext", .canvas_text },
@@ -248,8 +252,8 @@ pub fn isColourFunction(name: []const u8) bool {
 }
 
 const function_names = [_][]const u8{
-    "rgb",   "rgba",        "hsl",        "hsla",      "hwb",            "lab",   "lch", "oklab", "oklch",
-    "color", "device-cmyk", "light-dark", "color-mix", "contrast-color", "alpha",
+    "rgb",   "rgba",       "hsl",       "hsla",           "hwb",   "lab", "lch", "oklab", "oklch",
+    "color", "light-dark", "color-mix", "contrast-color", "alpha",
 };
 
 /// What `currentcolor` is to a colour (1.29).
@@ -484,14 +488,13 @@ const Reader = struct {
     /// colour in another, and calls them from this one place: a call
     /// for each would give each its own room for the colour it answers.
     const functions = [_]struct { []const u8, *const fn (r: *Reader, index: u32) Error!?Colour }{
-        .{ "rgb", rgbFunction },        .{ "rgba", rgbFunction },
-        .{ "hsl", hsl },                .{ "hsla", hsl },
-        .{ "hwb", hwb },                .{ "lab", lab },
-        .{ "lch", lch },                .{ "oklab", oklab },
-        .{ "oklch", oklch },            .{ "color", colorFunction },
-        .{ "device-cmyk", deviceCmyk }, .{ "light-dark", lightDark },
-        .{ "color-mix", colorMix },     .{ "contrast-color", contrastColor },
-        .{ "alpha", alphaFunction },
+        .{ "rgb", rgbFunction },              .{ "rgba", rgbFunction },
+        .{ "hsl", hsl },                      .{ "hsla", hsl },
+        .{ "hwb", hwb },                      .{ "lab", lab },
+        .{ "lch", lch },                      .{ "oklab", oklab },
+        .{ "oklch", oklch },                  .{ "color", colorFunction },
+        .{ "light-dark", lightDark },         .{ "color-mix", colorMix },
+        .{ "contrast-color", contrastColor }, .{ "alpha", alphaFunction },
     };
 
     fn hsl(r: *Reader, index: u32) Error!?Colour {
@@ -805,11 +808,10 @@ const Reader = struct {
         const name = r.values.string(name_text);
         cursor.skip();
         var colour = Colour{};
-        if (syntax.isCustomName(name)) {
-            if (relative) return null;
-            colour.space = .custom;
-            colour.profile = name_text;
-        } else colour.space = predefined.get(name) orelse return null;
+        // A space of `@color-profile`'s not: Chrome 159 reads none
+        // (1.44).
+        if (syntax.isCustomName(name)) return null;
+        colour.space = predefined.get(name) orelse return null;
         const xyz = colour.space == .xyz_d50 or colour.space == .xyz_d65;
         var channels = Channels{ .names = if (xyz) &.{ "x", "y", "z", "alpha" } else &.{ "r", "g", "b", "alpha" } };
         if (relative) {
@@ -1766,7 +1768,6 @@ test "colours on the screen" {
     try expectArgb("lab(100 0 0)", 0xFFFFFFFF);
     try expectArgb("oklch(62.796% 0.25768 29.2339)", 0xFFFF0000);
     try expectArgb("color(srgb-linear 0.2159 0.2159 0.2159)", 0xFF808080);
-    try expectArgb("device-cmyk(0 0 0 1)", 0xFF000000);
     try expectArgb("Canvas", 0xFFFFFFFF);
 }
 
@@ -1801,8 +1802,8 @@ test "what currentcolor is to a colour (1.29): itself, light-dark()'s branch for
     , .{});
     defer values.deinit(test_memory);
     const expected = [_][2]Current{
-        .{ .itself, .itself }, .{ .none, .none },     .{ .itself, .none },  .{ .none, .itself },
-        .{ .within, .within }, .{ .within, .within }, .{ .none, .within },  .{ .within, .within },
+        .{ .itself, .itself }, .{ .none, .none },     .{ .itself, .none }, .{ .none, .itself },
+        .{ .within, .within }, .{ .within, .within }, .{ .none, .within }, .{ .within, .within },
         .{ .itself, .none },   .{ .none, .none },
     };
     var cursor = syntax.Cursor.of(&values, values.all());

@@ -84,7 +84,11 @@
 //! rest of its pictures. The object that takes its place is refused
 //! nothing meanwhile (since 1.16): it is laid out on a process of its
 //! own, which may ask for its films, sounds and pictures before the old
-//! one is gone, and a page has what it names fetched once.
+//! one is gone, and a page has what it names fetched once. A picture
+//! of another origin a page fetches in CORS mode - a `shape-outside`
+//! image - is fetched through a hook of its own (html.library 1.74's
+//! `HPA_CorsFetch`, since 1.20): sent with the page's origin, and had
+//! only where its server allows that origin, as Chrome has it.
 //!
 //! **A page's films in a window of their own, and saved** (since 1.17,
 //! with html.library 1.65 and html.datatype 2.22; films.zig). The
@@ -171,10 +175,10 @@ const TagItem = utility.TagItem;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "MultiView";
-const VERSION = "1.19";
+const VERSION = "1.20";
 /// What the program calls itself to a server on the web.
 const USER_AGENT = "PowerOS-" ++ COMMAND_NAME ++ "/" ++ VERSION;
-const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (15.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (25.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 /// What the screen's bar says while one of its windows is active.
 const SCREEN_TITLE = COMMAND_NAME ++ " " ++ VERSION;
@@ -510,6 +514,8 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     session.dl = dl;
     session.task = sys.FindTask(null);
     for (&session.hooks) |*hook| hook.* = .{ .fetch = fetchNamed, .release = releaseNamed, .data = session };
+    session.cors_hook = .{ .fetchCors = fetchCorsNamed, .release = releaseCorsNamed, .data = session };
+    session.ub = ub;
     session.fetchFor(true);
     // Closed once the window, and every page with it, is gone.
     session.films.begin(sys, dl, ib, al, screen);
@@ -574,6 +580,8 @@ fn makeObject(dl: *DosBase, dt: *DataTypesBase, session: *Session, name: [*:0]co
         films[0],
         films[1],
         captions.tag(&session.caption_settings),
+        // A picture of another origin fetched in CORS mode (since 1.20).
+        .{ .tag = sdk.html.HPA_CorsFetch, .data = @intFromPtr(&session.cors_hook) },
         .{ .tag = dtc.DTA_SourceType, .data = source },
         .{ .tag = if (whole) dtc.DTA_SourceAddress else utility.TAG_IGNORE, .data = @intFromPtr(session.address.name()) },
         .{ .tag = dtc.DTA_FetchHook, .data = @intFromPtr(session.hookFor()) },
@@ -605,6 +613,7 @@ fn memoryObject(dt: *DataTypesBase, session: *Session, bytes: []const u8, name: 
         films[0],
         films[1],
         captions.tag(&session.caption_settings),
+        .{ .tag = sdk.html.HPA_CorsFetch, .data = @intFromPtr(&session.cors_hook) },
         .{ .tag = dtc.DTA_SourceType, .data = dtc.DTST_MEMORY },
         .{ .tag = dtc.DTA_Handle, .data = @intFromPtr(bytes.ptr) },
         .{ .tag = dtc.DTA_SourceSize, .data = bytes.len },
@@ -693,6 +702,11 @@ const Session = struct {
     films: films_mod.Films,
     /// What opens the user's settings of captions (since 1.18).
     caption_settings: sdk.html.CaptionSettingsHook,
+    /// How a page fetches a picture of another origin in CORS mode
+    /// (since 1.20).
+    cors_hook: sdk.html.CorsFetchHook,
+    /// What a CORS fetch's redirects are read with.
+    ub: ?*UtilityBase = null,
 
     /// What objects ask for fetched, or no longer.
     fn fetchFor(session: *Session, on: bool) void {
@@ -1456,6 +1470,36 @@ fn fetchNamed(hook: *const dtc.FetchHook, address: [*:0]const u8, length: *usize
         return bytes.ptr;
     }
     return readFile(session.sys, session.dl, address, length);
+}
+
+/// A picture of another origin a page fetches in CORS mode
+/// (`HPA_CorsFetch`): fetched from the web as `fetchNamed` fetches it,
+/// with the page's `origin`, had only where its server allows that;
+/// null for a file, and once the object's window is to go.
+fn fetchCorsNamed(hook: *const sdk.html.CorsFetchHook, address: [*:0]const u8, origin: [*:0]const u8, length: *usize) callconv(.c) ?[*]const u8 {
+    const session: *Session = @ptrCast(@alignCast(hook.data.?));
+    if (!@atomicLoad(bool, &session.fetching, .acquire)) return null;
+    const named = std.mem.span(address);
+    if (!links.isWeb(named)) return null;
+    var where: links.Location = .{};
+    if (!where.take(named)) return null;
+    const from = std.mem.span(origin);
+    const bytes = if (session.sys.FindTask(null) == session.task)
+        session.web.fetchCors(session.dl, session.ub orelse return null, &where, from) orelse return null
+    else blk: {
+        var own: fetch.Web = undefined;
+        own.begin(session.sys, session.web.agent);
+        defer own.close();
+        break :blk own.fetchCors(session.dl, session.ub orelse return null, &where, from) orelse return null;
+    };
+    length.* = bytes.len;
+    return bytes.ptr;
+}
+
+fn releaseCorsNamed(hook: *const sdk.html.CorsFetchHook, bytes: [*]const u8, length: usize) callconv(.c) void {
+    _ = length;
+    const session: *Session = @ptrCast(@alignCast(hook.data.?));
+    session.sys.FreeVec(@constCast(bytes));
 }
 
 fn releaseNamed(hook: *const dtc.FetchHook, bytes: [*]const u8, length: usize) callconv(.c) void {

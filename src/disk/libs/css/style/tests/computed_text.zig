@@ -88,6 +88,8 @@ fn keyword(out: *Writer, value: anytype) Error!void {
     // Blink's legacy keywords, `-webkit-center` and the like, with their
     // leading dash.
     if (std.mem.startsWith(u8, @tagName(value), "webkit_")) try out.writeByte('-');
+    // Two words (1.44).
+    if (@TypeOf(value) == css.BackgroundClip and value == .border_area_text) return out.writeAll("border-area text");
     for (@tagName(value)) |c| try out.writeByte(if (c == '_') '-' else c);
 }
 
@@ -2232,6 +2234,43 @@ fn borderImageOutset(out: *Writer, style: *const css.Style) Error!Written {
     return .written;
 }
 
+/// `-webkit-box-reflect` as Chrome 159 computes it (1.44): the side and
+/// the offset, then `none` or the mask as a picture border is written.
+fn boxReflect(out: *Writer, style: *const css.Style) Error!Written {
+    const r = style.effects.box_reflect;
+    if (r.direction == .none) {
+        try out.writeAll("none");
+        return .written;
+    }
+    try keyword(out, r.direction);
+    try out.writeByte(' ');
+    try lengthPercentage(out, r.offset);
+    try out.writeByte(' ');
+    if (r.mask.source.kind == .none) {
+        try out.writeAll("none");
+        return .written;
+    }
+    var fx = style.effects.*;
+    fx.border_image = r.mask;
+    var shown = style.*;
+    shown.effects = &fx;
+    _ = try borderImageSource(out, &shown);
+    try out.writeByte(' ');
+    _ = try borderImageSlice(out, &shown);
+    try out.writeAll(" / ");
+    _ = try borderImageWidth(out, &shown);
+    try out.writeAll(" / ");
+    _ = try borderImageOutset(out, &shown);
+    try out.writeByte(' ');
+    _ = try borderImageRepeat(out, &shown);
+    return .written;
+}
+
+fn textSecurity(out: *Writer, style: *const css.Style) Error!Written {
+    try keyword(out, style.text.text_security);
+    return .written;
+}
+
 fn borderImageRepeat(out: *Writer, style: *const css.Style) Error!Written {
     const r = style.effects.border_image.repeat;
     try keyword(out, r[0]);
@@ -2727,6 +2766,8 @@ const writers = std.StaticStringMap(Fn).initComptime(.{
     .{ "text-box-edge", &textBoxEdge },
     .{ "text-autospace", keywordOf("text", "text_autospace") },
     .{ "text-fit", &textFit },
+    .{ "-webkit-text-security", &textSecurity },
+    .{ "-webkit-box-reflect", &boxReflect },
     .{ "text-box-trim", keywordOf("layout", "text_box_trim") },
     .{ "baseline-source", keywordOf("layout", "baseline_source") },
     .{ "initial-letter", &initialLetter },

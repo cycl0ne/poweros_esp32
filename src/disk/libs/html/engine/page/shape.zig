@@ -929,7 +929,9 @@ fn imageRaster(l: *flow.Layout, box: *const Box, f: Frame, pw: f32, ph: f32, blo
             const pictures = l.pictures orelse return null;
             const address = std.mem.span(image.url orelse return null);
             const base: ?[]const u8 = if (image.base) |b| std.mem.span(b) else null;
-            const had = (pictures.find(address, base) catch return null) orelse return null;
+            // Fetched in CORS mode (1.74): one of another origin its
+            // server does not allow the page gives no shape, as Chrome's.
+            const had = (pictures.findCors(address, base) catch return null) orelse return null;
             picture = had;
             const as_file = box.style.effects.image_orientation_none;
             size = pictures_mod.concrete(had.naturalAt(as_file, 1), null, null, room);

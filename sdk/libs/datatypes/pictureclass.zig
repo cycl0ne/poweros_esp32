@@ -147,6 +147,15 @@ pub const PDTA_NaturalRatio = PDTA_Dummy + 35;
 /// are filled each in a colour of its own. Their filters, lines and
 /// strokes are not drawn; their clips are.
 pub const PDTA_HitBoxes = PDTA_Dummy + 36;
+/// Bool: at `OM_NEW`, the picture is drawn as in a dark colour scheme
+/// (since 1.26 of svg.datatype): what a page that shows it in a box
+/// whose used colour scheme is dark passes, as Chrome draws an SVG
+/// image there - `prefers-color-scheme: dark` in its sheets, and a
+/// `light-dark()` of an element whose `color-scheme` allows dark taking
+/// its second. Given false, drawn as in a light one. Not given: as the
+/// screen it is for has it (a dark ground's is dark). A class whose
+/// pictures have no colour scheme passes it by.
+pub const PDTA_Dark = PDTA_Dummy + 37;
 
 // --- what the pixels look like ----------------------------------------------
 

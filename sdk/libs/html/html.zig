@@ -489,6 +489,24 @@ pub const FetchHook = extern struct {
     data: ?*anyopaque = null,
 };
 
+/// How a page fetches a picture of another origin in CORS mode
+/// (`HPA_CorsFetch`, since 1.74): `fetchCors` is called with its address
+/// - read against the page's and its `<base>` - and the page's origin
+/// (`https://example.org`, its scheme, host and a port not the scheme's
+/// own), as `HPA_Fetch`'s `fetch` is called. The program sends the
+/// origin with the request (`Origin:`), as a browser does, and gives
+/// the bytes only where the response allows that origin - its
+/// `Access-Control-Allow-Origin` is `*` or the origin -; null otherwise,
+/// or where they cannot be had. The bytes are the hook's until
+/// `release` is called with them. A picture of the page's own origin,
+/// and a `data:` one, is fetched through `HPA_Fetch`.
+pub const CorsFetchHook = extern struct {
+    fetchCors: *const fn (hook: *const CorsFetchHook, address: [*:0]const u8, origin: [*:0]const u8, length: *usize) callconv(.c) ?[*]const u8,
+    release: *const fn (hook: *const CorsFetchHook, bytes: [*]const u8, length: usize) callconv(.c) void,
+    /// The program's.
+    data: ?*anyopaque = null,
+};
+
 /// A place in a page's text: a node of text, and the byte in it a
 /// character starts at.
 pub const Place = extern struct {
@@ -649,6 +667,12 @@ pub const HPA_Download = HPA_Dummy + 8;
 /// settings of captions (since 1.65), pressed in the list of captions.
 /// Without it the Caption settings row closes the list.
 pub const HPA_CaptionSettings = HPA_Dummy + 9;
+/// `*const CorsFetchHook`: how the page fetches a picture of another
+/// origin it may only use as the picture's server allows - a
+/// `shape-outside` image, which a browser fetches in CORS mode (since
+/// 1.74). Without it such a picture is not had: no shape is taken from
+/// it, as Chrome takes none from a picture its server does not allow.
+pub const HPA_CorsFetch = HPA_Dummy + 10;
 
 /// A video's film shown in a window of the program's own - picture in
 /// picture - (`HPA_PictureInPicture`, since 1.65). `function` is called

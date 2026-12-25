@@ -117,7 +117,7 @@ const reftest_folders = [_][]const u8{
     "svg/render",                 "css/css-viewport",              "css/css-anchor-position",
     "css/css-gaps",               "css/css-align",                 "css/css-will-change",
     "css/CSS1",                   "css/css-style-attr",            "css/css-namespaces",
-    "css/css-motion-path",        "css/css-forms",
+    "css/css-motion-path",        "css/css-forms",                 "quirks",
 };
 
 /// The `wpt-reftests` step: an `htmlcompare --report` for each folder of

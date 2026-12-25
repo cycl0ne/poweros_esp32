@@ -52,7 +52,9 @@
 //! output - `blur()` a Gaussian of the deviation it gives,
 //! `drop-shadow()` of its third length, the colour functions as matrices
 //! and transfers in the colours as written. A filter that names an
-//! address (`url()`) draws the group unfiltered. A backdrop filter
+//! address (`url()`) runs the page's `<filter>` there in the box's
+//! units (since 1.74), and draws the group unfiltered where it names
+//! none the page runs. A backdrop filter
 //! (Filter Effects 2) reads what is under the group within its border
 //! box where it lands, its pixels mirrored past the box's edges, runs
 //! there - its lengths scaled as the transform scales them -, and is
@@ -467,8 +469,8 @@ fn seenFlat(p: vector.Projective) ?vector.Matrix {
 /// Whether a group may be drawn at a scale (`Group.raster`), and laid on
 /// a layer drawn at one: not a box of a 3D rendering context, laid down
 /// plane by plane, nor a plane seen larger nearer the eye; not one that
-/// reads what is under it (`backdrop-filter`), runs an SVG `<filter>`,
-/// or moves apart. (cc draws a plane seen with depth at the larger side
+/// reads what is under it (`backdrop-filter`), runs an SVG `<filter>`
+/// whose lengths do not all scale (`Filter.scales`), or moves apart. (cc draws a plane seen with depth at the larger side
 /// of what its transform makes of a pixel at its corner, rounded -
 /// `ComputeApproximateMaxScale` -, its layer no larger than so many
 /// tiles; a layer of ours holds all its plane may show, which may be
@@ -477,9 +479,51 @@ pub fn scalesWithin(store: *const Store, g: Group) bool {
     if (g.space != 0 or g.moving or g.backdrop[1] > 0) return false;
     if (g.seen) |p| if (seenFlat(p) == null) return false;
     for (store.filtersOf(g)) |f| {
-        if (f.kind == .url) return false;
+        if (f.kind == .url and !f.scales) return false;
     }
     return true;
+}
+
+/// Whether the primitives of an HTML box's SVG filter (`Filter.graph`)
+/// are all as long drawn at a scale (`Filter.scales`): none whose
+/// lengths `scaledPrimitive` does not scale - a light's place, a
+/// turbulence's frequency, an image's, a kernel's unit, a tile's.
+pub fn graphScales(store: *const Store, f: Filter) bool {
+    const all = store.primitives.items();
+    if (f.kind != .url or f.graph[1] == 0 or @as(u64, f.graph[0]) + f.graph[1] > all.len) return false;
+    for (all[f.graph[0]..][0..f.graph[1]]) |one| switch (one.p.kind) {
+        vector.FILTER_COMPONENT_TRANSFER, vector.FILTER_COLOUR_MATRIX, vector.FILTER_MERGE, vector.FILTER_FLOOD, vector.FILTER_COMPOSITE, vector.FILTER_BLEND, vector.FILTER_OFFSET, vector.FILTER_GAUSSIAN_BLUR, vector.FILTER_DROP_SHADOW, vector.FILTER_MORPHOLOGY => {},
+        else => return false,
+    };
+    return true;
+}
+
+/// A primitive of an HTML box's SVG filter as long on a layer drawn `k`
+/// times its pixels (`Group.raster`, `Filter.scales`): its subregion,
+/// blur, offset and radius `k` times theirs.
+fn scaledPrimitive(p: *vector.FilterPrimitive, k: f32) void {
+    p.region = .{ .x = p.region.x * k, .y = p.region.y * k, .width = p.region.width * k, .height = p.region.height * k };
+    switch (p.kind) {
+        vector.FILTER_OFFSET => {
+            p.as.offset.dx *= k;
+            p.as.offset.dy *= k;
+        },
+        vector.FILTER_GAUSSIAN_BLUR => {
+            p.as.blur.deviation_x *= k;
+            p.as.blur.deviation_y *= k;
+        },
+        vector.FILTER_DROP_SHADOW => {
+            p.as.drop_shadow.dx *= k;
+            p.as.drop_shadow.dy *= k;
+            p.as.drop_shadow.deviation_x *= k;
+            p.as.drop_shadow.deviation_y *= k;
+        },
+        vector.FILTER_MORPHOLOGY => {
+            p.as.morphology.radius_x *= k;
+            p.as.morphology.radius_y *= k;
+        },
+        else => {},
+    }
 }
 
 /// Where a page's pixels are drawn on a layer drawn at a scale
@@ -835,6 +879,16 @@ pub const Filter = struct {
     /// what its primitives make - a flood's colour - shows anywhere in
     /// it, whatever the group holds there.
     region: [4]f32 = .{ 0, 0, 0, 0 },
+    /// A `url` one's result tainted - made from `currentcolor` - as
+    /// Chrome taints one: what the next filter of the list reads then
+    /// is (since 1.74). Not drawn by.
+    tainted: bool = false,
+    /// A `url` one an HTML box's (`paint/layers.boxFilterOf`) whose
+    /// primitives are all as long at a scale - their regions, blurs,
+    /// offsets and radii times it (`scaledPrimitive`) -: its group may
+    /// be drawn at one (`scalesWithin`), as Chrome draws a box with a
+    /// 2D transform, filter and all, as large as it lands (since 1.74).
+    scales: bool = false,
 };
 
 /// A primitive of an SVG `<filter>` (`Filter.graph`, since html.library
@@ -875,8 +929,14 @@ pub const Tiles = struct {
     clip: ?Round = null,
     /// The part of the gradient each copy is made of, `width` by
     /// `height` - a slice of a `border-image`: left, top, right and
-    /// bottom in the gradient's pixels. Null: all of it, at its size.
+    /// bottom in the gradient's pixels; of a picture, in shares of its
+    /// width and height (since 1.74: a reflection's mask's slice,
+    /// `paint/layers.reflectMask`). Null: all of it, at its size.
     source: ?[4]f32 = null,
+    /// Each copy's edges, and the clip's, on whole pens where they land
+    /// - copies that meet leave no seam -, as Skia lays the parts of a
+    /// nine-piece mask (a reflection's, since 1.74).
+    snap: bool = false,
 
     fn size(t: Tiles) [2]f32 {
         return if (t.picture != null or t.source != null) .{ t.width, t.height } else .{ t.gradient.width, t.gradient.height };
@@ -1721,7 +1781,14 @@ fn tilesThrough(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, store: 
     if (size[0] <= 0 or size[1] <= 0) return;
     const image: ?Image = if (t.picture) |handle| images.pixelsOf(handle, t.turn) orelse return else null;
     var clipped = false;
-    if (t.clip) |c| {
+    // Snapped only where the canvas is not turned.
+    const snap = t.snap and to_canvas.b == 0 and to_canvas.c == 0 and to_canvas.a != 0 and to_canvas.d != 0;
+    if (t.clip) |given| {
+        var c = given;
+        if (snap) {
+            const e = snapped(to_canvas, .{ c.x, c.y, c.x + c.width, c.y + c.height });
+            c = .{ .x = e[0], .y = e[1], .width = e[2] - e[0], .height = e[3] - e[1] };
+        }
         vb.ClearPath(path);
         addRound(vb, path, c, 0, 0);
         if (!clipPushed(vb, canvas, vb.PushClip(canvas, path, &to_canvas, vector.RULE_NONZERO))) return;
@@ -1740,16 +1807,36 @@ fn tilesThrough(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, store: 
             const at_x = t.x + @as(f32, @floatFromInt(i)) * t.step_x;
             const at_y = t.y + @as(f32, @floatFromInt(j)) * t.step_y;
             const m = to_canvas.then(vector.Matrix.translate(at_x, at_y));
+            // The copy's part drawn: all of it, or snapped.
+            const e = if (snap) snapped(m, .{ 0, 0, size[0], size[1] }) else [4]f32{ 0, 0, size[0], size[1] };
             if (image) |im| {
                 vb.ClearPath(path);
-                vb.AddRect(path, &.{ .x = 0, .y = 0, .width = size[0], .height = size[1] }, 0, 0);
+                vb.AddRect(path, &.{ .x = e[0], .y = e[1], .width = e[2] - e[0], .height = e[3] - e[1] }, 0, 0);
+                // A slice of it scaled onto the copy, where one is given:
+                // its pixels alone, none of its neighbours' read at its
+                // edges (Skia's strict source rectangle).
+                var from = [4]u32{ 0, 0, im.width, im.height };
+                if (t.source) |part| {
+                    const iw: f32 = @floatFromInt(im.width);
+                    const ih: f32 = @floatFromInt(im.height);
+                    from = .{
+                        @intFromFloat(std.math.clamp(@round(part[0] * iw), 0, iw)),
+                        @intFromFloat(std.math.clamp(@round(part[1] * ih), 0, ih)),
+                        @intFromFloat(std.math.clamp(@round(part[2] * iw), 0, iw)),
+                        @intFromFloat(std.math.clamp(@round(part[3] * ih), 0, ih)),
+                    };
+                }
+                if (from[2] <= from[0] or from[3] <= from[1]) return;
+                const pw: f32 = @floatFromInt(from[2] - from[0]);
+                const ph: f32 = @floatFromInt(from[3] - from[1]);
+                const first: [*]const Pen = @ptrFromInt(@intFromPtr(im.pens) + @as(usize, from[1]) * im.bytes_per_row + @as(usize, from[0]) * @sizeOf(Pen));
                 const paint = vector.Paint{
                     .kind = vector.PAINT_IMAGE,
-                    .image = im.pens,
-                    .image_width = im.width,
-                    .image_height = im.height,
+                    .image = first,
+                    .image_width = from[2] - from[0],
+                    .image_height = from[3] - from[1],
                     .image_bytes_per_row = im.bytes_per_row,
-                    .matrix = vector.Matrix.scale(size[0] / @as(f32, @floatFromInt(im.width)), size[1] / @as(f32, @floatFromInt(im.height))),
+                    .matrix = vector.Matrix.scale(size[0] / pw, size[1] / ph),
                 };
                 _ = vb.FillPath(canvas, path, &m, &paint, vector.RULE_NONZERO);
             } else if (t.source) |s| {
@@ -1758,10 +1845,23 @@ fn tilesThrough(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, store: 
                 const sh = s[3] - s[1];
                 if (sw <= 0 or sh <= 0) return;
                 const onto = m.then(vector.Matrix.scale(size[0] / sw, size[1] / sh)).then(vector.Matrix.translate(-s[0], -s[1]));
-                drawGradientPart(vb, canvas, path, store, t.gradient, onto, s);
+                const kx = sw / size[0];
+                const ky = sh / size[1];
+                drawGradientPart(vb, canvas, path, store, t.gradient, onto, .{ s[0] + e[0] * kx, s[1] + e[1] * ky, s[0] + e[2] * kx, s[1] + e[3] * ky });
             } else drawGradient(vb, canvas, path, store, t.gradient, m);
         }
     }
+}
+
+/// A rectangle - left, top, right, bottom - of the units `m` takes onto
+/// a canvas it does not turn, its edges moved onto whole pens there.
+fn snapped(m: vector.Matrix, r: [4]f32) [4]f32 {
+    return .{
+        (@round(m.a * r[0] + m.e) - m.e) / m.a,
+        (@round(m.d * r[1] + m.f) - m.f) / m.d,
+        (@round(m.a * r[2] + m.e) - m.e) / m.a,
+        (@round(m.d * r[3] + m.f) - m.f) / m.d,
+    };
 }
 
 /// The first and last copies along a side that reach into the span
@@ -5229,7 +5329,7 @@ pub fn graphSpan(store: *const Store, g: Group) ?Span {
 pub fn filterGroup(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, store: *const Store, g: Group, pens: [*]const Pen, width: u32, height: u32, bytes_per_row: u32, sx: f32, sy: f32) void {
     // On a layer drawn at a scale, its lengths as long there (1.62).
     const scaled: ?vector.Matrix = if (g.raster != 1) vector.Matrix.scale(g.raster, g.raster) else null;
-    runFilters(vb, canvas, path, store, store.filtersOf(g), pens, width, height, bytes_per_row, null, scaled, sx, sy);
+    runFilters(vb, canvas, path, store, store.filtersOf(g), pens, width, height, bytes_per_row, null, scaled, g.raster, sx, sy);
 }
 
 /// A group's backdrop (`backdrop-filter`): `under` - a copy of what is
@@ -5242,7 +5342,7 @@ pub fn filterGroup(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, stor
 pub fn drawBackdrop(vb: anytype, under_canvas: *vector.Canvas, canvas: *vector.Canvas, path: *vector.Path, store: *const Store, g: Group, under: [*]const Pen, width: u32, height: u32, bytes_per_row: u32, ux: f32, uy: f32, sx: f32, sy: f32) void {
     const shape = g.shape orelse return;
     // Filtered where it lands, its lengths as the transform makes them.
-    runFilters(vb, under_canvas, path, store, store.backdropOf(g), under, width, height, bytes_per_row, null, g.matrix, ux, uy);
+    runFilters(vb, under_canvas, path, store, store.backdropOf(g), under, width, height, bytes_per_row, null, g.matrix, 1, ux, uy);
     const to_canvas = vector.Matrix.translate(-sx, -sy);
     vb.ClearPath(path);
     addRound(vb, path, shape, 0, 0);
@@ -5281,6 +5381,35 @@ pub fn drawBackdrop(vb: anytype, under_canvas: *vector.Canvas, canvas: *vector.C
         .matrix = vector.Matrix.translate(ux, uy),
     };
     _ = vb.FillPath(canvas, path, &from_under, &paint, vector.RULE_NONZERO);
+}
+
+/// Whether what is under a box's backdrop filter reads past group `g`
+/// it is in, as Chrome reads it (since html.library 1.74): a group that
+/// only cuts what it holds to its rounded box (`Group.clip`) - a clip in
+/// Chrome, drawn on what is under it, no layer -, the backdrop then what
+/// the group is laid on with what the group holds so far over it
+/// (`layUnder`).
+pub fn passesBackdrop(g: Group) bool {
+    return g.clip != null and laidAsItIs(g) and !g.backdrop_root and g.filters[1] == 0 and g.backdrop[1] == 0 and
+        g.shape == null and g.raster == 1 and !g.moving;
+}
+
+/// `pens`, `width` by `height` - a group's layer -, laid over what
+/// `canvas` holds with its pen (0, 0) at (`dx`, `dy`) there, each by its
+/// own coverage: what a backdrop filter reads past a group that passes
+/// it (`passesBackdrop`).
+pub fn layUnder(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, pens: [*]const Pen, width: u32, height: u32, bytes_per_row: u32, dx: f32, dy: f32) void {
+    vb.ClearPath(path);
+    vb.AddRect(path, &.{ .x = dx, .y = dy, .width = @floatFromInt(width), .height = @floatFromInt(height) }, 0, 0);
+    const paint = vector.Paint{
+        .kind = vector.PAINT_IMAGE,
+        .image = pens,
+        .image_width = width,
+        .image_height = height,
+        .image_bytes_per_row = bytes_per_row,
+        .matrix = vector.Matrix.translate(dx, dy),
+    };
+    _ = vb.FillPath(canvas, path, &vector.Matrix{}, &paint, vector.RULE_NONZERO);
 }
 
 /// The part of what is under a group its backdrop filter reads (Filter
@@ -5347,8 +5476,10 @@ fn mirrored(v: i32, lo: i32, hi: i32) i32 {
 /// Their lengths - a blur's, a shadow's offset - taken through `m`'s
 /// scale and turn where it is given. An SVG filter's primitives
 /// (`Filter.graph`) run at once, their regions from the group's corner
-/// moved to the pens', whose (0, 0) is at (`sx`, `sy`) from it.
-fn runFilters(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, store: *const Store, list: []const Filter, pens: [*]const Pen, width: u32, height: u32, bytes_per_row: u32, within: ?Round, m: ?vector.Matrix, sx: f32, sy: f32) void {
+/// moved to the pens', whose (0, 0) is at (`sx`, `sy`) of the group's
+/// pixels from it - on a layer drawn `raster` times its pixels, an HTML
+/// box's that may be (`Filter.scales`), that many times as long.
+fn runFilters(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, store: *const Store, list: []const Filter, pens: [*]const Pen, width: u32, height: u32, bytes_per_row: u32, within: ?Round, m: ?vector.Matrix, raster: f32, sx: f32, sy: f32) void {
     if (list.len == 0) return;
     const region = vector.Rect{ .x = 0, .y = 0, .width = @floatFromInt(width), .height = @floatFromInt(height) };
     var clipped = false;
@@ -5380,7 +5511,7 @@ fn runFilters(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, store: *c
     var start: usize = 0;
     while (start < list.len) {
         if (list[start].kind == .url) {
-            runGraph(vb, canvas, store, list[start], sx, sy, width, height);
+            runGraph(vb, canvas, store, list[start], raster, sx, sy, width, height);
             start += 1;
             continue;
         }
@@ -5410,7 +5541,10 @@ fn runFilters(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, store: *c
 /// the group's corner -, what each reads besides set into it from the
 /// store; one with none run as none. Apart from `runFilters`, whose
 /// frame does not hold its copy of them.
-noinline fn runGraph(vb: anytype, canvas: *vector.Canvas, store: *const Store, f: Filter, sx: f32, sy: f32, width: u32, height: u32) void {
+noinline fn runGraph(vb: anytype, canvas: *vector.Canvas, store: *const Store, f: Filter, scale: f32, sx: f32, sy: f32, width: u32, height: u32) void {
+    // Drawn at a scale where it may be (`Filter.scales`); else the layer
+    // is not (`scalesWithin`).
+    const k: f32 = if (f.scales) scale else 1;
     const all = store.primitives.items();
     if (f.graph[1] == 0 or f.graph[1] > most_primitives or @as(u64, f.graph[0]) + f.graph[1] > all.len) return;
     const numbers = store.numbers.items();
@@ -5420,6 +5554,7 @@ noinline fn runGraph(vb: anytype, canvas: *vector.Canvas, store: *const Store, f
         p.* = one.p;
         p.region.x -= sx;
         p.region.y -= sy;
+        if (k != 1) scaledPrimitive(p, k);
         switch (p.kind) {
             vector.FILTER_COMPONENT_TRANSFER => for (&p.as.transfer.functions, one.tables) |*fun, t| {
                 if (fun.kind != vector.TRANSFER_TABLE and fun.kind != vector.TRANSFER_DISCRETE) continue;
@@ -5447,10 +5582,10 @@ noinline fn runGraph(vb: anytype, canvas: *vector.Canvas, store: *const Store, f
         }
     }
     // Its region where the layer is: each result is as large.
-    const x0 = @max(f.region[0] - sx, 0);
-    const y0 = @max(f.region[1] - sy, 0);
-    const x1 = @min(f.region[0] + f.region[2] - sx, @as(f32, @floatFromInt(width)));
-    const y1 = @min(f.region[1] + f.region[3] - sy, @as(f32, @floatFromInt(height)));
+    const x0 = @max((f.region[0] - sx) * k, 0);
+    const y0 = @max((f.region[1] - sy) * k, 0);
+    const x1 = @min((f.region[0] + f.region[2] - sx) * k, @as(f32, @floatFromInt(width)));
+    const y1 = @min((f.region[1] + f.region[3] - sy) * k, @as(f32, @floatFromInt(height)));
     const region = vector.Rect{ .x = x0, .y = y0, .width = @max(x1 - x0, 0), .height = @max(y1 - y0, 0) };
     _ = vb.FilterLayer(canvas, &run, f.graph[1], &region);
 }

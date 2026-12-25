@@ -760,8 +760,13 @@ pub const Pictures = struct {
     /// `openIn` makes again at each size it is shown at. Given to `open`:
     /// `hit_boxes` for the file of an inline svg that the pointer finds
     /// its graphics in, its texts drawn as their glyphs' cells, at every
-    /// size (svg.datatype 1.21's `PDTA_HitBoxes`; since 1.65).
-    pub const Size = struct { width: i32 = 0, height: i32 = 0, orientation: u8 = 1, ratio: u32 = 0, drawn: bool = false, hit_boxes: bool = false };
+    /// size (svg.datatype 1.21's `PDTA_HitBoxes`; since 1.65); `dark`
+    /// for one shown in a box whose used colour scheme is dark, drawn as
+    /// in a dark one (svg.datatype 1.26's `PDTA_Dark`; since 1.74); `cors`
+    /// for one fetched in CORS mode - a `shape-outside` image -: one of
+    /// another origin than the page's had only where its server allows
+    /// the page's (`HPA_CorsFetch`; since 1.74).
+    pub const Size = struct { width: i32 = 0, height: i32 = 0, orientation: u8 = 1, ratio: u32 = 0, drawn: bool = false, hit_boxes: bool = false, dark: bool = false, cors: bool = false };
 
     pub const VTable = struct {
         /// The picture at `address` - read against the page's own

@@ -544,6 +544,9 @@ fn CreatePageTagList(hb: *HTMLBase, document: *html.Document, tags: ?[*]const ut
   - `HPA_CaptionSettings` - a `*const html.CaptionSettingsHook`: how
     the program opens the user's settings of captions (none). Since
     1.65.
+  - `HPA_CorsFetch` - a `*const html.CorsFetchHook`: how a picture of
+    another origin is fetched in CORS mode - a `shape-outside` image
+    - (none: such a picture is not had). Since 1.74.
 
 **RESULT**
 

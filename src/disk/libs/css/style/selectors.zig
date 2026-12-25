@@ -202,6 +202,9 @@ pub const PseudoElementSelector = struct {
     legacy: bool = false,
     /// Written as a function: `::cue()`, not `::cue`.
     function: bool = false,
+    /// Written with its `-webkit-` name (`::-webkit-input-placeholder`,
+    /// 1.44); written back so.
+    webkit: bool = false,
     /// The names it holds (`Names`): `::part()`'s, `::highlight()`'s, a
     /// view transition's name (`*` for any) and its classes.
     names: Piece = .{},
@@ -291,17 +294,51 @@ pub const PseudoClass = enum(u8) {
     // View transitions: read, never matched (row 1*).
     active_view_transition,
     active_view_transition_type,
+    // WebKit's that Chrome 159 reads (1.44): `:-webkit-any()`, `:is()`
+    // of compounds with a class's specificity; `:-webkit-any-link` and
+    // `:-webkit-full-screen` the standard's; the others never matched.
+    webkit_any,
+    webkit_any_link,
+    webkit_full_screen,
+    webkit_full_screen_ancestor,
+    webkit_full_page_media,
+    webkit_drag,
+    // A scrollbar's part's (`::-webkit-scrollbar:horizontal`), never
+    // matched: no scrollbar is styled so.
+    horizontal,
+    vertical,
+    decrement,
+    increment,
+    start,
+    end,
+    double_button,
+    single_button,
+    no_button,
+    corner_present,
+    window_inactive,
 
     pub fn name(class: PseudoClass) []const u8 {
         return switch (class) {
             .webkit_autofill => "-webkit-autofill",
+            .webkit_any => "-webkit-any",
+            .webkit_any_link => "-webkit-any-link",
+            .webkit_full_screen => "-webkit-full-screen",
+            .webkit_full_screen_ancestor => "-webkit-full-screen-ancestor",
+            .webkit_full_page_media => "-webkit-full-page-media",
+            .webkit_drag => "-webkit-drag",
             inline else => |c| comptime dashed(@tagName(c)),
         };
     }
 
+    /// One of a scrollbar's, which follows a scrollbar's pseudo-element
+    /// alone (1.44).
+    pub fn scrollbar(class: PseudoClass) bool {
+        return @intFromEnum(class) >= @intFromEnum(PseudoClass.horizontal) and @intFromEnum(class) <= @intFromEnum(PseudoClass.window_inactive);
+    }
+
     pub fn form(class: PseudoClass) Form {
         return switch (class) {
-            .is, .where, .not, .has, .nth_child, .nth_last_child, .nth_of_type, .nth_last_of_type, .lang, .dir, .state, .host_context, .active_view_transition_type => .function,
+            .is, .where, .not, .has, .nth_child, .nth_last_child, .nth_of_type, .nth_last_of_type, .lang, .dir, .state, .host_context, .active_view_transition_type, .webkit_any => .function,
             .host => .either,
             else => .name,
         };
@@ -345,11 +382,27 @@ pub const PseudoElement = enum(u8) {
     view_transition_image_pair,
     view_transition_old,
     view_transition_new,
+    /// Any other `::-webkit-` one Chrome 159 reads (1.44), its name in
+    /// `names`: a scrollbar's part (`::-webkit-scrollbar-thumb`), or
+    /// another of WebKit's; never matched.
+    webkit_scrollbar,
+    webkit_custom,
 
     pub fn name(element: PseudoElement) []const u8 {
         return switch (element) {
             inline else => |e| comptime dashed(@tagName(e)),
         };
+    }
+
+    /// A `::-webkit-` name as Chrome 159 reads it (1.44): the two it
+    /// takes for the standard's, a scrollbar's part, or another one.
+    pub fn webkit(text: []const u8) ?PseudoElement {
+        if (text.len < "-webkit-".len or !std.ascii.eqlIgnoreCase(text[0.."-webkit-".len], "-webkit-")) return null;
+        if (std.ascii.eqlIgnoreCase(text, "-webkit-input-placeholder")) return .placeholder;
+        if (std.ascii.eqlIgnoreCase(text, "-webkit-file-upload-button")) return .file_selector_button;
+        const scrollbars = [_][]const u8{ "-webkit-scrollbar", "-webkit-scrollbar-button", "-webkit-scrollbar-corner", "-webkit-scrollbar-thumb", "-webkit-scrollbar-track", "-webkit-scrollbar-track-piece", "-webkit-resizer" };
+        for (scrollbars) |one| if (std.ascii.eqlIgnoreCase(text, one)) return .webkit_scrollbar;
+        return .webkit_custom;
     }
 
     pub fn form(element: PseudoElement) Form {
@@ -411,6 +464,10 @@ pub fn mayFollow(element: PseudoElement, class: PseudoClass) bool {
             else => true,
         },
         .slotted => class == .is or class == .where,
+        // A scrollbar's part its own too, and `::selection` an inactive
+        // window's, as Chrome 159 reads them (1.44).
+        .webkit_scrollbar => class.scrollbar() or mayFollow(.webkit_custom, class),
+        .selection => class == .window_inactive or mayFollow(.webkit_custom, class),
         else => switch (class) {
             .hover, .active, .focus, .focus_visible, .focus_within, .is, .where, .not => true,
             else => false,
@@ -684,7 +741,41 @@ pub fn branchKeys(list: *const SelectorList, complex: *const Complex, room: []Ke
 pub fn supported(memory: Memory, values: *const syntax.Values, range: syntax.Range, namespaces: Namespaces) Error!bool {
     var list = (try parse(memory, values, range, .{ .namespaces = namespaces, .forgiving = false })) orelse return false;
     defer list.deinit(memory);
+    // A `::-webkit-` pseudo-element Chrome's own controls have alone
+    // (1.44): another is read but not answered for, as Chrome 159 has it.
+    for (list.simples) |simple| switch (simple) {
+        .pseudo_element => |pe| if (pe.element == .webkit_custom and !knownWebkit(list.string(pe.names))) return false,
+        else => {},
+    };
     return list.items().len == 1;
+}
+
+/// The `::-webkit-` pseudo-elements of Chrome's own controls but the
+/// scrollbar's parts and the two standard ones (`@supports selector()`).
+const known_webkit = [_][]const u8{
+    "calendar-picker-indicator",          "color-swatch",                                 "color-swatch-wrapper",
+    "date-and-time-value",                "datetime-edit",                                "datetime-edit-ampm-field",
+    "datetime-edit-day-field",            "datetime-edit-fields-wrapper",                 "datetime-edit-hour-field",
+    "datetime-edit-millisecond-field",    "datetime-edit-minute-field",                   "datetime-edit-month-field",
+    "datetime-edit-second-field",         "datetime-edit-text",                           "datetime-edit-week-field",
+    "datetime-edit-year-field",           "inner-spin-button",                            "media-controls",
+    "media-controls-enclosure",           "media-controls-panel",                         "media-controls-play-button",
+    "media-controls-timeline",            "media-controls-current-time-display",          "media-controls-time-remaining-display",
+    "media-controls-mute-button",         "media-controls-volume-slider",                 "media-controls-fullscreen-button",
+    "media-controls-overlay-play-button", "media-controls-toggle-closed-captions-button", "media-controls-overlay-enclosure",
+    "media-controls-timeline-container",  "media-text-track-container",                   "media-text-track-display",
+    "media-text-track-region",            "media-text-track-region-container",            "meter-bar",
+    "meter-even-less-good-value",         "meter-inner-element",                          "meter-optimum-value",
+    "meter-suboptimum-value",             "progress-bar",                                 "progress-inner-element",
+    "progress-value",                     "search-cancel-button",                         "slider-container",
+    "slider-runnable-track",              "slider-thumb",                                 "textfield-decoration-container",
+    "media-slider-container",             "media-slider-thumb",
+};
+
+fn knownWebkit(name: []const u8) bool {
+    const rest = name["-webkit-".len..];
+    for (known_webkit) |one| if (std.ascii.eqlIgnoreCase(one, rest)) return true;
+    return false;
 }
 
 /// What a selector's subject compound styles (row 19): the element it
@@ -731,7 +822,7 @@ fn subjectHasHost(list: *const SelectorList, complex: *const Complex, depth: u32
     for (list.simplesOf(&compounds[compounds.len - 1])) |simple| switch (simple) {
         .pseudo_class => |pc| switch (pc.class) {
             .host, .host_context, .scope => return true,
-            .is, .where => for (list.listOf(pc.list)) |*inner| {
+            .is, .where, .webkit_any => for (list.listOf(pc.list)) |*inner| {
                 if (subjectHasHost(list, inner, depth + 1)) return true;
             },
             else => {},
@@ -908,7 +999,7 @@ fn writePseudoClass(out: *Writer, list: *const SelectorList, pc: *const PseudoCl
     try out.writeByte(':');
     try out.writeAll(pc.class.name());
     switch (pc.class) {
-        .is, .where, .not, .has => {
+        .is, .where, .not, .has, .webkit_any => {
             try out.writeByte('(');
             try writeList(out, list, pc.list);
             try out.writeByte(')');
@@ -938,7 +1029,13 @@ fn writePseudoClass(out: *Writer, list: *const SelectorList, pc: *const PseudoCl
 
 fn writePseudoElement(out: *Writer, list: *const SelectorList, pe: *const PseudoElementSelector) WriteError!void {
     try out.writeAll("::");
-    try out.writeAll(pe.element.name());
+    switch (pe.element) {
+        // In lower case, as Chrome 159 writes them (1.44).
+        .webkit_scrollbar, .webkit_custom => for (list.string(pe.names)) |c| try out.writeByte(std.ascii.toLower(c)),
+        .placeholder => try out.writeAll(if (pe.webkit) "-webkit-input-placeholder" else "placeholder"),
+        .file_selector_button => try out.writeAll(if (pe.webkit) "-webkit-file-upload-button" else "file-selector-button"),
+        else => try out.writeAll(pe.element.name()),
+    }
     if (!pe.function) return;
     try out.writeByte('(');
     switch (pe.element) {

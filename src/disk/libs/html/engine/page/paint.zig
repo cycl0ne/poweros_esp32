@@ -558,6 +558,16 @@ pub fn isLayer(b: *const Box) bool {
     return b.flags.positioned or b.flags.stacking;
 }
 
+/// Which of a multi-column container's pieces the place (`x`, `y`) in
+/// its flow is in, as `box.shiftOf` finds it.
+fn pieceIndexAt(m: *const box_mod.Multicol, x: i32, y: i32) usize {
+    const at = if (m.across) x else y;
+    for (m.pieces, 0..) |piece, i| {
+        if (if (m.back) at >= piece.top else at < piece.bottom) return i;
+    }
+    return m.pieces.len - 1;
+}
+
 /// The band piece `i` of a multi-column container's flow is shown in,
 /// the container's border box at (`x`, `y`) on the page: the first
 /// reaching up and the last down without end, so that what overflows
@@ -1285,6 +1295,12 @@ pub const Painter = struct {
     /// A walk for layers came upon a box whose contents are skipped, and
     /// did not look into it: neither `floating` nor `layered` is known.
     met_skipped: bool = false,
+    /// The group item of the stacking context about to be painted
+    /// (`context`), where its group does nothing but cut what it holds
+    /// to its `clip-path` (`paint_layers.cutsAlone`): its outlines are
+    /// cut in a group of their own (`splitForOutlines`). Taken by
+    /// `context` as it starts.
+    outline_cut: ?Item = null,
 
     pub const openGroup = paint_layers.openGroup;
     pub const turnLink = paint_layers.turnLink;
@@ -1294,6 +1310,7 @@ pub const Painter = struct {
     pub const placer = paint_layers.placer;
     pub const placedOf = paint_layers.placedOf;
     const openSplitGroups = paint_layers.openSplitGroups;
+    const splitForOutlines = paint_layers.splitForOutlines;
     pub const blending = paint_layers.blending;
     pub const isolate = paint_layers.isolate;
     pub const clipRectOf = paint_layers.clipRectOf;
@@ -1356,6 +1373,7 @@ pub const Painter = struct {
     pub const table = paint_borders.table;
     pub const tableBackground = paint_borders.tableBackground;
     pub const cellContent = paint_borders.cellContent;
+    pub const repeatedGroup = paint_borders.repeatedGroup;
     pub const cellBackgrounds = paint_borders.cellBackgrounds;
     pub const behind = paint_borders.behind;
     pub const borders = paint_borders.borders;
@@ -1508,6 +1526,10 @@ pub const Painter = struct {
         const overlays_from = p.overlays.len;
         defer p.overlays.len = overlays_from;
         const outlined = p.outlines.len;
+        // Its group's, where it is to be split (`outline_cut`); none for
+        // the contexts in it.
+        const cut = p.outline_cut;
+        p.outline_cut = null;
         var layers: List(Layer) = .{};
         defer layers.deinit(p.memory);
         // What is in it, its own clip over it where it has one.
@@ -1532,6 +1554,15 @@ pub const Painter = struct {
             }
             for (all) |l| if (l.z < 0) try p.paintLayer(l);
             if (box.part != .table) try p.content(box, x, y);
+        }
+        // Cut to its `clip-path` each on its own, as Chrome cuts each
+        // drawing: its outlines in a group of their own cut so, where
+        // nothing of it is painted after them (since 1.74).
+        if (cut) |at| {
+            const after = for (all) |l| {
+                if (l.z >= 0) break true;
+            } else false;
+            if (p.outlines.len > outlined and !after) try p.splitForOutlines(at);
         }
         try p.drawOutlines(outlined);
         for (all) |l| if (l.z == 0) try p.layerAndOverlays(l, overlays_from);
@@ -1665,7 +1696,12 @@ pub const Painter = struct {
             const to = from +| (if (m.across) band.area.width else band.area.height);
             if (outer) |o| {
                 const shown = y +| piece.dy +| piece.top;
-                if (shown < o.from or shown >= o.to) continue;
+                // A spanner's piece in each it reaches into, broken where
+                // that one's column ends (`columns.relay`; since 1.74).
+                const spanner_piece = piece.height == 0 and piece.bottom > piece.top;
+                if (spanner_piece) {
+                    if (shown >= o.to or y +| piece.dy +| piece.bottom <= o.from) continue;
+                } else if (shown < o.from or shown >= o.to) continue;
             }
             const px = x +| piece.dx;
             const py = y +| piece.dy;
@@ -1676,6 +1712,10 @@ pub const Painter = struct {
             if (phase == .all or phase == .blocks) {
                 try p.openLink(band);
                 try p.blocks(box, px, py);
+                // Within the band already, what the tables' headers and
+                // footers shown again hold too: no clip more to draw.
+                try p.repeatsIn(box, m, piece, px, py, true);
+                try p.repeatsIn(box, m, piece, px, py, false);
                 try p.closeLink(band);
             }
             if (phase == .all or phase == .floats) {
@@ -1839,16 +1879,25 @@ pub const Painter = struct {
         const f = p.multicols[p.multicol_depth - 1];
         const own = f.box.multicol.?;
         const top_ = y -| f.y;
-        const end = columns_mod.spreadEnd(f.box, c, top_);
+        var end = columns_mod.spreadEnd(f.box, c, top_);
+        // A stacking context: round what is positioned in it too, which
+        // it paints (`columns.positionedHeld`; since 1.74).
+        var from = top_;
+        if (c.flags.stacking) {
+            if (columns_mod.positionedHeld(f.box, c, top_)) |held| {
+                from = @min(from, held[0]);
+                end = @max(end, held[1]);
+            }
+        }
         if (end <= top_) return null;
-        var sp = columns_mod.spread(own, top_) orelse return null;
+        var sp = columns_mod.spread(own, from) orelse return null;
         const k = sp.i;
         try list.appendSlice(p.memory, own.pieces[0..k]);
         var first: ?usize = null;
         var n: u32 = 0;
         while (n < columns_mod.most_spread) : (n += 1) {
             const piece = sp.next();
-            if (first == null and top_ < piece.bottom) first = list.len;
+            if (first == null and from < piece.bottom) first = list.len;
             try list.append(p.memory, piece);
             if (piece.bottom >= end) break;
         }
@@ -1869,6 +1918,107 @@ pub const Painter = struct {
         m.* = own.*;
         m.pieces = list.items();
         return .{ a, shown };
+    }
+
+    /// Whether a table's header or footer is shown again in a piece of a
+    /// multi-column container's flow (`repeatsIn`).
+    fn repeatsHere(m: *const box_mod.Multicol, piece: box_mod.Piece) bool {
+        for (m.repeats) |r| {
+            if (r.y >= piece.top and r.y < piece.bottom) return true;
+        }
+        return false;
+    }
+
+    /// The tables' header and footer row groups shown again in a piece
+    /// of a multi-column container's flow (`box.Repeat`, since 1.74):
+    /// each whose place is in it, moved there from where its table has
+    /// it - `backgrounds` what it paints with the blocks' backgrounds, else the
+    /// rest (`repeatedGroup`). The piece shown at (`px`, `py`).
+    fn repeatsIn(p: *Painter, box: *const Box, m: *const box_mod.Multicol, piece: box_mod.Piece, px: i32, py: i32, backgrounds: bool) Error!void {
+        if (!repeatsHere(m, piece)) return;
+        for (m.repeats) |r| {
+            if (r.y < piece.top or r.y >= piece.bottom) continue;
+            const t = r.box.parent orelse continue;
+            if (t.flags.hidden or r.box.flags.hidden) continue;
+            const o = position.originIn(t, box);
+            const dy = r.y -| (o[1] +| r.box.y);
+            try p.repeatedGroup(t, r.box, px +| o[0], py +| o[1] +| dy, backgrounds);
+        }
+    }
+
+    /// How far the `depth` multi-column containers around the innermost
+    /// one the walk is in, `f`, move what is shown in its piece `piece`:
+    /// each by the piece of its own the place that piece is shown at is
+    /// in - not the one its corner is in -, as a container broken across
+    /// another's columns (`columns.relay`) shows each of its rows in a
+    /// column of that one (css-break's out-of-flow-in-multicolumn-016;
+    /// since 1.74).
+    fn movedAround(p: *const Painter, f: Flowing, piece: box_mod.Piece, across: bool, depth: usize) [2]i32 {
+        const start = [2]i32{ f.x +| piece.dx +| (if (across) piece.top else 0), f.y +| piece.dy +| (if (across) 0 else piece.top) };
+        var at = start;
+        var i = depth;
+        while (i > 0) {
+            i -= 1;
+            const g = p.multicols[i];
+            const gm = g.box.multicol.?;
+            if (gm.pieces.len == 0) continue;
+            const pj = gm.pieces[pieceIndexAt(gm, at[0] -| g.x, at[1] -| g.y)];
+            at[0] +|= pj.dx;
+            at[1] +|= pj.dy;
+        }
+        return .{ at[0] -| start[0], at[1] -| start[1] };
+    }
+
+    /// The pieces of the innermost multi-column container the walk is in
+    /// that a stacking context in its flow, `c` - its border box `y` down
+    /// the page in the flow -, paints in where what is positioned in it
+    /// reaches past its own pieces (`columns.positionedHeld`): its
+    /// container's, the last column of its set going on in more columns
+    /// past it as far as that reaches (`columns.Spread`), as Blink lays
+    /// out the fragments of the containing block of what is out of the
+    /// flow (css-break's abspos-in-opacity-002/003, out-of-flow-in-
+    /// multicolumn-030; since 1.74). Into `list` and `m` as `spreadOver`
+    /// puts them; from which to which. Null where it is no wider than
+    /// its own pieces.
+    fn spreadHeld(p: *const Painter, list: *List(box_mod.Piece), m: *box_mod.Multicol, c: *const Box, y: i32) Error!?[2]usize {
+        if (p.multicol_depth == 0) return null;
+        const f = p.multicols[p.multicol_depth - 1];
+        const own = f.box.multicol.?;
+        if (own.across or own.back or own.pieces.len == 0) return null;
+        const top_ = y -| f.y;
+        const held = columns_mod.positionedHeld(f.box, c, top_) orelse return null;
+        const own_end = top_ +| c.height;
+        if (held[0] >= top_ and held[1] <= own_end) return null;
+        const from = @min(top_, held[0]);
+        const end = @max(own_end, held[1]);
+        try list.appendSlice(p.memory, own.pieces);
+        const last = own.pieces.len - 1;
+        if (end > own.pieces[last].bottom and own.pieces[last].height > 0) {
+            var sp = columns_mod.Spread{ .pieces = own.pieces, .i = last, .at = own.pieces[last].top };
+            list.items()[last] = sp.next();
+            var n: u32 = 0;
+            while (n < columns_mod.most_spread and list.items()[list.len - 1].bottom < end) : (n += 1) {
+                try list.append(p.memory, sp.next());
+            }
+        }
+        var first: usize = list.len - 1;
+        var stop: usize = list.len;
+        for (list.items(), 0..) |piece, i| {
+            if (from < piece.bottom) {
+                first = @min(first, i);
+            }
+            if (piece.top >= end and i > first) {
+                stop = i;
+                break;
+            }
+        }
+        if (stop <= first + 1) {
+            list.clear();
+            return null;
+        }
+        m.* = own.*;
+        m.pieces = list.items();
+        return .{ first, stop };
     }
 
     /// How many of the multi-column containers the walk is in, from the
@@ -2226,14 +2376,16 @@ pub const Painter = struct {
                 var spread: List(box_mod.Piece) = .{};
                 defer spread.deinit(p.memory);
                 var spread_m: box_mod.Multicol = .{};
-                const spread_range = if (c.out.absolutely() and !inline_ and p.multicol_depth > 0 and columns_mod.brokenBy(p.multicols[p.multicol_depth - 1].box, c)) try p.spreadOver(&spread, &spread_m, c, reach[1]) else null;
+                const spread_range = if (c.out.absolutely() and !inline_ and p.multicol_depth > 0 and columns_mod.brokenBy(p.multicols[p.multicol_depth - 1].box, c)) try p.spreadOver(&spread, &spread_m, c, reach[1]) else if (!c.out.absolutely() and !inline_ and c.flags.stacking and p.multicol_depth > 0) try p.spreadHeld(&spread, &spread_m, c, reach[1]) else null;
                 if (spread_range orelse p.piecesOver(reach[0], reach[1], reach[2], reach[3])) |range| {
                     const f = p.multicols[p.multicol_depth - 1];
                     const m = if (spread_range != null) &spread_m else f.box.multicol.?;
-                    const shown_m = p.shownThrough(f.x, f.y, p.multicol_depth - 1);
                     for (range[0]..range[1]) |k| {
-                        const band = bandOf(f.box, m, k, shown_m[0], shown_m[1] +| rd) orelse continue;
                         const piece = m.pieces[k];
+                        // Where the piece is shown through the
+                        // containers around this one (`movedAround`).
+                        const d = p.movedAround(f, piece, m.across, p.multicol_depth - 1);
+                        const band = bandOf(f.box, m, k, f.x +| d[0], f.y +| d[1] +| rd) orelse continue;
                         const s0 = p.links.len;
                         try p.links.reserve(p.memory, chain[1] + 1);
                         for (0..chain[1]) |i| {
@@ -2260,8 +2412,8 @@ pub const Painter = struct {
                             try p.links.append(p.memory, link);
                         }
                         try p.links.append(p.memory, band);
-                        const at_k = p.shownThrough(cx +| piece.dx, cy +| piece.dy, p.multicol_depth - 1);
-                        const lines_at = p.shownThrough(ox +| piece.dx, oy +| piece.dy, p.multicol_depth - 1);
+                        const at_k = [2]i32{ cx +| piece.dx +| d[0], cy +| piece.dy +| d[1] };
+                        const lines_at = [2]i32{ ox +| piece.dx +| d[0], oy +| piece.dy +| d[1] };
                         try out.append(p.memory, .{
                             .box = c,
                             .x = if (inline_) lines_at[0] else at_k[0],
@@ -2341,12 +2493,21 @@ pub const Painter = struct {
             const before = p.blending();
             const group = try p.openGroup(l.box, l.x, l.y, l.lines_of != null, null);
             const grouped = group != null;
+            const was_cut = p.outline_cut;
+            defer p.outline_cut = was_cut;
+            p.outline_cut = null;
+            if (group) |index| {
+                if (paint_layers.cutsAlone(p, index)) p.outline_cut = p.list.items()[p.list.len - 1];
+            }
             if (group) |index| try p.turnLink(l.box, l.x, l.y, index);
             try p.clipLink(l.box, l.x, l.y);
             try p.unit(l.box, l.x, l.y, l.lines_of, &.{});
             const own = p.blending();
             try p.context(l.box, l.x, l.y, l.lines_of);
             if (grouped) try p.add(.{ .kind = .ungroup, .box = l.box, .x = 0, .y = 0 });
+            // Its reflection (`-webkit-box-reflect`, since 1.74): what
+            // it painted, again, mirrored, under it.
+            if (l.lines_of == null) try @call(.never_inline, paint_layers.reflect, .{ p, l.box, l.x, l.y, mark });
             // Its own group bounds what blends within it, or those of
             // the inline boxes it is in.
             if (grouped or wrapped > 0) p.fx.?.blending = own else try p.isolate(l.box, l.x, l.y, mark, before, before);

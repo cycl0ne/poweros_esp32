@@ -69,7 +69,8 @@ fn expectComputed(style: *const css.Style, name: []const u8, expected: []const u
 test "flex-wrap: balance and flex-line-count at the end of css.Layout's fields (1.43)" {
     try testing.expectEqual(@offsetOf(css.Layout, "margin_trim") + 1, @offsetOf(css.Layout, "flex_wrap_balance"));
     try testing.expectEqual(std.mem.alignForward(usize, @offsetOf(css.Layout, "flex_wrap_balance") + 1, 4), @offsetOf(css.Layout, "flex_line_count"));
-    try testing.expectEqual(std.mem.alignForward(usize, @offsetOf(css.Layout, "flex_line_count") + 4, @alignOf(css.Layout)), @sizeOf(css.Layout));
+    // `margin_quirk` after it since 1.44.
+    try testing.expectEqual(@offsetOf(css.Layout, "flex_line_count") + 4, @offsetOf(css.Layout, "margin_quirk"));
     const l = css.Layout{};
     try testing.expect(!l.flex_wrap_balance);
     try testing.expectEqual(@as(u32, 1), l.flex_line_count);

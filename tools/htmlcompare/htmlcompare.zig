@@ -13,9 +13,12 @@
 //! glyph, each moving the point on by its advance rounded to whole
 //! pixels, and by the letter and word spacing as graphics adds it up
 //! (`_shaped.spaceOut`). The glyphs are their outlines, read by
-//! truetype.library's code and filled by vector.library's, not hinted,
-//! and a character that is not shown - a joiner, a soft hyphen, a
-//! variation selector - takes no room.
+//! truetype.library's code and filled by vector.library's, not hinted
+//! but fitted up and down as truetype.library 1.10's font images fit
+//! them - the baseline, the x-height and the cap height on whole rows
+//! (`render.Scale`), a bolder face's as diskfont's `Fit` has it -, as
+//! the machine draws a page's text, and a character that is not shown
+//! - a joiner, a soft hyphen, a variation selector - takes no room.
 //!
 //! **Fonts** are the disk's Liberation families (`--fonts`, where
 //! scripts/fetch-fonts.sh puts them) and WPT's Ahem, which the tests
@@ -2418,16 +2421,27 @@ const Fonts = struct {
             if (painter.paint(@ptrCast(@constCast(font)), index, m, how.paint.colour)) return;
         }
         r.path.clear();
+        // A glyph filled on a line - or standing upright in a column -
+        // is a font image's on the machine, rendered by truetype.library
+        // with its heights on rows' edges (`render.Scale`): its points
+        // put there. One stroked, or turned with its line, is the
+        // outline as it is.
+        const fit = if (how.stroke == null and how.turn == null and m.b == 0 and m.c == 0)
+            tt.render.scaleOf(font, truetype.TTSIZE_EM | @as(u32, @intCast(@max(how.face.em, 0))))
+        else
+            null;
         // Drawn bolder: the outline grown at the em's pixels, filled
         // through `m` over the em's scale.
         if (how.face.bolder > 0 and how.stroke == null) {
             const s = how.face.scale();
-            if (!(s > 0) or !f.addBolder(how.face, index, r.path)) return;
+            if (!(s > 0) or !f.addBolder(how.face, index, r.path, fit)) return;
             const at = vector.Matrix{ .a = m.a / s, .b = m.b / s, .c = m.c / s, .d = m.d / s, .e = m.e, .f = m.f };
             _ = r.canvas.fill(r.path, at, how.paint, vector.RULE_NONZERO);
             return;
         }
-        if (!f.addGlyph(font, index, r.path)) return;
+        if (fit) |scale| {
+            if (!f.addFitted(font, index, r.path, scale)) return;
+        } else if (!f.addGlyph(font, index, r.path)) return;
         if (how.stroke) |stroke| {
             _ = r.canvas.stroke(r.path, m, how.paint, &stroke);
         } else _ = r.canvas.fill(r.path, m, how.paint, vector.RULE_NONZERO);
@@ -2436,6 +2450,18 @@ const Fonts = struct {
     /// The outline of `index` added to `path`, in the font's units, y up.
     fn addGlyph(f: *Fonts, font: *const tt.outline.Font, index: u32, path: *module.Path) bool {
         const segments = f.segmentsOf(font, index) orelse return false;
+        _ = path.addSegments(f.verbs[0..segments.verb_count], f.segment_points[0..segments.point_count]);
+        return true;
+    }
+
+    /// The outline of `index` added to `path` as truetype.library renders
+    /// it at `scale`: in the font's units, y up, each point's height
+    /// moved to where the scale's fitted heights put it (`Scale.above`).
+    fn addFitted(f: *Fonts, font: *const tt.outline.Font, index: u32, path: *module.Path, scale: tt.render.Scale) bool {
+        const segments = f.segmentsOf(font, index) orelse return false;
+        if (scale.factor > 0) {
+            for (f.segment_points[0..segments.point_count]) |*p| p.y = scale.above(p.y) / scale.factor;
+        }
         _ = path.addSegments(f.verbs[0..segments.verb_count], f.segment_points[0..segments.point_count]);
         return true;
     }
@@ -2459,7 +2485,7 @@ const Fonts = struct {
     /// The outline of `index` in `face` grown outward by `face.bolder`
     /// pixels as diskfont.library 1.25 grows it (`font/_embolden.zig`),
     /// added to `path` as lines, in pixels at the face's em, y up.
-    fn addBolder(f: *Fonts, face: *const Face, index: u32, path: *module.Path) bool {
+    fn addBolder(f: *Fonts, face: *const Face, index: u32, path: *module.Path, fit: ?tt.render.Scale) bool {
         const segments = f.segmentsOf(&face.font, index) orelse return false;
         const verbs = f.verbs[0..segments.verb_count];
         const room = embolden.roomOf(verbs);
@@ -2471,7 +2497,9 @@ const Fonts = struct {
             f.bold.verbs.len < @as(usize, room.points) + 2 * @as(usize, room.ends) or f.bold.path.len < room.points) return false;
         const s = face.scale();
         const at = f.bold.points[0..segments.point_count];
-        for (at, f.segment_points[0..segments.point_count]) |*p, q| p.* = .{ .x = q.x * s, .y = q.y * s };
+        // Its heights on rows' edges, as diskfont.library puts them
+        // (`_embolden.Fit`, truetype.library's `Scale`).
+        for (at, f.segment_points[0..segments.point_count]) |*p, q| p.* = .{ .x = q.x * s, .y = if (fit) |scale| scale.above(q.y) else q.y * s };
         const rest = f.bold.points[segments.point_count..];
         var flat = embolden.Polygons{ .points = rest[0..room.points], .ends = f.bold.ends[0..room.ends] };
         embolden.flatten(verbs, at, &flat);
@@ -4144,14 +4172,49 @@ fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *con
                 inner.clip = .{ 0, 0, @intCast(width), @intCast(height) };
                 // What is under it filtered, the first it shows.
                 if (effects.backdropSpan(grp)) |under| backdrop: {
-                    const b = effects.Span{ @max(r.clip[0], left + under[0]), @max(r.clip[1], top + under[1]), @min(r.clip[2], left + under[2]), @min(r.clip[3], top + under[3]) };
+                    // Past the clips it is in, as drawpage.zig reads it
+                    // (html.library 1.74).
+                    const b = effects.Span{ @max(0, left + under[0]), @max(0, top + under[1]), @min(@as(i32, @intCast(r.width)), left + under[2]), @min(@as(i32, @intCast(r.height)), top + under[3]) };
                     if (b[2] <= b[0] or b[3] <= b[1]) break :backdrop;
                     // Round it as far as the filter reads, mirrored.
                     const spread = effects.backdropReach(store, grp);
                     var copy = Layer.init(.{ b[0] - spread, b[1] - spread, b[2] + spread, b[3] + spread }) orelse break :backdrop;
                     defer copy.deinit();
                     const across: usize = @intCast(b[2] - b[0]);
-                    for (0..@as(usize, @intCast(b[3] - b[1]))) |row| {
+                    // Past the groups it is in that only cut what they
+                    // hold to a rounded box, as Chrome reads it
+                    // (`fx.passesBackdrop`, html.library 1.74).
+                    var low = group_depth;
+                    while (low > 0) : (low -= 1) {
+                        const o = &groups[low - 1];
+                        if (o.straight != null) {
+                            if (o.group.backdrop_root) break;
+                            continue;
+                        }
+                        if (o.zoom != null or o.pre != null or o.at != null or o.scale != 1 or !effects.passesBackdrop(o.group)) break;
+                    }
+                    if (low < group_depth) {
+                        var direct: Direct = .{};
+                        // Where a pixel of `r` is on each raster down to
+                        // the one the outermost is laid on.
+                        var off = [2]i32{ 0, 0 };
+                        var j = group_depth;
+                        while (j > low) {
+                            j -= 1;
+                            if (groups[j].straight != null) continue;
+                            off[0] += groups[j].left + groups[j].source[0];
+                            off[1] += groups[j].top + groups[j].source[1];
+                        }
+                        const corner = [2]i32{ b[0] - spread, b[1] - spread };
+                        const base_raster = groups[low].under;
+                        effects.layUnder(&direct, copy.canvas(), copy.path(), base_raster.pens.ptr, base_raster.width, base_raster.height, base_raster.width * 4, @floatFromInt(-off[0] - corner[0]), @floatFromInt(-off[1] - corner[1]));
+                        for (groups[low..group_depth]) |*o| {
+                            if (o.straight != null) continue;
+                            off[0] -= o.left + o.source[0];
+                            off[1] -= o.top + o.source[1];
+                            effects.layUnder(&direct, copy.canvas(), copy.path(), o.raster.pens.ptr, o.raster.width, o.raster.height, o.raster.width * 4, @floatFromInt(-off[0] - corner[0]), @floatFromInt(-off[1] - corner[1]));
+                        }
+                    } else for (0..@as(usize, @intCast(b[3] - b[1]))) |row| {
                         const from = (@as(usize, @intCast(b[1])) + row) * r.width + @as(usize, @intCast(b[0]));
                         const to = (row + @as(usize, @intCast(spread))) * copy.width + @as(usize, @intCast(spread));
                         @memcpy(copy.pens[to..][0..across], r.pens[from..][0..across]);
@@ -4694,7 +4757,7 @@ const TurnedCopy = struct { handle: *anyopaque, turn: u8, picture: pictures.Pict
 var turned_copies: std.ArrayList(TurnedCopy) = .empty;
 /// The SVG files of the drawn pictures opened, by their handles: what
 /// `openIn` draws them again from, as html.library keeps them.
-const DrawnFile = struct { handle: *anyopaque, bytes: []u8, hit_boxes: bool = false };
+const DrawnFile = struct { handle: *anyopaque, bytes: []u8, hit_boxes: bool = false, dark: bool = false };
 var drawn_files: std.ArrayList(DrawnFile) = .empty;
 
 /// The picture `handle` as an item draws it, turned by `turn`.
@@ -4964,13 +5027,17 @@ const Context = struct {
         const hit_boxes = size.hit_boxes;
         sources.hit_boxes = hit_boxes;
         defer sources.hit_boxes = false;
+        // In a box whose used colour scheme is dark: drawn as in a dark
+        // one (svg.datatype 1.26's `PDTA_Dark`).
+        sources.dark = size.dark;
+        defer sources.dark = false;
         const natural = svgdraw.naturalOf(gpa, bytes) orelse return null;
         const held = heldOf(svgdraw.pictureOf(gpa, sources, bytes) orelse return null) orelse return null;
         const copy = gpa.dupe(u8, bytes) catch {
             closePicture(context, held);
             return null;
         };
-        drawn_files.append(gpa, .{ .handle = held, .bytes = copy, .hit_boxes = hit_boxes }) catch {
+        drawn_files.append(gpa, .{ .handle = held, .bytes = copy, .hit_boxes = hit_boxes, .dark = size.dark }) catch {
             gpa.free(copy);
             closePicture(context, held);
             return null;
@@ -5002,6 +5069,8 @@ const Context = struct {
             sources.as_image = true;
             sources.hit_boxes = file.hit_boxes;
             defer sources.hit_boxes = false;
+            sources.dark = file.dark;
+            defer sources.dark = false;
             const box = [2]f32{ @as(f32, @floatFromInt(width)) / unit, @as(f32, @floatFromInt(height)) / unit };
             return heldOf(svgdraw.pictureIn(gpa, sources, file.bytes, box) orelse return null);
         }

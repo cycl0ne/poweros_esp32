@@ -466,6 +466,43 @@ pub fn textVertical(c: *const Content) Vertical {
     return .{ .ascent = p.ascent, .descent = p.descent, .shift = p.shift, .font_ascent = p.font_ascent, .font_descent = p.font_descent };
 }
 
+/// The character `-webkit-text-security` masks a style's text with -
+/// Blink's disc, white bullet or black square -; null for none, and
+/// where css.library keeps no such property (`flow.Layout.text_security`).
+fn secureMask(l: *const flow.Layout, st: *const css.Style) ?u32 {
+    if (!l.text_security) return null;
+    return switch (st.text.text_security) {
+        .none => null,
+        .disc => 0x2022,
+        .circle => 0x25E6,
+        .square => 0x25A0,
+    };
+}
+
+/// Where the character as a reader counts it at `from` of `text` ends:
+/// its code point and those that join it - combining marks, variation
+/// selectors, an emoji's modifiers, a second regional indicator, what a
+/// zero width joiner joins.
+fn clusterEnd(text: []const u8, from: usize) usize {
+    const first = utf8.read(text[from..]);
+    var end = from + @max(1, first.length);
+    var prev = first.char;
+    var indicators: u32 = if (first.char >= 0x1F1E6 and first.char <= 0x1F1FF) 1 else 0;
+    while (end < text.len) {
+        const r = utf8.read(text[end..]);
+        const c = r.char;
+        const mark = (c >= 0x300 and c <= 0x36F) or (c >= 0x1AB0 and c <= 0x1AFF) or (c >= 0x1DC0 and c <= 0x1DFF) or
+            (c >= 0x20D0 and c <= 0x20FF) or (c >= 0xFE00 and c <= 0xFE0F) or (c >= 0xFE20 and c <= 0xFE2F) or
+            (c >= 0x1F3FB and c <= 0x1F3FF) or (c >= 0xE0100 and c <= 0xE01EF) or (c >= 0xE0020 and c <= 0xE007F) or c == 0x200D;
+        const indicator = c >= 0x1F1E6 and c <= 0x1F1FF and indicators == 1;
+        if (!mark and !indicator and prev != 0x200D) break;
+        if (indicator) indicators += 1;
+        end += @max(1, r.length);
+        prev = c;
+    }
+    return end;
+}
+
 /// A run of text, its white space collapsed and its characters
 /// transformed as its style says; a line feed kept is a forced break
 /// between two runs. A text combined (`combinedIn`, since 1.34) is
@@ -524,6 +561,30 @@ pub fn addText(c: *Content, b: *Box) Error!void {
             // Blink's control item that is not shaped: no room,
             // nothing drawn (since 1.62).
             i += 1;
+            continue;
+        }
+        // Masked (`-webkit-text-security`, since 1.74): each character
+        // as a reader counts it - its marks with it -, its spaces too,
+        // one disc, circle or square, before white space is collapsed,
+        // as Blink's `LayoutText::SecureText` masks it.
+        // Its text transformed first, each character `text-transform`
+        // makes masked: `ß` upper case two (Blink's
+        // `TransformAndSecureOriginalText`).
+        if (secureMask(c.l, st)) |mask| {
+            const end = clusterEnd(text, i);
+            const one = utf8.read(text[i..end]);
+            var count: usize = 1;
+            if (transforming) {
+                const title = next_capital < capitals.len and capitals.items()[next_capital] == i;
+                if (title) next_capital += 1;
+                var chars: [3]u32 = undefined;
+                const first = utf8.read(text[i..]);
+                count = std.math.clamp(transform.applyIn(c.l.unicode_base, t, tailoring, text, i, first.char, title, false, false, &chars).chars.len, 1, 3);
+            }
+            const masks = [3]u32{ mask, mask, mask };
+            c.after_space = false;
+            try c.putChars(text[i..end], if (one.length == end - i) one.char else none, masks[0..count], i);
+            i = end;
             continue;
         }
         if (!spaceIn(collapse, ch)) {

@@ -616,9 +616,10 @@ pub fn initialOf(w: *Walk, number: u32) Error!?custom.Value {
         .palette = w.cascade.settings.palette,
         .kept = &w.cascade.kept,
     };
-    var b: computed.Builder = undefined;
+    const b = try w.takeBuilder();
+    defer w.giveBuilder();
     b.begin(&context);
-    const text = (try w.registeredValue(r.registration, initial.text, &b)) orelse initial.text;
+    const text = (try w.registeredValue(r.registration, initial.text, b)) orelse initial.text;
     const value = try custom.valueOf(w.memory, text);
     while (w.cascade.initials.len <= number) if (!w.cascade.initials.append(w.memory, null)) return error.OutOfMemory;
     w.cascade.initials.items()[number] = value;

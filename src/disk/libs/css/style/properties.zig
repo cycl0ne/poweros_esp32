@@ -129,6 +129,8 @@ const corner_shapes: []const []const u8 = &.{ "corner-top-left-shape", "corner-t
 const sizes: []const []const u8 = &.{ "width", "height" };
 const min_sizes: []const []const u8 = &.{ "min-width", "min-height" };
 const max_sizes: []const []const u8 = &.{ "max-width", "max-height" };
+/// `overflow`'s axes, for `overflow-inline` and `overflow-block` (r36).
+const overflows: []const []const u8 = &.{ "overflow-x", "overflow-y" };
 /// `rule`'s longhands, both axes' rules (1.42).
 const gap_rule_longhands: []const []const u8 = &.{ "column-rule-width", "column-rule-style", "column-rule-color", "row-rule-width", "row-rule-style", "row-rule-color" };
 /// `rule-inset`'s, both axes' four insets (1.42).
@@ -304,7 +306,8 @@ pub const table = [_]Property{
     long("text-transform", true, "none", "none | math-auto | [ capitalize | uppercase | lowercase ] || full-width || full-size-kana"),
     long("letter-spacing", true, "normal", "normal | <length-percentage>"),
     long("word-spacing", true, "normal", "normal | <length-percentage>"),
-    long("white-space-collapse", true, "collapse", "collapse | discard | preserve | preserve-breaks | preserve-spaces | break-spaces"),
+    // `discard` and `preserve-spaces` not: Chrome 159 reads neither (1.44).
+    long("white-space-collapse", true, "collapse", "collapse | preserve | preserve-breaks | break-spaces"),
     long("text-wrap-mode", true, "wrap", "wrap | nowrap"),
     long("text-wrap-style", true, "auto", "auto | balance | stable | pretty"),
     long("tab-size", true, "8", "<number [0,∞]> | <length [0,∞]>"),
@@ -388,7 +391,8 @@ pub const table = [_]Property{
 
     // The properties only a script's view transitions use: read, and
     // nothing done with them (§3.9).
-    long("view-transition-name", false, "none", "none | auto | match-element | <custom-ident>"),
+    // `auto` not: Chrome 159 reads it not (1.44).
+    long("view-transition-name", false, "none", "none | match-element | <custom-ident !auto>"),
     long("view-transition-class", false, "none", "none | <custom-ident>+"),
 
     // Positioning, floats, stacking (CSS Position 3, CSS 2.1 §9.5, CSS
@@ -440,7 +444,8 @@ pub const table = [_]Property{
     // What overflows (CSS Overflow 3 and 4, CSS Scrollbars 1): row 6.
     // `max-lines` as web-platform-tests read it, `auto || <integer>`: its
     // initial value, none, is set by `line-clamp: none` alone.
-    long("text-overflow", false, "clip", "[ clip | ellipsis | <string> ]{1,2}"),
+    // One value: Chrome 159 reads no second, for the line's start (1.44).
+    long("text-overflow", false, "clip", "clip | ellipsis | <string>"),
     long("max-lines", false, "none", "<integer [1,∞]> || auto"),
     long("block-ellipsis", true, "no-ellipsis", "no-ellipsis | ellipsis | <string>"),
     long("continue", false, "normal", "normal | discard | collapse | -webkit-legacy"),
@@ -506,13 +511,14 @@ pub const table = [_]Property{
     // Fields, the pointer and scrolling (CSS UI 4, CSS Scroll Snap 1, CSS
     // Overscroll Behavior 1, CSSOM View, CSS Scroll Anchoring 1): row 10
     // (E45).
-    long("appearance", false, "none", "none | auto | base | base-select | searchfield | textarea | checkbox | radio | menulist | listbox | meter | progress-bar | button | textfield | menulist-button"),
+    long("appearance", false, "none", "none | auto | base-select | searchfield | textarea | checkbox | radio | menulist | listbox | meter | progress-bar | button | textfield | menulist-button"),
     long("accent-color", true, "auto", "auto | <color>"),
     long("caret-color", true, "auto", "auto | <color> [ auto | <color> ]?"),
     long("caret-shape", true, "auto", "auto | bar | block | underscore"),
     long("caret-animation", true, "auto", "auto | manual"),
     long("field-sizing", false, "fixed", "fixed | content"),
-    long("user-select", false, "auto", "auto | text | none | contain | all"),
+    // `contain` not: Chrome 159 reads it not (1.44).
+    long("user-select", false, "auto", "auto | text | none | all"),
     long("interactivity", true, "auto", "auto | inert"),
     long("resize", false, "none", "none | both | horizontal | vertical | block | inline"),
     long("cursor", true, "auto", "[ <cursor-image> , ]* <cursor-predefined>"),
@@ -733,6 +739,9 @@ pub const table = [_]Property{
     logicalOf("min-block-size", "min-width", min_sizes, .block_axis),
     logicalOf("max-inline-size", "max-width", max_sizes, .inline_axis),
     logicalOf("max-block-size", "max-width", max_sizes, .block_axis),
+    // The flow-relative overflows, as Chrome 159 reads them (r36).
+    logicalOf("overflow-inline", "overflow-x", overflows, .inline_axis),
+    logicalOf("overflow-block", "overflow-x", overflows, .block_axis),
     logicalSides("scroll-padding-", "", "scroll-padding-top", scroll_paddings)[0],
     logicalSides("scroll-padding-", "", "scroll-padding-top", scroll_paddings)[1],
     logicalSides("scroll-padding-", "", "scroll-padding-top", scroll_paddings)[2],
@@ -773,7 +782,6 @@ pub const table = [_]Property{
     short("scroll-padding-inline", "<'scroll-padding-top'>{1,2}", &.{ "scroll-padding-inline-start", "scroll-padding-inline-end" }, .pair),
     short("scroll-margin-block", "<'scroll-margin-top'>{1,2}", &.{ "scroll-margin-block-start", "scroll-margin-block-end" }, .pair),
     short("scroll-margin-inline", "<'scroll-margin-top'>{1,2}", &.{ "scroll-margin-inline-start", "scroll-margin-inline-end" }, .pair),
-    short("caret", "<'caret-color'> || <'caret-animation'> || <'caret-shape'>", &.{ "caret-color", "caret-animation", "caret-shape" }, .parts),
     short("contain-intrinsic-size", "<'contain-intrinsic-width'>{1,2}", intrinsic_sizes, .pair),
     short("container", "<'container-name'> [ / <'container-type'> ]?", &.{ "container-name", "container-type" }, .parts),
     // CSS Anchor Positioning 1's (1.42).
@@ -891,7 +899,7 @@ pub const table = [_]Property{
     short("list-style", "<'list-style-position'> || <'list-style-image'> || <'list-style-type'>", &.{
         "list-style-position", "list-style-image", "list-style-type",
     }, .special),
-    short("font-synthesis", "none | [ weight || style || small-caps || position ]", &.{
+    short("font-synthesis", "none | [ weight || style || small-caps ]", &.{
         "font-synthesis-weight", "font-synthesis-style", "font-synthesis-small-caps", "font-synthesis-position",
     }, .special),
     short("font", "[ [ <'font-style'> || <font-variant-css2> || <'font-weight'> || <font-width-css3> ]? <'font-size'> [ / <'line-height'> ]? <'font-family'> ] | caption | icon | menu | message-box | small-caption | status-bar", &.{
@@ -909,7 +917,8 @@ pub const table = [_]Property{
         .{ .from = "marker-start", .to = &.{ "marker-start", "marker-mid", "marker-end" } },
     }),
     // SVG 1.1's, which CSS replaced: `kerning` as `font-kerning` (auto
-    // auto, a length of 0 none, another normal). Not
+    // auto, a length of 0 none, another normal) - kept for SVG's
+    // documents, though Chrome 159 reads it not. Not
     // `glyph-orientation-vertical` (since 1.40): Chrome 159 reads it
     // nowhere - `CSS.supports` false for every value, passed over in a
     // sheet, in `style=` and as an SVG attribute -, where 1.2 to 1.39
@@ -966,9 +975,6 @@ pub const table = [_]Property{
     alias("grid-row-gap", "row-gap"),
     alias("grid-column-gap", "column-gap"),
     alias("font-stretch", "font-width"),
-    alias("-webkit-text-decoration-line", "text-decoration-line"),
-    alias("-webkit-text-decoration-color", "text-decoration-color"),
-    alias("-webkit-text-decoration-style", "text-decoration-style"),
     alias("-webkit-appearance", "appearance"),
     alias("-webkit-user-select", "user-select"),
     // The columns' names before CSS Multi-column Layout 1, as Blink and
@@ -1009,6 +1015,125 @@ pub const table = [_]Property{
     alias("-webkit-text-emphasis-style", "text-emphasis-style"),
     alias("-webkit-text-emphasis-color", "text-emphasis-color"),
     alias("-webkit-text-emphasis-position", "text-emphasis-position"),
+
+    // The -webkit- names Chrome 159 still reads (1.44), each as its
+    // css_properties.json5 has it: another name of the standard property
+    // (`alias_of`), ...
+    alias("-webkit-backface-visibility", "backface-visibility"),
+    alias("-webkit-box-shadow", "box-shadow"),
+    alias("-webkit-box-sizing", "box-sizing"),
+    alias("-webkit-clip-path", "clip-path"),
+    alias("-webkit-filter", "filter"),
+    alias("-webkit-font-feature-settings", "font-feature-settings"),
+    alias("-webkit-hyphenate-character", "hyphenate-character"),
+    alias("-webkit-opacity", "opacity"),
+    alias("-webkit-perspective-origin", "perspective-origin"),
+    alias("-webkit-shape-outside", "shape-outside"),
+    alias("-webkit-shape-margin", "shape-margin"),
+    alias("-webkit-shape-image-threshold", "shape-image-threshold"),
+    alias("-webkit-transform-origin", "transform-origin"),
+    alias("-webkit-transform-style", "transform-style"),
+    alias("-webkit-mask-image", "mask-image"),
+    alias("-webkit-mask-position", "mask-position"),
+    alias("-webkit-mask-repeat", "mask-repeat"),
+    alias("-webkit-mask-size", "mask-size"),
+    alias("-webkit-print-color-adjust", "print-color-adjust"),
+    alias("-webkit-text-size-adjust", "text-size-adjust"),
+    alias("-webkit-app-region", "app-region"),
+    // ... the flow-relative ones by their old words (before and after
+    // the block's sides, start and end the line's) ...
+    alias("-webkit-border-before", "border-block-start"),
+    alias("-webkit-border-after", "border-block-end"),
+    alias("-webkit-border-start", "border-inline-start"),
+    alias("-webkit-border-end", "border-inline-end"),
+    alias("-webkit-border-before-color", "border-block-start-color"),
+    alias("-webkit-border-after-color", "border-block-end-color"),
+    alias("-webkit-border-start-color", "border-inline-start-color"),
+    alias("-webkit-border-end-color", "border-inline-end-color"),
+    alias("-webkit-border-before-style", "border-block-start-style"),
+    alias("-webkit-border-after-style", "border-block-end-style"),
+    alias("-webkit-border-start-style", "border-inline-start-style"),
+    alias("-webkit-border-end-style", "border-inline-end-style"),
+    alias("-webkit-border-before-width", "border-block-start-width"),
+    alias("-webkit-border-after-width", "border-block-end-width"),
+    alias("-webkit-border-start-width", "border-inline-start-width"),
+    alias("-webkit-border-end-width", "border-inline-end-width"),
+    alias("-webkit-margin-before", "margin-block-start"),
+    alias("-webkit-margin-after", "margin-block-end"),
+    alias("-webkit-margin-start", "margin-inline-start"),
+    alias("-webkit-margin-end", "margin-inline-end"),
+    alias("-webkit-padding-before", "padding-block-start"),
+    alias("-webkit-padding-after", "padding-block-end"),
+    alias("-webkit-padding-start", "padding-inline-start"),
+    alias("-webkit-padding-end", "padding-inline-end"),
+    alias("-webkit-logical-width", "inline-size"),
+    alias("-webkit-logical-height", "block-size"),
+    alias("-webkit-min-logical-width", "min-inline-size"),
+    alias("-webkit-min-logical-height", "min-block-size"),
+    alias("-webkit-max-logical-width", "max-inline-size"),
+    alias("-webkit-max-logical-height", "max-block-size"),
+    // ... the standard one read with Blink's older words or forms
+    // (`expandWebkit`) ...
+    short("-webkit-background-clip", "[ <visual-box> | text ]#", &.{"background-clip"}, .special),
+    short("-webkit-background-origin", "[ <visual-box> | border | padding | content ]#", &.{"background-origin"}, .special),
+    // One size for both axes.
+    short("-webkit-background-size", "<bg-size>#", &.{"background-size"}, .special),
+    short("-webkit-mask-clip", "[ <webkit-box> | text ]#", &.{"mask-clip"}, .special),
+    short("-webkit-mask-origin", "<webkit-box>#", &.{"mask-origin"}, .special),
+    short("-webkit-mask-composite", "<webkit-composite>#", &.{"mask-composite"}, .special),
+    short("-webkit-mask", "<webkit-mask-layer>#", mask_longhands, .special),
+    // `always` is `column`.
+    short("-webkit-column-break-before", "auto | always | avoid", &.{"break-before"}, .special),
+    short("-webkit-column-break-after", "auto | always | avoid", &.{"break-after"}, .special),
+    short("-webkit-column-break-inside", "auto | avoid", &.{"break-inside"}, .special),
+    // `after-white-space`, Blink's for editing, as `auto`.
+    short("-webkit-line-break", "auto | loose | normal | strict | after-white-space", &.{"line-break"}, .special),
+    // A number is pixels, here and in `perspective()`.
+    short("-webkit-perspective", "none | <length [0,∞]>", &.{"perspective"}, .special),
+    short("-webkit-transform", "none | [ <transform-function-2d> | <webkit-transform-function-3d> ]+", &.{"transform"}, .special),
+    // `border-image` with `fill` wherever a slice is given.
+    short("-webkit-border-image", "<'border-image-source'> || <'border-image-slice'> [ / <'border-image-width'> | / <'border-image-width'>? / <'border-image-outset'> ]? || <'border-image-repeat'>", &.{
+        "border-image-source", "border-image-slice", "border-image-width", "border-image-outset", "border-image-repeat",
+    }, .parts),
+    // ... and Blink's own, read and kept, nothing drawn by them:
+    // smoothing (Linux has none), the tap highlight, dragging, a window's
+    // drag region, printing, text inflation on phones, the locale, the
+    // editing ones, Blink's inner decorations; and the longhands Blink
+    // splits a property into that css.library keeps whole (each axis of
+    // `border-spacing`, `transform-origin`, `perspective-origin`,
+    // `mask-position`), and `-webkit-mask-box-image` (no `mask-border`).
+    long("-webkit-font-smoothing", true, "auto", "auto | none | antialiased | subpixel-antialiased"),
+    long("-webkit-tap-highlight-color", true, "rgba(0, 0, 0, 0.18)", "<color>"),
+    long("-webkit-user-drag", false, "auto", "auto | none | element"),
+    long("app-region", false, "none", "none | drag | no-drag"),
+    long("print-color-adjust", true, "economy", "economy | exact"),
+    long("text-size-adjust", true, "auto", "auto | none | <percentage [0,∞]>"),
+    long("-webkit-locale", true, "auto", "auto | <string>"),
+    long("-webkit-rtl-ordering", true, "logical", "logical | visual"),
+    long("-webkit-user-modify", true, "read-only", "read-only | read-write | read-write-plaintext-only"),
+    long("-webkit-text-decorations-in-effect", true, "none", "none | [ underline || overline || line-through || blink ]"),
+    long("-webkit-border-horizontal-spacing", true, "0px", "<length [0,∞]>"),
+    long("-webkit-border-vertical-spacing", true, "0px", "<length [0,∞]>"),
+    long("-webkit-transform-origin-x", false, "50%", "<length-percentage> | left | center | right"),
+    long("-webkit-transform-origin-y", false, "50%", "<length-percentage> | top | center | bottom"),
+    long("-webkit-transform-origin-z", false, "0px", "<length>"),
+    long("-webkit-perspective-origin-x", false, "50%", "<length-percentage> | left | center | right"),
+    long("-webkit-perspective-origin-y", false, "50%", "<length-percentage> | top | center | bottom"),
+    long("-webkit-mask-position-x", false, "0%", "[ center | [ left | right ] <length-percentage>? | <length-percentage> ]#"),
+    long("-webkit-mask-position-y", false, "0%", "[ center | [ top | bottom ] <length-percentage>? | <length-percentage> ]#"),
+    long("-webkit-mask-box-image-source", false, "none", "none | <image>"),
+    long("-webkit-mask-box-image-slice", false, "0 fill", "[ <number [0,∞]> | <percentage [0,∞]> ]{1,4} && fill?"),
+    long("-webkit-mask-box-image-width", false, "auto", "[ <length-percentage [0,∞]> | <number [0,∞]> | auto ]{1,4}"),
+    long("-webkit-mask-box-image-outset", false, "0", "[ <length [0,∞]> | <number [0,∞]> ]{1,4}"),
+    long("-webkit-mask-box-image-repeat", false, "stretch", "[ stretch | repeat | round | space ]{1,2}"),
+    short("-webkit-mask-box-image", "<'-webkit-mask-box-image-source'> || <'-webkit-mask-box-image-slice'> [ / <'-webkit-mask-box-image-width'> | / <'-webkit-mask-box-image-width'>? / <'-webkit-mask-box-image-outset'> ]? || <'-webkit-mask-box-image-repeat'>", &.{
+        "-webkit-mask-box-image-source", "-webkit-mask-box-image-slice", "-webkit-mask-box-image-width", "-webkit-mask-box-image-outset", "-webkit-mask-box-image-repeat",
+    }, .parts),
+    // Blink's, with a field each (approved 2026-12-25, since 1.44): the
+    // text drawn as dots, and the box's reflection, `none` its initial
+    // value alone (Chrome 159 does not read the word).
+    long("-webkit-text-security", true, "none", "none | disc | circle | square"),
+    long("-webkit-box-reflect", false, "none", "[ above | below | left | right ] [ <length-percentage> <webkit-reflect-mask>? ]?"),
 };
 
 /// `font-language-override`'s string: one to four characters from U+20
@@ -1023,6 +1148,119 @@ fn languageTagValid(values: *const syntax.Values, matches: []const grammar.Match
     }
     return true;
 }
+
+/// Every `path()`'s string SVG's path data without an error, as Chrome
+/// 159 reads it in `clip-path`, `shape-outside` and `offset-path` (1.44):
+/// a move first, each command with whole sets of numbers - an arc's
+/// flags `0` or `1` -, none after a close but a command; not empty.
+fn pathsValid(values: *const syntax.Values, matches: []const grammar.Match) bool {
+    for (matches, 0..) |m, i| {
+        if (m.role != .function or !std.ascii.eqlIgnoreCase(m.node.text, "path")) continue;
+        for (matches[i + 1 ..][0..m.inner]) |a| {
+            if (a.role != .leaf or a.node.kind != .basic or a.node.basic != .string) continue;
+            if (!pathDataValid(values.string(values.items()[a.start].value))) return false;
+        }
+    }
+    return true;
+}
+
+pub fn pathDataValid(text: []const u8) bool {
+    var r = PathReader{ .text = text };
+    r.space();
+    if (r.at == text.len) return false;
+    var first = true;
+    var command: u8 = 0;
+    while (true) {
+        r.space();
+        if (r.at == text.len) return true;
+        const c = text[r.at];
+        if (std.ascii.isAlphabetic(c)) {
+            command = c;
+            r.at += 1;
+        } else if (command == 0 or command == 'Z' or command == 'z') {
+            return false;
+        }
+        if (first and command != 'M' and command != 'm') return false;
+        first = false;
+        const count: usize = switch (command) {
+            'Z', 'z' => 0,
+            'H', 'h', 'V', 'v' => 1,
+            'M', 'm', 'L', 'l', 'T', 't' => 2,
+            'S', 's', 'Q', 'q' => 4,
+            'C', 'c' => 6,
+            'A', 'a' => 7,
+            else => return false,
+        };
+        for (0..count) |k| {
+            if (k > 0) r.comma();
+            r.space();
+            const ok = if ((command == 'A' or command == 'a') and (k == 3 or k == 4)) r.flag() else r.number();
+            if (!ok) return false;
+        }
+        // A number set after a move goes on as lines.
+        if (command == 'M') command = 'L';
+        if (command == 'm') command = 'l';
+        // A comma between two sets, none after the last.
+        if (count > 0) {
+            r.space();
+            if (r.at < text.len and text[r.at] == ',') {
+                r.at += 1;
+                if (r.peekEnd()) return false;
+            }
+        }
+    }
+}
+
+const PathReader = struct {
+    text: []const u8,
+    at: usize = 0,
+
+    fn space(r: *PathReader) void {
+        while (r.at < r.text.len and (r.text[r.at] == ' ' or r.text[r.at] == '\t' or r.text[r.at] == '\n' or r.text[r.at] == '\r' or r.text[r.at] == 0x0C)) r.at += 1;
+    }
+
+    /// Spaces with one comma among them.
+    fn comma(r: *PathReader) void {
+        r.space();
+        if (r.at < r.text.len and r.text[r.at] == ',') r.at += 1;
+        r.space();
+    }
+
+    fn peekEnd(r: *PathReader) bool {
+        var k = r.at;
+        while (k < r.text.len and (r.text[k] == ' ' or r.text[k] == '\t' or r.text[k] == '\n' or r.text[k] == '\r' or r.text[k] == 0x0C)) k += 1;
+        return k == r.text.len or std.ascii.isAlphabetic(r.text[k]);
+    }
+
+    fn flag(r: *PathReader) bool {
+        if (r.at >= r.text.len or (r.text[r.at] != '0' and r.text[r.at] != '1')) return false;
+        r.at += 1;
+        return true;
+    }
+
+    fn digits(r: *PathReader) usize {
+        const from = r.at;
+        while (r.at < r.text.len and std.ascii.isDigit(r.text[r.at])) r.at += 1;
+        return r.at - from;
+    }
+
+    fn number(r: *PathReader) bool {
+        if (r.at < r.text.len and (r.text[r.at] == '+' or r.text[r.at] == '-')) r.at += 1;
+        var whole = r.digits();
+        if (r.at < r.text.len and r.text[r.at] == '.') {
+            r.at += 1;
+            whole += r.digits();
+        }
+        if (whole == 0) return false;
+        if (r.at < r.text.len and (r.text[r.at] == 'e' or r.text[r.at] == 'E')) {
+            const back = r.at;
+            r.at += 1;
+            if (r.at < r.text.len and (r.text[r.at] == '+' or r.text[r.at] == '-')) r.at += 1;
+            if (r.digits() == 0) r.at = back;
+        }
+        return true;
+    }
+};
 
 fn borderSide(comptime name: []const u8, comptime prefix: []const u8) Property {
     return mapped(name, "<'border-top-width'> || <'border-top-style'> || <'border-top-color'>", &.{
@@ -1054,7 +1292,8 @@ const named_table = [_]struct { []const u8, Node }{
     .{ "numeric-fraction-values", compile("diagonal-fractions | stacked-fractions") },
     .{ "east-asian-variant-values", compile("jis78 | jis83 | jis90 | jis04 | simplified | traditional") },
     .{ "east-asian-width-values", compile("full-width | proportional-width") },
-    .{ "display-outside", compile("block | inline | run-in") },
+    // Not `run-in`: Chrome 159 reads it not (1.44).
+    .{ "display-outside", compile("block | inline") },
     .{ "display-inside", compile("flow | flow-root | table | flex | grid | ruby | math") },
     .{ "display-listitem", compile("<display-outside>? && [ flow | flow-root ]? && list-item") },
     // Of ruby's internal values `ruby-text` alone, since 1.35: Chrome
@@ -1136,7 +1375,9 @@ const named_table = [_]struct { []const u8, Node }{
     .{ "icc-color()", compile("icc-color( <ident> [ ,? <number> ]+ )") },
     // CSS Backgrounds 3's (E29).
     .{ "bg-image", compile("none | <image>") },
-    .{ "bg-clip", compile("<visual-box> | border-area | text") },
+    // `border-area text` (since 1.44) the union of the two, written back
+    // in this order.
+    .{ "bg-clip", compile("<visual-box> | [ border-area || text ]") },
     // Its longest forms first: an item of a list is the first way it
     // matches.
     .{ "bg-position", compile("[ center | [ left | right ] <length-percentage>? ] && [ center | [ top | bottom ] <length-percentage>? ] | [ left | center | right | <length-percentage> ] [ top | center | bottom | <length-percentage> ] | [ left | center | right | top | bottom | <length-percentage> ]") },
@@ -1146,8 +1387,9 @@ const named_table = [_]struct { []const u8, Node }{
     .{ "visual-box", compile("content-box | padding-box | border-box") },
     .{ "bg-layer", compile("<bg-image> || <bg-position> [ / <bg-size> ]? || <repeat-style> || <attachment> || <bg-box> || <bg-box>") },
     .{ "final-bg-layer", compile("<'background-color'> || <bg-image> || <bg-position> [ / <bg-size> ]? || <repeat-style> || <attachment> || <bg-box> || <bg-box>") },
-    // A layer's boxes: `border-area` (since 1.43) its clip alone.
-    .{ "bg-box", compile("<visual-box> | border-area") },
+    // A layer's boxes: `border-area` (since 1.43) and `text` (with it,
+    // since 1.44) its clip alone.
+    .{ "bg-box", compile("<visual-box> | [ border-area || text ]") },
     // CSS Transforms 1 and 2's functions, which a registered custom
     // property's syntax names. `transform` takes the two-dimensional
     // ones (E24, brought forward from row 8) and the three-dimensional
@@ -1158,18 +1400,39 @@ const named_table = [_]struct { []const u8, Node }{
     .{ "transform-function-3d", compile("matrix3d( <number>#{16} ) | translate3d( <length-percentage> , <length-percentage> , <length> ) | translateZ( <length> ) | scale3d( [ <number> | <percentage> ]#{3} ) | scalez( [ <number> | <percentage> ] ) | rotate3d( <number> , <number> , <number> , [ <angle> | <number [0,0]> ] ) | rotateX( [ <angle> | <number [0,0]> ] ) | rotateY( [ <angle> | <number [0,0]> ] ) | rotateZ( [ <angle> | <number [0,0]> ] ) | perspective( [ <length [0,∞]> | none ] )") },
     .{ "transform-function", compile("matrix( <number>#{6} ) | translate( <length-percentage> [ , <length-percentage> ]? ) | translateX( <length-percentage> ) | translateY( <length-percentage> ) | scale( [ <number> | <percentage> ]#{1,2} ) | scaleX( [ <number> | <percentage> ] ) | scaleY( [ <number> | <percentage> ] ) | rotate( [ <angle> | <number [0,0]> ] ) | skew( [ <angle> | <number [0,0]> ] [ , [ <angle> | <number [0,0]> ] ]? ) | skewX( [ <angle> | <number [0,0]> ] ) | skewY( [ <angle> | <number [0,0]> ] ) | matrix3d( <number>#{16} ) | translate3d( <length-percentage> , <length-percentage> , <length> ) | translateZ( <length> ) | scale3d( [ <number> | <percentage> ]#{3} ) | scaleZ( [ <number> | <percentage> ] ) | rotate3d( <number> , <number> , <number> , [ <angle> | <number [0,0]> ] ) | rotateX( [ <angle> | <number [0,0]> ] ) | rotateY( [ <angle> | <number [0,0]> ] ) | rotateZ( [ <angle> | <number [0,0]> ] ) | perspective( [ <length [0,∞]> | none ] )") },
     .{ "transform-list", compile("<transform-function>+") },
+    // `-webkit-transform`'s (1.44): `perspective()` of a number too.
+    .{ "webkit-transform-function-3d", compile("matrix3d( <number>#{16} ) | translate3d( <length-percentage> , <length-percentage> , <length> ) | translateZ( <length> ) | scale3d( [ <number> | <percentage> ]#{3} ) | scalez( [ <number> | <percentage> ] ) | rotate3d( <number> , <number> , <number> , [ <angle> | <number [0,0]> ] ) | rotateX( [ <angle> | <number [0,0]> ] ) | rotateY( [ <angle> | <number [0,0]> ] ) | rotateZ( [ <angle> | <number [0,0]> ] ) | perspective( [ <length [0,∞]> | <number [0,∞]> | none ] )") },
     .{ "blend-mode", compile("normal | multiply | screen | overlay | darken | lighten | color-dodge | color-burn | hard-light | soft-light | difference | exclusion | hue | saturation | color | luminosity") },
     .{ "filter-function", compile("blur( <length [0,∞]>? ) | brightness( [ <number [0,∞]> | <percentage [0,∞]> ]? ) | contrast( [ <number [0,∞]> | <percentage [0,∞]> ]? ) | drop-shadow( [ <color>? && [ <length>{2} <length [0,∞]>? ] ] ) | grayscale( [ <number [0,∞]> | <percentage [0,∞]> ]? ) | hue-rotate( [ <angle> | <number [0,0]> ]? ) | invert( [ <number [0,∞]> | <percentage [0,∞]> ]? ) | opacity( [ <number [0,∞]> | <percentage [0,∞]> ]? ) | saturate( [ <number [0,∞]> | <percentage [0,∞]> ]? ) | sepia( [ <number [0,∞]> | <percentage [0,∞]> ]? )") },
     // CSS Images 3 and 4's pictures (E38): an address, a gradient,
     // `image-set()`'s choices, or of `light-dark()`'s two the one the
     // colour scheme picks. `image()`, `cross-fade()` and `element()` not
     // before every browser has them.
-    .{ "image", compile("<url> | <gradient> | <image-set()> | <-webkit-image-set()> | <light-dark()> | <image()>") },
+    .{ "image", compile("<url> | <gradient> | <image-set()> | <-webkit-image-set()> | <light-dark()> | <image()> | <webkit-image>") },
+    // WebKit's pictures Chrome 159 keeps (1.44): the prefixed gradients,
+    // whose direction is where they start and whose angles turn from
+    // the right against the clock; the old `-webkit-gradient()` between
+    // two points or two circles; `-webkit-cross-fade()` of two pictures.
+    .{ "webkit-image", compile("<-webkit-linear-gradient()> | <-webkit-repeating-linear-gradient()> | <-webkit-radial-gradient()> | <-webkit-repeating-radial-gradient()> | <-webkit-gradient()> | <-webkit-cross-fade()>") },
+    .{ "-webkit-linear-gradient()", compile("-webkit-linear-gradient( [ <webkit-linear-head> , ]? <webkit-stop-list> )") },
+    .{ "-webkit-repeating-linear-gradient()", compile("-webkit-repeating-linear-gradient( [ <webkit-linear-head> , ]? <webkit-stop-list> )") },
+    .{ "-webkit-radial-gradient()", compile("-webkit-radial-gradient( [ <webkit-position> , ]? [ <webkit-shape-size> , ]? <webkit-stop-list> )") },
+    .{ "-webkit-repeating-radial-gradient()", compile("-webkit-repeating-radial-gradient( [ <webkit-position> , ]? [ <webkit-shape-size> , ]? <webkit-stop-list> )") },
+    .{ "webkit-linear-head", compile("[ <angle> | <number [0,0]> | [ left | right ] || [ top | bottom ] ] || <color-interpolation-method>") },
+    .{ "webkit-stop-list", compile("<linear-color-stop> [ , <linear-color-stop> ]*") },
+    .{ "webkit-position", compile("[ left | center | right | <length-percentage> ] [ top | center | bottom | <length-percentage> ]? | [ top | bottom ] [ left | center | right ]?") },
+    .{ "webkit-shape-size", compile("[ circle | ellipse ] || [ closest-side | closest-corner | farthest-side | farthest-corner | contain | cover ] | <length-percentage [0,∞]>{2}") },
+    .{ "-webkit-gradient()", compile("-webkit-gradient( [ linear , <webkit-point> , <webkit-point> | radial , <webkit-point> , <number [0,∞]> , <webkit-point> , <number [0,∞]> ] [ , <webkit-stop> ]* )") },
+    .{ "webkit-point", compile("[ left | center | right | <number> | <percentage> ] [ top | center | bottom | <number> | <percentage> ]") },
+    .{ "webkit-stop", compile("from( <color> ) | to( <color> ) | color-stop( [ <number> | <percentage> ] , <color> )") },
+    .{ "-webkit-cross-fade()", compile("-webkit-cross-fade( [ <image> | none ] , [ <image> | none ] , [ <number> | <percentage> ] )") },
     .{ "image()", compile("image( <color> )") },
     .{ "light-dark()", compile("light-dark( [ <image> | none ] , [ <image> | none ] )") },
     .{ "image-set()", compile("image-set( <image-set-option># )") },
     .{ "-webkit-image-set()", compile("-webkit-image-set( <image-set-option># )") },
-    .{ "image-set-option", compile("[ <image> | <string> ] [ <resolution [0,∞]> || type( <string> ) ]?") },
+    // No `image-set()` in another (Chrome 159 drops it, 1.44).
+    .{ "image-set-option", compile("[ <image-set-image> | <string> ] [ <resolution [0,∞]> || type( <string> ) ]?") },
+    .{ "image-set-image", compile("<url> | <gradient> | <light-dark()> | <image()> | <webkit-image>") },
     // `cursor`'s pictures (CSS UI 4 §5.1): addresses alone, chosen among
     // by `image-set()` and `light-dark()`, each with its hot spot.
     .{ "cursor-image", compile("[ <url> | <cursor-image-set()> | <cursor-light-dark()> ] [ <number> <number> ]?") },
@@ -1213,6 +1476,14 @@ const named_table = [_]struct { []const u8, Node }{
     .{ "masking-mode", compile("alpha | luminance | match-source") },
     .{ "compositing-operator", compile("add | subtract | intersect | exclude") },
     .{ "mask-reference", compile("none | <image>") },
+    // `-webkit-mask`'s (1.44): Blink's older words of the boxes and the
+    // clip to the text, neither `no-clip` nor SVG's boxes.
+    .{ "webkit-box", compile("border-box | padding-box | content-box | border | padding | content") },
+    .{ "webkit-mask-layer", compile("<mask-reference> || <position> [ / <bg-size> ]? || <repeat-style> || <webkit-box> || [ <webkit-box> | text ] || <compositing-operator> || <masking-mode>") },
+    .{ "webkit-composite", compile("clear | copy | source-over | source-in | source-out | source-atop | destination-over | destination-in | destination-out | destination-atop | xor | plus-lighter") },
+    // `-webkit-box-reflect`'s mask (1.44): `-webkit-mask-box-image`'s
+    // value.
+    .{ "webkit-reflect-mask", compile("<'-webkit-mask-box-image-source'> || <'-webkit-mask-box-image-slice'> [ / <'-webkit-mask-box-image-width'> | / <'-webkit-mask-box-image-width'>? / <'-webkit-mask-box-image-outset'> ]? || <'-webkit-mask-box-image-repeat'>") },
     .{ "mask-layer", compile("<mask-reference> || <position> [ / <bg-size> ]? || <repeat-style> || <coord-box> || [ <coord-box> | no-clip ] || <compositing-operator> || <masking-mode>") },
     .{ "offset-path", compile("<ray()> | <url> | <offset-shape>") },
     // A basic shape without path()'s fill rule (CSS Motion 1 §2.1).
@@ -1475,7 +1746,9 @@ pub fn parseWith(memory: Memory, values: *const syntax.Values, store: *grammar.S
     }
     if (std.mem.eql(u8, p.name, "all")) return false;
     if (!options.user_agent and hasInternalKeyword(values, range)) return false;
-    var matcher = grammar.Matcher{ .values = values, .store = store, .memory = memory, .lookup = grammars, .unitless = options.unitless, .anchors = anchorsOf(target) };
+    // `-webkit-perspective`'s number is pixels, as Blink reads it (1.44).
+    const unitless = options.unitless or std.mem.eql(u8, p.name, "-webkit-perspective");
+    var matcher = grammar.Matcher{ .values = values, .store = store, .memory = memory, .lookup = grammars, .unitless = unitless, .anchors = anchorsOf(target) };
     const start: u32 = @intCast(store.matches.len);
     if (!try matcher.matchAll(&p.grammar, range)) return false;
     const count: u32 = @intCast(store.matches.len - start);
@@ -1489,7 +1762,7 @@ pub fn parseWith(memory: Memory, values: *const syntax.Values, store: *grammar.S
         else if (std.mem.eql(u8, p.name, "font-language-override"))
             languageTagValid(values, store.matches.items()[start..][0..count])
         else if (std.mem.endsWith(u8, p.name, "-timing-function"))
-            easingsValid(values, store.matches.items()[start..][0..count])
+            easingsValid(values, &store.tree, store.matches.items()[start..][0..count])
         else if (std.mem.eql(u8, p.name, "animation-name"))
             namesValid(values, store.matches.items()[start..][0..count])
         else if (std.mem.eql(u8, p.name, "list-style-type") or std.mem.eql(u8, p.name, "content"))
@@ -1500,7 +1773,7 @@ pub fn parseWith(memory: Memory, values: *const syntax.Values, store: *grammar.S
             gapListValid(store.matches.items()[start..][0..count])
         else
             true;
-        if (!valid) {
+        if (!valid or !pathsValid(values, store.matches.items()[start..][0..count])) {
             store.matches.len = start;
             return false;
         }
@@ -1511,7 +1784,7 @@ pub fn parseWith(memory: Memory, values: *const syntax.Values, store: *grammar.S
         return true;
     }
     if ((std.mem.eql(u8, p.name, "animation") or std.mem.eql(u8, p.name, "transition")) and
-        !(easingsValid(values, store.matches.items()[start..][0..count]) and namesValid(values, store.matches.items()[start..][0..count])))
+        !(easingsValid(values, &store.tree, store.matches.items()[start..][0..count]) and namesValid(values, store.matches.items()[start..][0..count])))
     {
         store.matches.len = start;
         return false;
@@ -1660,6 +1933,11 @@ fn expandShorthand(memory: Memory, values: *const syntax.Values, store: *grammar
             if (std.mem.eql(u8, p.name, "text-box") and given[1] != null and given[0] == null) {
                 given[0] = try keywordValue(memory, store, matches[0], "text-box-trim", "trim-both");
             }
+            // `-webkit-border-image`'s slice is filled (Blink's legacy
+            // parsing, 1.44).
+            if (std.mem.eql(u8, p.name, "-webkit-border-image") or std.mem.eql(u8, p.name, "-webkit-mask-box-image")) if (given[1]) |slice| {
+                given[1] = try withFill(memory, store, slice);
+            };
         },
         .special => return expandSpecial(memory, values, store, property, start, count, important, out),
     }
@@ -1672,6 +1950,7 @@ fn expandShorthand(memory: Memory, values: *const syntax.Values, store: *grammar
 /// The shorthands whose values are not shared by reference alone.
 fn expandSpecial(memory: Memory, values: *const syntax.Values, store: *grammar.Store, property: Id, start: u32, count: u32, important: bool, out: *List(Declaration)) Error!bool {
     const p = get(property);
+    if (std.mem.startsWith(u8, p.name, "-webkit-") and webkitWords(p.name, store.matches.items()[start..][0..count]) == false) return false;
     // A copy: the matches made below move the store's list.
     const matches = memory.alloc(grammar.Match, count) orelse return error.OutOfMemory;
     defer memory.free(grammar.Match, matches);
@@ -1889,8 +2168,12 @@ fn expandSpecial(memory: Memory, values: *const syntax.Values, store: *grammar.S
         expandGapInsets(p, start, matches, &given);
     } else if (std.mem.eql(u8, name, "background")) {
         if (!try expandBackground(memory, store, p, start, matches, &given)) return false;
-    } else if (std.mem.eql(u8, name, "mask")) {
+    } else if (std.mem.eql(u8, name, "mask") or std.mem.eql(u8, name, "-webkit-mask")) {
         if (!try expandMask(memory, store, p, matches, &given)) return false;
+    } else if (std.mem.eql(u8, name, "-webkit-background-size")) {
+        given[0] = try bothAxes(memory, store, matches);
+    } else if (webkitWhole(name)) {
+        given[0] = .{ .matches = .{ .start = start, .count = count } };
     } else if (std.mem.eql(u8, name, "animation") or std.mem.eql(u8, name, "transition") or std.mem.eql(u8, name, "animation-range") or
         std.mem.eql(u8, name, "scroll-timeline") or std.mem.eql(u8, name, "view-timeline"))
     {
@@ -1992,6 +2275,116 @@ fn expandSpecial(memory: Memory, values: *const syntax.Values, store: *grammar.S
         try add(memory, out, .{ .property = lookup(longhand).?, .important = important, .value = given[i] orelse .initial });
     }
     return true;
+}
+
+/// The -webkit- names `expandWebkit` gives their one longhand the value
+/// of as matched (1.44), their words made the longhand's by
+/// `webkitWords`.
+fn webkitWhole(name: []const u8) bool {
+    for ([_][]const u8{
+        "-webkit-background-clip", "-webkit-background-origin",  "-webkit-mask-clip",           "-webkit-mask-origin",
+        "-webkit-mask-composite",  "-webkit-column-break-after", "-webkit-column-break-before", "-webkit-column-break-inside",
+        "-webkit-line-break",      "-webkit-perspective",        "-webkit-transform",
+    }) |known| if (std.mem.eql(u8, name, known)) return true;
+    return false;
+}
+
+/// A -webkit- name's older words made the standard longhand's, in the
+/// store (1.44): the boxes' `border`, `padding` and `content`, the
+/// mask's clip to the text (as the border box: no field has it), the
+/// legacy compositing operators (as the one of the four that composites
+/// the alphas alike, else `add`), a column break's `always`, the line
+/// break's `after-white-space` (`auto`), a number in `perspective()`
+/// (pixels). Null for a name with none; false where the value is not
+/// read after all (a calculation of a number in `perspective()`).
+fn webkitWords(name: []const u8, matches: []grammar.Match) ?bool {
+    const eql = std.mem.eql;
+    if (eql(u8, name, "-webkit-background-origin")) {
+        const of = &get(lookup("background-origin").?).grammar;
+        legacyAlias(of, matches, "border", "border-box");
+        legacyAlias(of, matches, "padding", "padding-box");
+        legacyAlias(of, matches, "content", "content-box");
+        return true;
+    }
+    if (eql(u8, name, "-webkit-mask-clip") or eql(u8, name, "-webkit-mask-origin") or eql(u8, name, "-webkit-mask")) {
+        const of = &get(lookup("mask-origin").?).grammar;
+        legacyAlias(of, matches, "border", "border-box");
+        legacyAlias(of, matches, "padding", "padding-box");
+        legacyAlias(of, matches, "content", "content-box");
+        legacyAlias(of, matches, "text", "border-box");
+        return true;
+    }
+    if (eql(u8, name, "-webkit-mask-composite")) {
+        const of = &get(lookup("mask-composite").?).grammar;
+        const words = [_][2][]const u8{
+            .{ "source-over", "add" },          .{ "destination-over", "add" }, .{ "source-in", "intersect" },
+            .{ "destination-in", "intersect" }, .{ "source-out", "subtract" },  .{ "xor", "exclude" },
+        };
+        for (matches) |*m| {
+            if (m.role != .leaf or m.node.kind != .keyword) continue;
+            var word: []const u8 = "add";
+            for (words) |pair| if (std.ascii.eqlIgnoreCase(m.node.text, pair[0])) {
+                word = pair[1];
+            };
+            m.node = findKeyword(of, word) orelse unreachable;
+        }
+        return true;
+    }
+    if (std.mem.startsWith(u8, name, "-webkit-column-break-")) {
+        legacyAlias(&get(lookup("break-after").?).grammar, matches, "always", "column");
+        return true;
+    }
+    if (eql(u8, name, "-webkit-line-break")) {
+        legacyAlias(&get(lookup("line-break").?).grammar, matches, "after-white-space", "auto");
+        return true;
+    }
+    if (eql(u8, name, "-webkit-transform")) {
+        for (matches) |*m| {
+            if (m.role != .leaf or m.node.kind != .basic or m.node.basic != .number or m.node.high != std.math.inf(f64) or m.node.low != 0) continue;
+            if (m.is_calc) return false;
+            m.node = &unitless_length;
+        }
+        return true;
+    }
+    return null;
+}
+
+/// `perspective()`'s number in `-webkit-transform`, a length in pixels.
+const unitless_length = Node{ .kind = .basic, .basic = .length, .low = 0 };
+
+/// `-webkit-background-size`'s items, one length for both axes (1.44) -
+/// in the last item alone, as Chrome 159 reads them.
+fn bothAxes(memory: Memory, store: *grammar.Store, matches: []const grammar.Match) Error!Specified {
+    const at: u32 = @intCast(store.matches.len);
+    var from: usize = 0;
+    var i: usize = 0;
+    while (i <= matches.len) : (i += 1) {
+        if (i < matches.len and !isComma(matches[i])) continue;
+        const item = matches[from..i];
+        for (item) |m| if (!store.matches.append(memory, m)) return error.OutOfMemory;
+        if (i == matches.len and item.len == 1 and item[0].role == .leaf and item[0].node.kind != .keyword) {
+            if (!store.matches.append(memory, item[0])) return error.OutOfMemory;
+        }
+        if (i < matches.len and !store.matches.append(memory, matches[i])) return error.OutOfMemory;
+        from = i + 1;
+    }
+    return .{ .matches = .{ .start = at, .count = @intCast(store.matches.len - at) } };
+}
+
+/// A slice with `fill` after it, where it has none.
+fn withFill(memory: Memory, store: *grammar.Store, slice: Specified) Error!Specified {
+    const list = store.matches.items()[slice.matches.start..][0..slice.matches.count];
+    for (list) |m| if (m.role == .leaf and m.node.kind == .keyword) return slice;
+    const last = list[list.len - 1];
+    const fill = findKeyword(&get(lookup("border-image-slice").?).grammar, "fill") orelse unreachable;
+    const at: u32 = @intCast(store.matches.len);
+    var k: usize = 0;
+    while (k < slice.matches.count) : (k += 1) {
+        const m = store.matches.items()[slice.matches.start + k];
+        if (!store.matches.append(memory, m)) return error.OutOfMemory;
+    }
+    if (!store.matches.append(memory, .{ .node = fill, .role = .leaf, .start = last.start, .end = last.end })) return error.OutOfMemory;
+    return .{ .matches = .{ .start = at, .count = slice.matches.count + 1 } };
 }
 
 /// The word of the longhand a word of `-webkit-text-combine`,
@@ -2472,23 +2865,24 @@ fn expandBackground(memory: Memory, store: *grammar.Store, p: *const Property, s
         const sides = splitPosition(position);
         const at = matches[g];
         const comma = if (k > 0) matches[commas[k]] else at;
-        // `border-area` the clip wherever it is, the other box the
-        // origin - the border box where there is none -, as Chrome 159
-        // reads them; two of it not read.
+        // `border-area` and `text` the clip wherever they are, the other
+        // box the origin - where there is none, the border box beside
+        // `border-area`, the initial one beside `text` alone -, as Chrome
+        // 159 reads them; two such clips not read.
         var origin = boxes[0];
         var clip = if (box_count == 2) boxes[1] else boxes[0];
         var border_box: [1]grammar.Match = undefined;
-        const area = [2]?grammar.Match{ borderAreaIn(boxes[0]), if (box_count == 2) borderAreaIn(boxes[1]) else null };
+        const area = [2]?grammar.Match{ clipOnlyIn(boxes[0]), if (box_count == 2) clipOnlyIn(boxes[1]) else null };
         if (area[0] != null and area[1] != null) return false;
         if (area[0]) |m| {
             clip = boxes[0];
             if (box_count == 2) {
                 origin = boxes[1];
-            } else {
+            } else if (borderAreaIn(boxes[0]) != null) {
                 const node = findKeyword(&get(lookup("background-origin").?).grammar, "border-box") orelse unreachable;
                 border_box[0] = .{ .node = node, .role = .leaf, .start = m.start, .end = m.end };
                 origin = &border_box;
-            }
+            } else origin = &.{};
         } else if (area[1] != null) {
             origin = boxes[0];
             clip = boxes[1];
@@ -2510,6 +2904,16 @@ fn expandBackground(memory: Memory, store: *grammar.Store, p: *const Property, s
 fn borderAreaIn(matches: []const grammar.Match) ?grammar.Match {
     for (matches) |m| {
         if (m.role == .leaf and m.node.kind == .keyword and std.ascii.eqlIgnoreCase(m.node.text, "border-area")) return m;
+    }
+    return null;
+}
+
+/// A layer box's first match if it is a clip alone - `border-area`,
+/// `text` or both (1.44).
+fn clipOnlyIn(matches: []const grammar.Match) ?grammar.Match {
+    for (matches) |m| {
+        if (m.role == .leaf and m.node.kind == .keyword and
+            (std.ascii.eqlIgnoreCase(m.node.text, "border-area") or std.ascii.eqlIgnoreCase(m.node.text, "text"))) return m;
     }
     return null;
 }
@@ -2604,8 +3008,9 @@ fn expandItems(memory: Memory, values: *const syntax.Values, store: *grammar.Sto
 }
 
 /// `steps()` with `jump-none` has two steps at least (CSS Easing 2
-/// §2.3), where its count is written as a number.
-fn easingsValid(values: *const syntax.Values, matches: []const grammar.Match) bool {
+/// §2.3), where its count is written as a number or worked out as one
+/// as it is read - not NaN, as Chrome 159 has it (1.44).
+fn easingsValid(values: *const syntax.Values, tree: *const calc.Tree, matches: []const grammar.Match) bool {
     for (matches, 0..) |m, i| {
         if (m.role != .function or !std.ascii.eqlIgnoreCase(m.node.text, "steps")) continue;
         const args = matches[i + 1 ..][0..m.inner];
@@ -2615,8 +3020,11 @@ fn easingsValid(values: *const syntax.Values, matches: []const grammar.Match) bo
             if (a.role != .leaf) continue;
             if (isKeyword(a, "jump-none")) none = true;
             if (a.node.kind == .basic and !a.is_calc) count = values.items()[a.start].number;
+            if (a.node.kind == .basic and a.is_calc) {
+                if (calc.numeric(tree, a.payload)) |n| count = n.number;
+            }
         }
-        if (none and count != null and count.? < 2) return false;
+        if (none and count != null and !(count.? >= 2)) return false;
     }
     return true;
 }

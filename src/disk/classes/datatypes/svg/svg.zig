@@ -173,8 +173,8 @@ const Pen = graphics.Pen;
 pub const Library = gadgets.ClassLibrary(.{
     .name = "svg.datatype",
     .version = 1,
-    .revision = 25,
-    .date = "24.12.2026",
+    .revision = 26,
+    .date = "25.12.2026",
     .super = pic.PICTUREDTCLASS,
     .opens = &.{ pic.PICTURE_LIBRARY, vector.VECTORNAME, compression.COMPRESSIONNAME, sdk.numeral.NUMERALNAME },
     .Instance = Data,
@@ -271,7 +271,9 @@ fn fixed(v: ?f32) u32 {
 /// drawn into, in pixels as 16.16 fixed point, 0 for a side not given,
 /// and whether it is made as a page's picture, reading only `data:`
 /// addresses (since 1.10). Whether its texts are drawn as their glyphs'
-/// cells (`PDTA_HitBoxes`, since 1.21).
+/// cells (`PDTA_HitBoxes`, since 1.21). Whether it is drawn as in a
+/// dark colour scheme is what the program says where it does
+/// (`PDTA_Dark`, since 1.26).
 const Wanted = struct {
     width: u32 = 0,
     height: u32 = 0,
@@ -1000,7 +1002,7 @@ fn dispatch(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) call
                 // program may wait for with the screens held (an object
                 // disposed of in SetGadgetAttrsTagList): no public screen
                 // locked there.
-                .dark = if (as_image and screen == null) false else darkGround(ib, screen),
+                .dark = if (ub.FindTagItem(pic.PDTA_Dark, new.attr_list)) |given| given.data != 0 else if (as_image and screen == null) false else darkGround(ib, screen),
                 .viewport_width = @truncate(ub.GetTagData(pic.PDTA_ViewportWidth, 0, new.attr_list)),
                 .viewport_height = @truncate(ub.GetTagData(pic.PDTA_ViewportHeight, 0, new.attr_list)),
                 .as_image = as_image,

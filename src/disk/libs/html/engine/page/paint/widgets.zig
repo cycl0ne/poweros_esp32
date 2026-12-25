@@ -1490,6 +1490,13 @@ pub fn unshown(p: *Painter, box: *const Box, x: i32, y: i32) Error!void {
 /// accent, a range's track, the part of it done and the line round it.
 pub const NativeColours = struct { lighten: u32, ground: u32, border: u32, accent: u32, fill: u32, slider: u32, slider_border: u32 };
 
+/// Whether a style's used colour scheme is dark: its `color-scheme`
+/// names dark, and light not or the page prefers dark (`prefers_dark`).
+pub fn usedDark(st: *const css.Style, prefers_dark: bool) bool {
+    const scheme = st.text.color_scheme;
+    return scheme.dark and (!scheme.light or prefers_dark);
+}
+
 /// A checkbox's, a radio button's or a range's colours as Chrome 158
 /// draws them (since 1.57): in the dark scheme where the box's used
 /// scheme is dark - `prefers_dark` where its `color-scheme` names both

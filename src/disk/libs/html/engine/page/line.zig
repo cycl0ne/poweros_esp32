@@ -811,7 +811,8 @@ pub fn layout(l: *Layout, block: *Box, width: i32, inner: flow.Containing) Error
                     } else if (only_out) {
                         // Among nothing in the flow, as in a block of
                         // blocks: about the block's content box across.
-                        try position.waitInBlock(l, b, block, x0, y0 + ln.top, width, inner.rtl);
+                        const d = relativeAround(&c, b, block);
+                        try position.waitInBlock(l, b, block, x0 + d[0], y0 + ln.top + d[1], width, inner.rtl);
                     } else {
                         // One that was block-level stands where the next
                         // line would begin, past no float: below this
@@ -819,9 +820,10 @@ pub fn layout(l: *Layout, block: *Box, width: i32, inner: flow.Containing) Error
                         // it on it (Blink's `PlaceOutOfFlowObjects`).
                         // Down in a room as high as the line from there,
                         // as Chrome puts it.
-                        const sx = if (inner.rtl) x0 + width else x0;
+                        const d = relativeAround(&c, b, block);
+                        const sx = (if (inner.rtl) x0 + width else x0) + d[0];
                         const below = flowBefore(frags, out.items, index);
-                        try position.waitOnLine(l, b, block, sx, y0 + ln.top + if (below) ln.height else 0, inner.rtl, true, ln.height);
+                        try position.waitOnLine(l, b, block, sx, y0 + ln.top + d[1] + if (below) ln.height else 0, inner.rtl, true, ln.height);
                     }
                 },
                 else => {},
@@ -908,12 +910,37 @@ fn shiftRelative(c: *Content, out: *box_mod.Lines) void {
         }
         for (out.fragments) |*f| {
             if (f.item < index or f.item > last) continue;
-            // A float inside keeps its own place.
-            if (f.kind == .out) continue;
+            // A float inside, placed already, moved itself - the room
+            // it takes from the lines where it was -; one positioned
+            // absolutely - or fixed - has its static position moved with
+            // it, as Blink moves both (1.74).
+            if (f.kind == .out and out.items[f.item].box.out.floats()) {
+                const fl = out.items[f.item].box;
+                fl.x +|= d[0];
+                fl.y +|= d[1];
+                continue;
+            }
             f.x += d[0];
             f.y += d[1];
         }
     }
+}
+
+/// How far the inline boxes positioned relatively that a box out of the
+/// flow stands in, up to its block, move it (`shiftRelative`): a
+/// block-level one's static position moved with them, as Blink moves it
+/// (1.74).
+fn relativeAround(c: *Content, b: *const Box, block: *const Box) [2]i32 {
+    var d: [2]i32 = .{ 0, 0 };
+    var up = b.parent;
+    while (up) |p| : (up = p.parent) {
+        if (p == block or p.kind != .@"inline") break;
+        if (!p.flags.positioned or p.style.layout.position != .relative) continue;
+        const r = position.relative(c.l, p, c.inner.width, c.inner.height, c.inner.rtl);
+        d[0] +|= r[0];
+        d[1] +|= r[1];
+    }
+    return d;
 }
 
 /// Where a line from unit `start`, `available` wide and `line_indent`

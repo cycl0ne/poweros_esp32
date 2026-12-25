@@ -321,6 +321,9 @@ pub const Builder = struct {
     /// initial_letter`): a `::first-letter` of one is made an initial
     /// letter (`makeLetter`).
     initial_letter: bool = true,
+    /// Whether the styles keep `-webkit-box-reflect` (`page.Options.
+    /// box_reflect`): a box reflected is a stacking context (since 1.74).
+    box_reflect: bool = true,
     /// Whether the styles keep anchor positioning (`page.Options.
     /// anchors`): a box positioned absolutely keeps the styles of its
     /// `position-try-fallbacks` (`Box.try_styles`).
@@ -920,7 +923,7 @@ pub const Builder = struct {
                     r.foreign = box.first != null;
                 }
             } else if (tag == .img) {
-                box.picture = try b.pictureOf(node, box);
+                box.picture = try b.pictureOf(node, box, style);
                 if (box.picture == null) {
                     // HTML's rendering of a picture that is not there
                     // (15.4.2), as Chrome 158 renders it (`Missing`).
@@ -1009,6 +1012,9 @@ pub const Builder = struct {
             const parent_style: ?*const css.Style = if (parent) |p| p.style else null;
             placeOutOfFlow(box, style, parent_style, !to_viewport);
             if (made.? != box) layerFlags(made.?, style, false, true);
+            // Reflected (`-webkit-box-reflect`): a stacking context, as
+            // Blink has a box with a reflection (since 1.74).
+            if (b.box_reflect and style.effects.box_reflect.direction != .none and box.kind != .@"inline") box.flags.stacking = true;
             // `content-visibility: auto` skips what it holds while it is
             // not near the view (CSS Contain 2's 4.1): where the page has
             // not shown it so.
@@ -1671,11 +1677,14 @@ pub const Builder = struct {
     /// An `<img>`'s picture, the one its `srcset` and `src` and the
     /// `<source>`s of its `<picture>` choose (`sources.zig`), its density
     /// put in `box`; null where they name none or it cannot be had.
-    fn pictureOf(b: *Builder, node: *const Node, box: *Box) Error!?*const pictures_mod.Picture {
+    /// Drawn as in a dark colour scheme where `style`'s used one is
+    /// (since 1.74), as Chrome draws an SVG image there.
+    fn pictureOf(b: *Builder, node: *const Node, box: *Box, style: *const css.Style) Error!?*const pictures_mod.Picture {
         const p = b.pictures orelse return null;
         const choice = sources.ofImage(node, .{ .width = b.settings.width, .styler = b.styler, .cascade = b.cascade }) orelse return null;
         box.density = choice.density;
-        return p.find(choice.address, null);
+        const scheme = style.text.color_scheme;
+        return p.findSchemed(choice.address, null, scheme.dark and (!scheme.light or b.settings.dark));
     }
 
     /// What CSS's units of the page are worth in the attributes of the

@@ -61,7 +61,12 @@ pub const Flags = packed struct(u8) {
     /// A string or a URL the text ended in before its end; a block or a
     /// function the text ended in before its closing.
     unclosed: bool = false,
-    _: u5 = 0,
+    /// A dimension of Blink's `__qem` in a user agent's sheet, read as
+    /// `em` (its unit's name made `em`): a quirky margin's (1.44,
+    /// `css.MarginQuirk`); its `-internal-quirk-inherit`, read as
+    /// `currentcolor`: a colour as the body's (r36).
+    quirky: bool = false,
+    _: u4 = 0,
 };
 
 /// Text a token's value is: a part of the text, or - when escapes were

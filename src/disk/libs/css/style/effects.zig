@@ -41,10 +41,19 @@ const gradient_names = [_]struct { []const u8, css.GradientKind, bool }{
     .{ "conic-gradient", .conic, false },   .{ "repeating-conic-gradient", .conic, true },
 };
 
+/// WebKit's prefixed gradients (1.44): their direction where they start,
+/// their angles turned from the right against the clock.
+const prefixed_gradients = [_]struct { []const u8, css.GradientKind, bool }{
+    .{ "-webkit-linear-gradient", .linear, false }, .{ "-webkit-repeating-linear-gradient", .linear, true },
+    .{ "-webkit-radial-gradient", .radial, false }, .{ "-webkit-repeating-radial-gradient", .radial, true },
+};
+
 /// Whether a function is one of a picture's: a gradient, `image-set()`,
 /// `light-dark()`.
 pub fn isImageFunction(name: []const u8) bool {
     for (gradient_names) |g| if (eql(g[0], name)) return true;
+    for (prefixed_gradients) |g| if (eql(g[0], name)) return true;
+    if (eql(name, "-webkit-gradient") or eql(name, "-webkit-cross-fade")) return true;
     return eql(name, "image-set") or eql(name, "-webkit-image-set") or eql(name, "light-dark") or eql(name, "image");
 }
 
@@ -72,7 +81,10 @@ pub fn imageOf(b: *Builder, s: Source, items: []const Match) Error!css.Image {
                     };
                     return .{};
                 }
-                for (gradient_names) |g| if (eql(g[0], name)) return gradientImage(b, s, g[1], g[2], inner);
+                for (gradient_names) |g| if (eql(g[0], name)) return gradientImage(b, s, g[1], g[2], inner, false);
+                for (prefixed_gradients) |g| if (eql(g[0], name)) return gradientImage(b, s, g[1], g[2], inner, true);
+                if (eql(name, "-webkit-gradient")) return oldGradient(b, s, inner);
+                if (eql(name, "-webkit-cross-fade")) return crossFade(b, s, inner);
                 i += m.inner;
             },
             else => {},
@@ -179,8 +191,9 @@ fn canonicalOf(b: *Builder, s: Source, m: Match) Error!f64 {
 const most_stops = 256;
 
 /// A gradient (CSS Images 3 §3, 4 §3): its line or shape and centre,
-/// the space its colours are mixed in, its stops and hints.
-fn gradientImage(b: *Builder, s: Source, kind: css.GradientKind, repeating: bool, inner: []const Match) Error!css.Image {
+/// the space its colours are mixed in, its stops and hints; a
+/// `prefixed` one's head as WebKit has it (`prefixedHead`, 1.44).
+fn gradientImage(b: *Builder, s: Source, kind: css.GradientKind, repeating: bool, inner: []const Match, prefixed: bool) Error!css.Image {
     // The leaves and separators, in order, at any depth - in memory, not
     // on the stack: a program's stack is 32 KB.
     const memory = b.context.memory;
@@ -199,7 +212,7 @@ fn gradientImage(b: *Builder, s: Source, kind: css.GradientKind, repeating: bool
     } else count;
 
     var g = css.Gradient{ .kind = kind, .repeating = repeating, .angle = if (kind == .conic) 0 else 180 };
-    try gradientHead(b, s, &g, all[0..first_colour]);
+    if (prefixed) try prefixedHead(b, s, &g, all[0..first_colour]) else try gradientHead(b, s, &g, all[0..first_colour]);
 
     const stops = memory.alloc(css.ColourStop, most_stops) orelse return error.OutOfMemory;
     defer memory.free(css.ColourStop, stops);
@@ -339,6 +352,262 @@ fn gradientHead(b: *Builder, s: Source, g: *css.Gradient, head: []const Match) E
     }
 }
 
+/// A prefixed gradient's head (1.44), as Blink reads it: a linear one's
+/// side or corner it starts at - `top` runs down - or its angle from the
+/// right against the clock (`90deg` is up); a radial one's centre, then
+/// its shape and size, `contain` closest-side and `cover`
+/// farthest-corner. A corner is drawn as the standard's (`to bottom
+/// right`), whose line meets the corners as Blink's does, though Blink's
+/// runs along the diagonal.
+fn prefixedHead(b: *Builder, s: Source, g: *css.Gradient, head: []const Match) Error!void {
+    if (g.kind == .linear) {
+        var x: ?bool = null; // starts at the right
+        var y: ?bool = null; // starts at the bottom
+        for (head, 0..) |m, i| {
+            if (m.role != .leaf) continue;
+            if (m.node.kind != .keyword) {
+                g.angle = @floatCast(90 - try computed.angleOf(b, s, m));
+                continue;
+            }
+            const word = m.node.text;
+            if (eql(word, "in")) {
+                try gradientHead(b, s, g, head[i..]);
+                break;
+            }
+            if (eql(word, "left")) x = false else if (eql(word, "right")) x = true else if (eql(word, "top")) y = false else if (eql(word, "bottom")) y = true;
+        }
+        if (x == null and y == null) return;
+        g.to = true;
+        // It runs away from where it starts.
+        if (x != null and y != null) {
+            const right = !x.?;
+            const bottom = !y.?;
+            g.corner = if (bottom) (if (right) .bottom_right else .bottom_left) else (if (right) .top_right else .top_left);
+            g.angle = if (bottom) (if (right) 135 else 225) else (if (right) 45 else 315);
+        } else if (x) |from_right| {
+            g.angle = if (from_right) 270 else 90;
+        } else if (y) |from_bottom| g.angle = if (from_bottom) 0 else 180;
+        return;
+    }
+    // A radial one: its parts between the commas.
+    var part: usize = 0;
+    var i: usize = 0;
+    while (i < head.len) {
+        var end = i;
+        while (end < head.len and head[end].role != .separator) end += 1;
+        const items = head[i..end];
+        i = end + 1;
+        if (items.len == 0) continue;
+        defer part += 1;
+        const first = items[0];
+        const shaped = first.node.kind == .keyword and (eql(first.node.text, "circle") or eql(first.node.text, "ellipse") or
+            eql(first.node.text, "contain") or eql(first.node.text, "cover") or computed.enumOf(css.RadialExtent, first.node.text) != null);
+        if (part == 0 and !shaped) {
+            var r = computed.ShapeReader{ .b = b, .s = s, .items = items };
+            g.at = try r.position();
+            continue;
+        }
+        var sizes: usize = 0;
+        for (items) |m| {
+            if (m.role != .leaf) continue;
+            if (m.node.kind != .keyword) {
+                if (sizes < 2) g.size[sizes] = try computed.lengthPercentage(b, s, m);
+                sizes += 1;
+                continue;
+            }
+            const word = m.node.text;
+            if (eql(word, "circle")) {
+                g.circle = true;
+            } else if (eql(word, "ellipse")) {
+                g.circle = false;
+            } else if (eql(word, "contain")) {
+                g.extent = .closest_side;
+            } else if (eql(word, "cover")) {
+                g.extent = .farthest_corner;
+            } else if (computed.enumOf(css.RadialExtent, word)) |extent| g.extent = extent;
+        }
+        if (sizes == 2) {
+            g.extent = .size;
+            g.circle = false;
+        }
+    }
+}
+
+/// A coordinate of `-webkit-gradient()`'s point: a keyword an edge or
+/// the middle, a number pixels, a percentage of the box.
+fn oldCoordinate(b: *Builder, s: Source, m: Match) Error!css.LengthPercentage {
+    if (m.node.kind == .keyword) {
+        const w = m.node.text;
+        const percent: f32 = if (eql(w, "right") or eql(w, "bottom")) 100 else if (eql(w, "center")) 50 else 0;
+        return .{ .percent = percent, .kind = .percentage };
+    }
+    if (!m.is_calc and computed.token(s, m).kind == .percentage) return .{ .percent = @floatCast(computed.token(s, m).number), .kind = .percentage };
+    return .{ .px = @floatCast(try computed.numberOf(b, s, m)), .kind = .length };
+}
+
+/// A coordinate's place as though the box were 100 pixels square.
+fn unitPlace(v: css.LengthPercentage) f32 {
+    return v.px + v.percent;
+}
+
+/// `a + f * (b - a)` of two coordinates, a length-percentage.
+fn between(a: css.LengthPercentage, b: css.LengthPercentage, f: f32) css.LengthPercentage {
+    const px = a.px + f * (b.px - a.px);
+    const percent = a.percent + f * (b.percent - a.percent);
+    const kind: css.LengthKind = if (a.kind == b.kind) a.kind else .both;
+    return .{ .px = px, .percent = percent, .kind = kind };
+}
+
+/// `100% - v`: a place from the far edge.
+fn fromFar(v: css.LengthPercentage) css.LengthPercentage {
+    return .{ .px = -v.px, .percent = 100 - v.percent, .kind = if (v.kind == .length) .both else v.kind };
+}
+
+/// WebKit's old `-webkit-gradient()` (1.44), as Blink draws it: a linear
+/// one from a point to a point, a radial one from a circle to a circle,
+/// its stops `from()`, `to()` and `color-stop()` at fractions of the
+/// way, sorted. Drawn as a standard gradient: a linear one exactly where
+/// its line runs along an edge or from corner to corner (there as `to
+/// bottom right` - Blink's runs along the diagonal), else at its angle in
+/// a square box; a radial one of the same centre exactly - its stops
+/// pixels from it -, of two centres about the second's.
+fn oldGradient(b: *Builder, s: Source, inner: []const Match) Error!css.Image {
+    const memory = b.context.memory;
+    const Stop = struct { at: f32, colour: css.Colour };
+    const found = memory.alloc(Stop, most_stops) orelse return error.OutOfMemory;
+    defer memory.free(Stop, found);
+    var n: usize = 0;
+    var radial = false;
+    var coordinates: [6]Match = undefined;
+    var c: usize = 0;
+    var legacy = true;
+    var i: usize = 0;
+    while (i < inner.len) : (i += 1 + innerOf(inner[i])) {
+        const m = inner[i];
+        if (m.role == .leaf) {
+            if (m.node.kind == .keyword and eql(m.node.text, "radial")) {
+                radial = true;
+            } else if (!(m.node.kind == .keyword and eql(m.node.text, "linear")) and c < coordinates.len) {
+                coordinates[c] = m;
+                c += 1;
+            }
+            continue;
+        }
+        if (m.role != .function or n == found.len) continue;
+        var at: f32 = if (eql(m.node.text, "to")) 1 else 0;
+        var colour = css.Colour{};
+        for (inner[i + 1 ..][0..m.inner]) |leaf| {
+            if (leaf.role != .leaf) continue;
+            if (leaf.node.kind == .basic and leaf.node.basic == .colour) {
+                colour = try computed.colourOf(b, s, leaf);
+                computed.resolveCurrent(&colour, b.text.color);
+            } else if (!leaf.is_calc and computed.token(s, leaf).kind == .percentage) {
+                at = @floatCast(computed.token(s, leaf).number / 100);
+            } else at = @floatCast(try computed.numberOf(b, s, leaf));
+        }
+        if (!colour.legacy) legacy = false;
+        // Sorted by where they are, those at one place as written.
+        var k = n;
+        while (k > 0 and found[k - 1].at > at) : (k -= 1) found[k] = found[k - 1];
+        found[k] = .{ .at = at, .colour = colour };
+        n += 1;
+    }
+    var g = css.Gradient{ .kind = if (radial) .radial else .linear, .space = if (legacy) .srgb else .oklab };
+    const stops = memory.alloc(css.ColourStop, most_stops) orelse return error.OutOfMemory;
+    defer memory.free(css.ColourStop, stops);
+    if (radial and c == 6) {
+        const r0: f32 = @floatCast(try computed.numberOf(b, s, coordinates[2]));
+        const r1: f32 = @floatCast(try computed.numberOf(b, s, coordinates[5]));
+        g.circle = true;
+        g.extent = .size;
+        g.size[0] = .{ .px = @max(@max(r0, r1), 1), .kind = .length };
+        g.size[1] = g.size[0];
+        g.at = .{ try oldCoordinate(b, s, coordinates[3]), try oldCoordinate(b, s, coordinates[4]) };
+        // A circle shrinking outwards: its stops the other way round.
+        for (0..n) |k| {
+            const stop = if (r1 < r0) found[n - 1 - k] else found[k];
+            stops[k] = .{ .colour = stop.colour, .given = true, .position = .{ .px = r0 + stop.at * (r1 - r0), .kind = .length } };
+        }
+    } else if (!radial and c == 4) {
+        const x0 = try oldCoordinate(b, s, coordinates[0]);
+        const y0 = try oldCoordinate(b, s, coordinates[1]);
+        const x1 = try oldCoordinate(b, s, coordinates[2]);
+        const y1 = try oldCoordinate(b, s, coordinates[3]);
+        const same = struct {
+            fn f(a: css.LengthPercentage, z: css.LengthPercentage) bool {
+                return a.kind == z.kind and a.px == z.px and a.percent == z.percent;
+            }
+        }.f;
+        const corner = struct {
+            fn f(v: css.LengthPercentage) bool {
+                return v.kind == .percentage and (v.percent == 0 or v.percent == 100);
+            }
+        }.f;
+        for (0..n) |k| {
+            const f = found[k].at;
+            var position: css.LengthPercentage = undefined;
+            if (same(x0, x1)) {
+                // Down or up the box.
+                const down = unitPlace(y1) >= unitPlace(y0);
+                g.angle = if (down) 180 else 0;
+                position = between(y0, y1, f);
+                if (!down) position = fromFar(position);
+            } else if (same(y0, y1)) {
+                const right = unitPlace(x1) >= unitPlace(x0);
+                g.angle = if (right) 90 else 270;
+                position = between(x0, x1, f);
+                if (!right) position = fromFar(position);
+            } else if (corner(x0) and corner(y0) and corner(x1) and corner(y1)) {
+                const right = x1.percent > x0.percent;
+                const bottom = y1.percent > y0.percent;
+                g.to = true;
+                g.corner = if (bottom) (if (right) .bottom_right else .bottom_left) else (if (right) .top_right else .top_left);
+                g.angle = if (bottom) (if (right) 135 else 225) else (if (right) 45 else 315);
+                position = .{ .percent = f * 100, .kind = .percentage };
+            } else {
+                // In a box 100 pixels square: where the two points are
+                // on the standard line at the angle between them.
+                const dx = unitPlace(x1) - unitPlace(x0);
+                const dy = unitPlace(y1) - unitPlace(y0);
+                const angle = std.math.atan2(dx, -dy);
+                g.angle = std.math.radiansToDegrees(angle);
+                const sx = @sin(angle);
+                const cy = -@cos(angle);
+                const length = 100 * (@abs(sx) + @abs(cy));
+                const t0 = ((unitPlace(x0) - 50) * sx + (unitPlace(y0) - 50) * cy + length / 2) / length * 100;
+                const t1 = ((unitPlace(x1) - 50) * sx + (unitPlace(y1) - 50) * cy + length / 2) / length * 100;
+                position = .{ .percent = t0 + f * (t1 - t0), .kind = .percentage };
+            }
+            stops[k] = .{ .colour = found[k].colour, .given = true, .position = position };
+        }
+    } else n = 0;
+    g.stop_count = @intCast(n);
+    g.stops = if (n == 0) null else try keepSlice(b, css.ColourStop, stops[0..n]);
+    const kept = try keepSlice(b, css.Gradient, &.{g});
+    return .{ .kind = .gradient, .gradient = &kept[0] };
+}
+
+/// `-webkit-cross-fade()` (1.44): of its two pictures the one it shows
+/// more of - the second past half -, as no picture of two mixed is
+/// kept; `none` none.
+fn crossFade(b: *Builder, s: Source, inner: []const Match) Error!css.Image {
+    var parts: [3][]const Match = .{ &.{}, &.{}, &.{} };
+    var n: usize = 0;
+    var start: usize = 0;
+    var i: usize = 0;
+    while (i <= inner.len) : (i += if (i < inner.len) 1 + innerOf(inner[i]) else 1) {
+        if (i < inner.len and inner[i].role != .separator) continue;
+        if (n < parts.len) parts[n] = inner[start..i];
+        n += 1;
+        start = i + 1;
+    }
+    var amount: f64 = 0;
+    for (parts[2]) |m| if (m.role == .leaf) {
+        amount = if (!m.is_calc and computed.token(s, m).kind == .percentage) computed.token(s, m).number / 100 else try computed.numberOf(b, s, m);
+    };
+    return imageOf(b, s, if (amount > 0.5) parts[1] else parts[0]);
+}
+
 /// A list of pictures, an item for each of the value's.
 pub fn imagesOf(b: *Builder, s: Source, list: *[most_layers]css.Image) Error!usize {
     var n: usize = 0;
@@ -371,11 +640,14 @@ pub fn backgroundClips(b: *Builder, s: Source) Error!void {
         if (n == boxes.len) break;
         var clip: css.BackgroundClip = .border_box;
         for (item) |m| if (m.role == .leaf and m.node.kind == .keyword) {
-            if (computed.enumOf(css.BackgroundClip, m.node.text)) |c| clip = c;
+            if (computed.enumOf(css.BackgroundClip, m.node.text)) |c| {
+                // `border-area text` (1.44).
+                clip = if ((c == .text and clip == .border_area) or (c == .border_area and clip == .text)) .border_area_text else c;
+            }
         };
         clips[n] = clip;
         boxes[n] = switch (clip) {
-            .border_box, .text, .border_area => .border_box,
+            .border_box, .text, .border_area, .border_area_text => .border_box,
             .padding_box => .padding_box,
             .content_box => .content_box,
         };
@@ -677,12 +949,9 @@ pub fn clipPath(b: *Builder, s: Source) Error!void {
 /// `border-shape` (since 1.43): one or two basic shapes, each on the box
 /// written after it; `half-border-box`, the box one shape is on where
 /// none is written, read as none written (Chrome 159 writes it back so),
-/// and of two shapes taken as none written too - `ClipPath.box` has no
-/// word for it.
+/// of two shapes `css.GeometryBox.half_border_box` (since 1.44).
 pub fn borderShape(b: *Builder, s: Source) Error!void {
     var shape = css.BorderShape{};
-    // `half-border-box` written after a shape: not a geometry box, kept
-    // as no box given.
     var half = [2]bool{ false, false };
     var i: usize = 0;
     while (i < s.matches.len) : (i += 1) {
@@ -695,11 +964,17 @@ pub fn borderShape(b: *Builder, s: Source) Error!void {
             continue;
         }
         if (m.role != .leaf or m.node.kind != .keyword or shape.count == 0) continue;
-        if (geometryBox(m.node.text)) |box| {
+        if (std.ascii.eqlIgnoreCase(m.node.text, "half-border-box")) {
+            half[shape.count - 1] = true;
+        } else if (geometryBox(m.node.text)) |box| {
             shape.shapes[shape.count - 1].box = box;
             shape.shapes[shape.count - 1].box_given = true;
-        } else if (std.ascii.eqlIgnoreCase(m.node.text, "half-border-box")) half[shape.count - 1] = true;
+        }
     }
+    if (shape.count == 2) for (half, &shape.shapes) |h, *one| if (h) {
+        one.box = .half_border_box;
+        one.box_given = true;
+    };
     // Two shapes the same on the same box: one, as Chrome 159 computes
     // them (Blink's `HasSeparateInnerShape`).
     if (shape.count == 2) {
@@ -712,9 +987,59 @@ pub fn borderShape(b: *Builder, s: Source) Error!void {
         if (boxes_same and sameShape(one.shape, two.shape)) {
             shape.count = 1;
             shape.shapes[1] = .{};
+            // One shape's `half-border-box` is no box given.
+            if (half[0]) {
+                shape.shapes[0].box = .border_box;
+                shape.shapes[0].box_given = false;
+            }
         }
     }
     b.effects.border_shape = shape;
+}
+
+/// `-webkit-box-reflect` (approved 2026-12-25, since 1.44): the side,
+/// the offset (0 where none is written) and the mask, a picture border
+/// as Blink's `-webkit-mask-box-image` reads one - always filled, its
+/// slice 0 and its width `auto` where they are not written.
+pub fn boxReflect(b: *Builder, s: Source) Error!void {
+    var reflect = css.BoxReflect{};
+    var i: usize = 0;
+    var mask = false;
+    const saved = b.effects.border_image;
+    defer b.effects.border_image = saved;
+    b.effects.border_image = .{ .slice = @splat(.{}), .fill = true, .width = @splat(.{ .kind = .auto }) };
+    while (i < s.matches.len) : (i += 1) {
+        const m = s.matches[i];
+        if (m.role == .property) {
+            const inner = Source{ .values = s.values, .store = s.store, .matches = s.matches[i + 1 ..][0..m.inner], .address = s.address };
+            const name = m.node.text;
+            if (std.mem.endsWith(u8, name, "-source")) {
+                try borderImageSource(b, inner);
+            } else if (std.mem.endsWith(u8, name, "-slice")) {
+                try borderImageSlice(b, inner);
+            } else if (std.mem.endsWith(u8, name, "-width")) {
+                try borderImageWidth(b, inner);
+            } else if (std.mem.endsWith(u8, name, "-outset")) {
+                try borderImageOutset(b, inner);
+            } else if (std.mem.endsWith(u8, name, "-repeat")) {
+                try borderImageRepeat(b, inner);
+            }
+            mask = true;
+            i += m.inner;
+            continue;
+        }
+        if (m.role != .leaf) continue;
+        if (m.node.kind == .keyword) {
+            if (reflect.direction == .none) {
+                reflect.direction = computed.enumOf(@TypeOf(reflect.direction), m.node.text) orelse .none;
+            }
+        } else reflect.offset = try computed.lengthPercentage(b, s, m);
+    }
+    if (mask) {
+        reflect.mask = b.effects.border_image;
+        reflect.mask.fill = true;
+    }
+    b.effects.box_reflect = reflect;
 }
 
 /// Whether two basic shapes are the same, their paths' data compared.

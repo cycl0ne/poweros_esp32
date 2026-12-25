@@ -2722,6 +2722,9 @@ mathml/relations/css-styling/first-line-first-letter-pseudo-elements-002.html
 mathml/relations/css-styling/first-line-first-letter-pseudo-elements-003.html
 mathml/relations/css-styling/table-width-3.html
 mathml/relations/html5-tree/link-color-001.html
+quirks/line-height-preserved-segment-break.html
+quirks/percentage-height-quirk-min-height-002.html
+quirks/text-decoration-doesnt-propagate-into-tables/quirks.html
 webvtt/rendering/cues-with-video/processing-model/align_center_wrapped.html
 webvtt/rendering/cues-with-video/processing-model/align_end.html
 webvtt/rendering/cues-with-video/processing-model/align_end_wrapped.html

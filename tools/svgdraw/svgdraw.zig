@@ -196,6 +196,9 @@ pub const Sources = struct {
     /// Its texts drawn as their glyphs' cells (`PDTA_HitBoxes`, svg.datatype
     /// 1.21): a page's file it finds a point on in.
     hit_boxes: bool = false,
+    /// Drawn as in a dark colour scheme (`PDTA_Dark`, svg.datatype 1.26):
+    /// a page's picture in a box whose used colour scheme is dark.
+    dark: bool = false,
     /// The families of CSS's generic ones - serif, sans-serif,
     /// monospace, cursive, fantasy -: resvg's tests' unless a program
     /// gives its own (htmlcompare: Liberation's, as its pages').
@@ -752,7 +755,7 @@ fn drawInto(gpa: std.mem.Allocator, sources: *Sources, file_text: []u8, width: u
     const intrinsic = if (box) |b| svg.intrinsicIn(&doc, b[0], b[1]) else svg.intrinsic(&doc);
     var direct = Direct{};
     var direct_css = DirectCss{};
-    const media = svg.styles.Media{ .width = @floatFromInt(width), .height = @floatFromInt(height), .hit_boxes = sources.hit_boxes };
+    const media = svg.styles.Media{ .width = @floatFromInt(width), .height = @floatFromInt(height), .hit_boxes = sources.hit_boxes, .dark = sources.dark };
     if (!intrinsic.empty) svg.draw(&direct, sources, &direct_css, &doc, @ptrCast(canvas), .{ width, height }, @ptrCast(path), work, svg.baseMatrix(intrinsic, width, height), intrinsic.viewport, media);
     const rgba = try gpa.alloc(u8, pens.len * 4);
     for (pens, 0..) |pen, i| {

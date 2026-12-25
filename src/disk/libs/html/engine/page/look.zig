@@ -607,7 +607,25 @@ pub const standard =
     \\
 ;
 
-/// The rules for a page in quirks mode besides.
+/// The margins Blink's sheet (`html.css`) gives in `__qem`, an em that a
+/// body or a table cell in quirks mode passes over at its start and its
+/// end (since 1.74, css.library 1.44): a page in quirks mode's besides,
+/// after the standard's - in another mode they are the same ems.
+pub const margin_quirks =
+    \\@namespace "http://www.w3.org/1999/xhtml";
+    \\p, listing, plaintext, pre, xmp { margin-block: 1__qem; }
+    \\blockquote, dir, dl, menu, ol, ul { margin-block-start: 1__qem; }
+    \\h1 { margin-block-start: 0.67__qem; }
+    \\h2 { margin-block-start: 0.83__qem; }
+    \\h3 { margin-block-start: 1__qem; }
+    \\h4 { margin-block-start: 1.33__qem; }
+    \\h5 { margin-block-start: 1.67__qem; }
+    \\h6 { margin-block-start: 2.33__qem; }
+;
+
+/// The rules for a page in quirks mode besides. A table's colour is the
+/// body's (`-internal-quirk-inherit`, Blink's, since 1.74 - css.library
+/// 1.44 reads it, an older one passes over the declaration).
 pub const quirks =
     \\@namespace "http://www.w3.org/1999/xhtml";
     \\form { margin-block-end: 1em; }
@@ -619,6 +637,7 @@ pub const quirks =
     \\  line-height: initial;
     \\  white-space: initial;
     \\  text-align: initial;
+    \\  color: -internal-quirk-inherit;
     \\}
     \\input:not([type=image i]), textarea { box-sizing: border-box; }
     \\img[align=left i] { margin-right: 3px; }

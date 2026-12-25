@@ -73,6 +73,14 @@ pub const Element = struct {
     /// Its `color`, a `currentcolor` flood's.
     colour: u32 = 0xFF000000,
     styles: Styles = &.{},
+    /// What it is drawn as is tainted (since 1.74): a filter of its list
+    /// before this one made it from `currentcolor`.
+    tainted: bool = false,
+    /// The filter is in an svg that is drawn - not under `display:
+    /// none` -: where nothing says, its colour space is linear light;
+    /// in sRGB where it is not, as Chrome has a filter it styles not
+    /// (since 1.74).
+    rendered: bool = true,
 };
 
 /// The `<filter>` element of the page `url` names - `#id` -, found by
@@ -221,9 +229,9 @@ pub fn lastNamed(ids: ?*Ids, top: *const Node, list: []const css.Filter) ?*const
 }
 
 const primitives_made = [_][]const u8{
-    "feBlend",       "feColorMatrix", "feComponentTransfer", "feComposite", "feConvolveMatrix",
-    "feDisplacementMap", "feDropShadow", "feFlood", "feGaussianBlur",
-    "feMerge",       "feMorphology",  "feOffset",            "feTile",      "feTurbulence",
+    "feBlend",           "feColorMatrix", "feComponentTransfer", "feComposite",    "feConvolveMatrix",
+    "feDisplacementMap", "feDropShadow",  "feFlood",             "feGaussianBlur", "feMerge",
+    "feMorphology",      "feOffset",      "feTile",              "feTurbulence",
 };
 
 fn supported(name: []const u8) bool {
@@ -275,7 +283,7 @@ pub fn build(memory: Memory, store: *fx_mod.Store, filter: *const Node, element:
         .primitive_box = primitive_box,
         .scale = if (primitive_box) (if (element.box) |box| .{ box[2], box[3] } else .{ 0, 0 }) else .{ 1, 1 },
         .stretch = stretchOf(element.space),
-        .linear = colourSpaceOf(filter, element.styles, true),
+        .linear = colourSpaceOf(filter, element.styles, element.rendered),
     };
     var at = filter.first;
     while (at) |n| : (at = n.next) {
@@ -295,11 +303,13 @@ pub fn build(memory: Memory, store: *fx_mod.Store, filter: *const Node, element:
         }
         extra.p = primitive;
         try store.primitives.append(memory, extra);
+        b.tainted[b.count] = b.taintOf(n, name, &extra);
         b.names[b.count] = tree.attributeValue(n, "result");
         b.rects[b.count] = rect;
         b.count += 1;
     }
     out.graph = .{ start, b.count };
+    out.tainted = b.count != 0 and b.tainted[b.count - 1];
     return out;
 }
 
@@ -398,6 +408,10 @@ const Builder = struct {
     count: u32 = 0,
     names: [most_names]?[]const u8 = undefined,
     rects: [most_names]Rect = undefined,
+    /// Each result tainted, as Chrome taints one (Filter Effects'
+    /// "tainted filter primitives"): made from `currentcolor`, or from
+    /// a result that is (since 1.74).
+    tainted: [most_names]bool = undefined,
     primitive_box: bool,
     /// The primitives' units in user units each way.
     scale: [2]f32,
@@ -447,6 +461,47 @@ const Builder = struct {
         const found = all orelse return b.region;
         if (!(found[2] > 0) or !(found[3] > 0)) return b.region;
         return found;
+    }
+
+    /// Whether the input `input` names is tainted: the element as the
+    /// filter before this one left it, or a tainted result.
+    fn readsTainted(b: *const Builder, input: i32) bool {
+        if (input < 0) return b.element.tainted;
+        const at: u32 = @intCast(input);
+        return at < b.count and b.tainted[at];
+    }
+
+    /// Whether a colour of `node` - its style's, else its attribute
+    /// `name`'s - is made from `currentcolor`, at any depth.
+    fn colourTainted(b: *const Builder, node: *const Node, name: []const u8) bool {
+        if (styleOf(b.element.styles, node)) |st| {
+            const c = if (mem.eql(u8, name, "flood-color")) st.shape.flood_color else st.shape.lighting_color;
+            return c.current or c.via_current;
+        }
+        return std.ascii.indexOfIgnoreCase(tree.attributeValue(node, name) orelse "", "currentcolor") != null;
+    }
+
+    /// Whether the primitive `node` made as `made` is tainted: a flood
+    /// or a shadow of a `flood-color`, a lighting of a `lighting-color`,
+    /// made from `currentcolor`, or one that reads a tainted result.
+    fn taintOf(b: *const Builder, node: *const Node, name: []const u8, made: *const fx_mod.Primitive) bool {
+        const p = made.p;
+        if (mem.eql(u8, name, "feFlood") or mem.eql(u8, name, "feDropShadow")) {
+            if (b.colourTainted(node, "flood-color")) return true;
+        } else if (mem.eql(u8, name, "feDiffuseLighting") or mem.eql(u8, name, "feSpecularLighting")) {
+            if (b.colourTainted(node, "lighting-color")) return true;
+        }
+        if (mem.eql(u8, name, "feFlood") or mem.eql(u8, name, "feImage") or mem.eql(u8, name, "feTurbulence")) return false;
+        if (mem.eql(u8, name, "feMerge")) {
+            const inputs = b.store.inputs.items()[made.inputs[0]..][0..made.inputs[1]];
+            for (inputs) |input| {
+                if (b.readsTainted(input)) return true;
+            }
+            return false;
+        }
+        if (mem.eql(u8, name, "feBlend") or mem.eql(u8, name, "feComposite") or mem.eql(u8, name, "feDisplacementMap"))
+            return b.readsTainted(p.in) or b.readsTainted(p.in2);
+        return b.readsTainted(p.in);
     }
 
     /// What a primitive's `in` or `in2` names: `FILTERIN_*`, or the
@@ -608,6 +663,13 @@ const Builder = struct {
         } else if (mem.eql(u8, name, "feDisplacementMap")) {
             p.kind = vector.FILTER_DISPLACEMENT_MAP;
             p.in2 = b.inputOf(node, "in2");
+            // A map that is tainted moves nothing: `in` passed on as it
+            // is (since 1.74), as Chrome passes it.
+            if (b.readsTainted(p.in2)) {
+                p.kind = vector.FILTER_OFFSET;
+                p.as = .{ .offset = .{} };
+                return true;
+            }
             const scale = numberOf(node, "scale", 0) * (b.scale[0] + b.scale[1]) / 2;
             p.as = .{ .displacement = .{
                 .scale_x = scale * stretch[0],

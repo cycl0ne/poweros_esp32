@@ -424,8 +424,31 @@ pub const LIBRARY_VERSION = 1;
 /// with the other's defaults; a length and percentage whose length
 /// comes to nothing written as the percentage; a composed list's room
 /// off the stack (no frame over 4 KB).
-pub const LIBRARY_REVISION = 43;
-const BUILD_DATE = "24.12.2026";
+/// 44: Chrome 159's `-webkit-` aliases (89, as its alias table);
+/// -webkit-linear/radial/repeating gradients with legacy angles and
+/// sides, -webkit-gradient() and -webkit-cross-fade() as pictures;
+/// ::-webkit-* pseudo-elements (scrollbar parts with their
+/// pseudo-classes, placeholder and file-selector-button by their old
+/// names), :-webkit-any(), :-webkit-any-link, :-webkit-full-screen;
+/// @supports at-rule(); `-webkit-text-security` (`css.TextSecurity`,
+/// `css.Text.text_security`), `-webkit-box-reflect` (`css.BoxReflect`,
+/// `css.Effects.box_reflect`), `half-border-box`
+/// (`css.GeometryBox.half_border_box`), `background-clip: border-area
+/// text` (`css.BackgroundClip.border_area_text`), the quirks-mode
+/// margins (`__qem` in the user agent's sheet,
+/// `css.Layout.margin_quirk`) and `-internal-quirk-inherit` there (a
+/// table's colour as the body's in quirks mode); overflow-inline and
+/// overflow-block; the `-webkit-link` and `-webkit-activelink`
+/// colours. As Chrome 159 rejects them: invalid path data, a calc()
+/// zero angle, an image-set in an image-set, steps(calc(n), jump-none)
+/// with n under 2, progress() of squared units, device-cmyk(),
+/// color(--x), display run-in, view-transition-name auto,
+/// white-space-collapse discard/preserve-spaces, user-select contain,
+/// appearance base, two-value text-overflow, `caret`, font-synthesis
+/// position. The cascade's style builders kept off the stack (a
+/// style's deepest frame 9 KB -> 0.9 KB).
+pub const LIBRARY_REVISION = 44;
+const BUILD_DATE = "25.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++

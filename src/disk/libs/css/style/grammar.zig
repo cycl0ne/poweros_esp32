@@ -739,6 +739,9 @@ pub const Matcher = struct {
         const anchor_function = token.kind == .function and m.anchors.any() and (node.basic == .length_percentage or node.basic == .length) and
             calc.isAnchorFunction(m.values.string(token.value));
         if (anchor_function or (token.kind == .function and node.basic != .colour and node.basic != .url and calc.isMathFunction(m.values.string(token.value)))) {
+            // An angle's unitless zero (`<number [0,0]>`) is the token
+            // `0` alone: Chrome 159 takes no `calc(0)` for it (1.44).
+            if (node.basic == .number and node.low == 0 and node.high == 0) return null;
             const want = wantOf(node.basic) orelse return null;
             const anchors: calc.Anchors = if (node.basic == .length_percentage or node.basic == .length) m.anchors else .{};
             const parsed = try calc.parse(&m.store.tree, m.memory, m.values, at, .{ .want = want, .anchors = anchors }) orelse return null;

@@ -709,8 +709,47 @@ pub const LIBRARY_VERSION = 1;
 /// drawn past a tile's edge as far as its blur reaches (no seam at 256
 /// px). New features need css.library 1.43; before it they are left
 /// out.
-pub const LIBRARY_REVISION = 73;
-const BUILD_DATE = "24.12.2026";
+/// 74: Quirks mode as Blink's: a `__qem` margin at the start or end of
+/// a body or table cell dropped; the percentage height quirk through
+/// stretched flex and grid items (not column-flex items), for heights
+/// only, not insets nor replaced min/max sizes; tables taking the
+/// body's colour. Table header and footer row groups that avoid breaks
+/// inside shown again in each column the table is broken into, as
+/// Chrome 159 repeats them - where no higher than a quarter of the
+/// column it is first broken in -, with the border spacing, the footer
+/// right below the last row, and balanced with their room counted at
+/// once (5-deep nested tables 28 s -> 2 s). Out-of-flow boxes in
+/// columns: an absolutely positioned box spreading its in-flow
+/// stacking context into the columns past that one's own pieces; a
+/// fixed box in another with the same containing block laid out (left
+/// at 0,0 before); a multi-column container broken across another's
+/// columns moved by the piece that shows it, nested three deep with
+/// each row as high as the parent column showing it; column spanners
+/// in a nested container broken across the outer columns, their
+/// break-before/break-after forcing the break around it. A relatively
+/// positioned inline box, or self-collapsing block, moves the floats
+/// and positioned boxes it holds; an inline box's decorations reach
+/// the blocks put out of it. filter: url() runs the page's <filter> on
+/// an HTML box - at its raster scale where all primitives scale, its
+/// reference box taking in transformed children, a box clipping both
+/// ways its border box -; tainted filter results (currentcolor) turn
+/// displacement into a pass-through. backdrop-filter read past clips
+/// and rounded clips, over an inline box's fragments, containing fixed
+/// boxes. mask-image: url(#id) with the page's SVG <mask> (its region
+/// and units, mask-mode against mask-type, zoom). clip-path on an
+/// inline box from its first fragment, a full-radius rect clipped as
+/// an oval; clip-path alone cuts a box's outlines in a group of their
+/// own, as Chrome cuts each drawing. -webkit-text-security masks (per
+/// grapheme, after text-transform) and -webkit-box-reflect (its mask a
+/// nine-slice image as Blink's); background-clip: border-area text;
+/// border-shape half-border-box. Pictures asked with the used colour
+/// scheme (PDTA_Dark), <img> SVGs too; shape-outside images fetched in
+/// CORS mode (HPA_CorsFetch, the page's origin written as browsers
+/// write it). Inline SVG takes CSS width and height on rect, image,
+/// foreignObject and an inner svg. New features need css.library 1.44;
+/// before it they are left out.
+pub const LIBRARY_REVISION = 74;
+const BUILD_DATE = "25.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++

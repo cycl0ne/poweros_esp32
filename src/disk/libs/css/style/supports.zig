@@ -52,6 +52,34 @@ pub const font_formats = [_]struct { []const u8, bool }{
     .{ "woff2", true },
 };
 
+/// The at-rules `at-rule()` answers yes for (1.44): those the library
+/// reads, a page's margin rules and `@font-feature-values`' feature
+/// rules among them, as Chrome 159 answers - but `@function`, which the
+/// library reads not.
+pub const at_rules = [_][]const u8{
+    "supports",       "media",             "import",          "namespace",           "font-face",
+    "keyframes",      "-webkit-keyframes", "layer",           "container",           "scope",
+    "starting-style", "property",          "counter-style",   "font-feature-values", "font-palette-values",
+    "position-try",   "page",              "view-transition", "swash",               "stylistic",
+    "styleset",       "character-variant", "annotation",      "ornaments",           "top-left-corner",
+    "top-left",       "top-center",        "top-right",       "top-right-corner",    "bottom-left-corner",
+    "bottom-left",    "bottom-center",     "bottom-right",    "bottom-right-corner", "left-top",
+    "left-middle",    "left-bottom",       "right-top",       "right-middle",        "right-bottom",
+};
+
+/// `at-rule()`'s one at-keyword, any case; anything else in it false.
+fn atRuleKnown(values: *const syntax.Values, range: syntax.Range) bool {
+    const index = switch (syntax.oneValue(values, range)) {
+        .index => |i| i,
+        .failure => return false,
+    };
+    const v = &values.items()[index];
+    if (v.kind != .at_keyword) return false;
+    const name = values.string(v.value);
+    for (at_rules) |one| if (std.ascii.eqlIgnoreCase(one, name)) return true;
+    return false;
+}
+
 /// A condition's answer: true, false, or not a condition at all.
 pub const Answer = enum { yes, no, invalid };
 
@@ -146,6 +174,7 @@ const Walk = struct {
             if (std.ascii.eqlIgnoreCase(name, "selector")) return if (try w.hooks.selector(w.hooks.context, values, inner)) .yes else .no;
             if (std.ascii.eqlIgnoreCase(name, "font-tech")) return if (oneOf(values, inner, &font_techs)) .yes else .no;
             if (std.ascii.eqlIgnoreCase(name, "font-format")) return if (oneOf(values, inner, &font_formats)) .yes else .no;
+            if (std.ascii.eqlIgnoreCase(name, "at-rule")) return if (atRuleKnown(values, inner)) .yes else .no;
             return .no; // <general-enclosed>
         }
         // A condition in parentheses?
@@ -276,6 +305,17 @@ test "conditions" {
     try expectAnswer("font-format(embedded-opentype)", .no);
     try expectAnswer("font-tech(palettes)", .yes);
     try expectAnswer("font-format(truetype)", .yes);
+    try expectAnswer("at-rule(@supports)", .yes);
+    try expectAnswer("at-rule( @MEDIA )", .yes);
+    try expectAnswer("at-rule(@support\\73)", .yes);
+    try expectAnswer("at-rule(@top-left)", .yes);
+    try expectAnswer("at-rule(@doesnotexist)", .no);
+    try expectAnswer("at-rule(@function)", .no);
+    try expectAnswer("at-rule(@charset)", .no);
+    try expectAnswer("at-rule(media)", .no);
+    try expectAnswer("at-rule(@media screen)", .no);
+    try expectAnswer("not at-rule(@doesnotexist)", .yes);
+    try expectAnswer("at-rule(@supports) and (color: red)", .yes);
     try expectAnswer("unknown(foo)", .no);
     try expectAnswer("(foo bar)", .no);
     try expectAnswer("(width: calc(1px + 2px))", .yes);

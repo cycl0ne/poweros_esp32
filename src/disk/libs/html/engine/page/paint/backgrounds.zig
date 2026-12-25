@@ -175,7 +175,7 @@ pub fn background(p: *Painter, box: *const Box, style: *const css.Style, own: Ar
         // clipped within its blending group, so that what it is
         // blended with is all below it, as Blink lays the clipped
         // layer down in its blend mode (`PaintFillLayerBorderAreaFillBox`).
-        const own_clip = layer_clip == .area and mode != vector.BLEND_NORMAL;
+        const own_clip = (layer_clip == .area or layer_clip == .area_text) and mode != vector.BLEND_NORMAL;
         if (layer_clip != clipped or own_clip) {
             if (clipped != .none) try p.closeTextClip(box);
             clipped = .none;
@@ -227,15 +227,20 @@ pub fn textClipped(p: *const Painter, style: *const css.Style, canvas: ?Area, i:
 
 /// What a background's layer `i` is clipped to beyond its box: its
 /// text (`textClipped`), the area its border paints (`border-area`,
-/// where css.library reads it), or nothing more.
+/// where css.library reads it), both (`border-area text`, since 1.74),
+/// or nothing more.
 pub fn layerClip(p: *const Painter, style: *const css.Style, canvas: ?Area, i: u32) LayerClip {
     if (p.textClipped(style, canvas, i)) return .text;
     if (p.fx == null or canvas != null or !p.layout.border_area) return .none;
     const e = style.effects;
-    return if (itemOf(css.BackgroundClip, e.background_clips, e.background_clip_count, i, .border_box) == .border_area) .area else .none;
+    return switch (itemOf(css.BackgroundClip, e.background_clips, e.background_clip_count, i, .border_box)) {
+        .border_area => .area,
+        .border_area_text => .area_text,
+        else => .none,
+    };
 }
 
-pub const LayerClip = enum { none, text, area };
+pub const LayerClip = enum { none, text, area, area_text };
 
 /// The box a background's layer `i` is clipped to: its
 /// `background-clip`'s, but the border box while a border shape
@@ -249,10 +254,13 @@ pub fn openLayerClip(p: *Painter, mode: LayerClip, box: *const Box, style: *cons
     switch (mode) {
         .none => {},
         .text => try p.openTextClip(box, own),
-        .area => {
+        .area, .area_text => {
             const room = p.shaped_paint orelse own;
             try p.openPlainGroup(box, room, vector.BLEND_NORMAL);
             try p.areaCoverage(box, style, own, sides, whole);
+            // With its text's glyphs: the two as one (CSS Backgrounds
+            // 4's `border-area text`, as Blink unites them).
+            if (mode == .area_text) try p.textCoverage(box, own.x, own.y);
             try p.openPlainGroup(box, room, vector.BLEND_SOURCE_IN);
         },
     }
@@ -415,7 +423,8 @@ pub fn picture(p: *Painter, box: *const Box, style: *const css.Style, pictures: 
     const address = mem.span(image.url orelse return);
     if (address.len == 0) return;
     const sheet: ?[]const u8 = if (image.base) |b| mem.span(b) else null;
-    const had = try pictures.find(address, sheet) orelse return;
+    // As in a dark colour scheme where its used one is (1.74).
+    const had = try pictures.findSchemed(address, sheet, paint_widgets.usedDark(style, p.dark)) orelse return;
     // Drawn within its clip; placed in its origin's box, or in the
     // viewport where it is fixed to it.
     const clip_box = p.bgClip(bg, i);
@@ -684,7 +693,11 @@ pub fn svgFiltersOf(p: *Painter, store: *fx_mod.Store, svg: *const Box, g: box_m
     const scale = @sqrt(@abs(matrix.a * matrix.d - matrix.b * matrix.c));
     const top_node = inline_svg.topOf(root);
     const start: u32 = @intCast(store.filters.len);
+    // What the next `<filter>` of the list reads is tainted - made from
+    // `currentcolor` - as Chrome has it (since 1.74).
+    var tainted = false;
     for (list) |one| {
+        if (one.kind == .drop_shadow and (one.colour.current or one.colour.via_current)) tainted = true;
         if (one.kind == .url) {
             const filter = svg_filter.filterNamed(p.svg_ids, top_node, one.url) orelse {
                 store.filters.len = start;
@@ -696,7 +709,9 @@ pub fn svgFiltersOf(p: *Painter, store: *fx_mod.Store, svg: *const Box, g: box_m
                 .box = if (g.foreign_object) user.box else null,
                 .colour = st.text.color.argb,
                 .styles = g.styled,
+                .tainted = tainted,
             });
+            tainted = made.tainted;
             // What it reads past the box shown, clear, kept.
             if (shown) |s| {
                 const r = fx_mod.graphReach(store, made);

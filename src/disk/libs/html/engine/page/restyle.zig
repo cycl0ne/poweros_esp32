@@ -385,6 +385,7 @@ pub fn builderFor(page: *Page, cascade: *css.Cascade) build_mod.Builder {
     var b = build_mod.Builder.init(page.memory, &page.boxes, page.options.styler, page.options.unicode_base, cascade, &page.options.settings, page.document.flags & sdk_html.HTMLDF_XML == 0);
     b.abort = &page.abort;
     b.initial_letter = page.options.initial_letter;
+    b.box_reflect = page.options.box_reflect;
     b.describer.user = page.user;
     b.describer.trees = &page.trees;
     b.describer.forms = &page.forms;

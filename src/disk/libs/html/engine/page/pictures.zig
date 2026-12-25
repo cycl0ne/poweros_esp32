@@ -164,7 +164,16 @@ const Kept = struct {
     unseen: u8 = 0,
     /// Made with its texts drawn as their glyphs' cells (`findHits`).
     hit_boxes: bool = false,
+    /// Made as in a dark colour scheme (`findSchemed`).
+    dark: bool = false,
+    /// Fetched in CORS mode (`findCors`).
+    cors: bool = false,
 };
+
+/// How a picture is had (`Pictures.findAs`): written by the page, its
+/// texts as their glyphs' cells, as in a dark colour scheme, fetched in
+/// CORS mode - each kept apart.
+const As = struct { written: bool = false, hit_boxes: bool = false, dark: bool = false, cors: bool = false };
 
 /// An inline `<svg>`'s graphics as the pointer finds them, as Chrome 159
 /// finds them (`Box.svg_hit`, since 1.62): its file written again with
@@ -212,25 +221,40 @@ pub const Pictures = struct {
     /// its `<base>` where null: the one kept, or fetched and made now;
     /// null where it cannot be had.
     pub fn find(p: *Pictures, address: []const u8, sheet: ?[]const u8) Error!?*const Picture {
-        return p.findAs(address, sheet, false, false);
+        return p.findAs(address, sheet, .{});
+    }
+
+    /// The same, drawn as in a dark colour scheme where `dark` - shown
+    /// in a box whose used one is (`seam.Pictures.Size.dark`, since
+    /// 1.74), as Chrome draws an SVG image there.
+    pub fn findSchemed(p: *Pictures, address: []const u8, sheet: ?[]const u8, dark: bool) Error!?*const Picture {
+        return p.findAs(address, sheet, .{ .dark = dark });
+    }
+
+    /// The same, fetched in CORS mode, as a browser fetches a
+    /// `shape-outside` image (`seam.Pictures.Size.cors`, since 1.74): one
+    /// of another origin only where its server allows the page's.
+    pub fn findCors(p: *Pictures, address: []const u8, sheet: ?[]const u8) Error!?*const Picture {
+        return p.findAs(address, sheet, .{ .cors = true });
     }
 
     /// The picture of a file the page writes (since 1.62), at its `data:`
     /// address, as `find` has it: kept while a box has it (`sweep`).
     pub fn findWritten(p: *Pictures, address: []const u8) Error!?*const Picture {
-        return p.findAs(address, null, true, false);
+        return p.findAs(address, null, .{ .written = true });
     }
 
     /// The picture of the file an inline svg's graphics are found in
     /// (`inline_svg.hitAt`), as `findWritten` has one, its texts drawn as
     /// their glyphs' cells (`seam.Pictures.Size.hit_boxes`, since 1.65).
     pub fn findHits(p: *Pictures, address: []const u8) Error!?*const Picture {
-        return p.findAs(address, null, true, true);
+        return p.findAs(address, null, .{ .written = true, .hit_boxes = true });
     }
 
-    fn findAs(p: *Pictures, address: []const u8, sheet: ?[]const u8, written: bool, hit_boxes: bool) Error!?*const Picture {
+    fn findAs(p: *Pictures, address: []const u8, sheet: ?[]const u8, as: As) Error!?*const Picture {
+        const written = as.written;
         for (p.kept.items()) |k| {
-            if (!mem.eql(u8, k.address, address) or k.hit_boxes != hit_boxes) continue;
+            if (!mem.eql(u8, k.address, address) or k.hit_boxes != as.hit_boxes or k.dark != as.dark or k.cors != as.cors) continue;
             if (k.sheet == null and sheet == null or k.sheet != null and sheet != null and mem.eql(u8, k.sheet.?, sheet.?)) {
                 // Named by the page too: kept for its life.
                 if (!written) k.written = false;
@@ -244,11 +268,11 @@ pub const Pictures = struct {
         errdefer p.memory.free(u8, copy);
         const sheet_copy: ?[]u8 = if (sheet) |a| try p.copyOf(a) else null;
         errdefer if (sheet_copy) |a| p.memory.free(u8, a);
-        k.* = .{ .address = copy, .sheet = sheet_copy, .picture = null, .written = written, .hit_boxes = hit_boxes };
+        k.* = .{ .address = copy, .sheet = sheet_copy, .picture = null, .written = written, .hit_boxes = as.hit_boxes, .dark = as.dark, .cors = as.cors };
         try p.kept.append(p.memory, k);
         if (written) p.unswept = true;
         const s = p.seam orelse return null;
-        var size = seam.Pictures.Size{ .hit_boxes = hit_boxes };
+        var size = seam.Pictures.Size{ .hit_boxes = as.hit_boxes, .dark = as.dark, .cors = as.cors };
         const handle = s.vtable.open(s.context, address, sheet orelse p.base, &size) orelse return null;
         const w: i32 = @max(0, size.width);
         const h: i32 = @max(0, size.height);

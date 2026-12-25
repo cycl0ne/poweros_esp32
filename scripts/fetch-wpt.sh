@@ -58,7 +58,9 @@ wpt=08726d104863f84b97b28e4f83973e03442ca084 # web-platform-tests/wpt, 01.12.202
 # quirk tests) and svg/struct's green 100x100 (svg/extensibility's).
 # And the harness check-layout tests load, which htmlcompare does not
 # run but Chrome does where tools/htmlcompare/chrome/ asks it for its
-# verdicts (wpt-chrome-fail.txt).
+# verdicts (wpt-chrome-fail.txt). Round 36, quirks mode: the whole of
+# quirks/, its quirky margins and the rest of what a page without a
+# doctype does.
 paths="
 /LICENSE.md
 /css/support/
@@ -169,7 +171,7 @@ paths="
 /css/css-namespaces/
 /css/css-motion-path/
 /css/css-forms/
-/quirks/reference/green-100px-square-no-red.html
+/quirks/
 /svg/struct/reftests/reference/green-100x100.html
 /resources/testharness.js
 /resources/testharnessreport.js

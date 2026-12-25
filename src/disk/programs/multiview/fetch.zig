@@ -35,6 +35,7 @@
 //! come as each piece is written (`Progress`), and stops at Ctrl-C,
 //! which the process is sent and which breaks a read that waits.
 
+const std = @import("std");
 const sdk = @import("sdk");
 const exec = sdk.exec;
 const dos = sdk.dos;
@@ -47,6 +48,7 @@ const ExecBase = sdk.interface.exec.ExecBase;
 const DosBase = sdk.interface.dos.DosBase;
 const SocketBase = sdk.interface.bsdsocket.SocketBase;
 const HttpBase = sdk.interface.http.HttpBase;
+const UtilityBase = sdk.interface.utility.UtilityBase;
 
 /// The most a page may be; one larger is not shown.
 const page_most: usize = 16 << 20;
@@ -154,7 +156,7 @@ pub const Web = struct {
     pub fn fetch(web: *Web, dl: *DosBase, where: *links.Location) ?Page {
         web.sys.ObtainSemaphore(&web.lock);
         defer web.sys.ReleaseSemaphore(&web.lock);
-        return web.get(dl, where, "text/html, */*", &web.why, null, null);
+        return web.get(dl, where, "text/html, */*", &web.why, null, null, null);
     }
 
     /// A form's body sent to `where` with POST, and the page that
@@ -162,7 +164,7 @@ pub const Web = struct {
     pub fn post(web: *Web, dl: *DosBase, where: *links.Location, body: []const u8, content_type: []const u8) ?Page {
         web.sys.ObtainSemaphore(&web.lock);
         defer web.sys.ReleaseSemaphore(&web.lock);
-        return web.get(dl, where, "text/html, */*", &web.why, .{ .body = body, .content_type = content_type }, null);
+        return web.get(dl, where, "text/html, */*", &web.why, .{ .body = body, .content_type = content_type }, null, null);
     }
 
     /// What a POST sends.
@@ -175,9 +177,33 @@ pub const Web = struct {
         var why: Why = @splat(0);
         web.sys.ObtainSemaphore(&web.lock);
         defer web.sys.ReleaseSemaphore(&web.lock);
-        const page = web.get(dl, where, "*/*", &why, null, null) orelse return null;
+        const page = web.get(dl, where, "*/*", &why, null, null, null) orelse return null;
         return page.bytes;
     }
+
+    /// A picture of another origin a page names fetched in CORS mode, as
+    /// a browser fetches a `shape-outside` image (html.library 1.74's
+    /// `HPA_CorsFetch`, since 1.20), with credentials only for the
+    /// page's own origin - this program sends none -: sent with the
+    /// page's `origin`, its bytes had only where each answer, a redirect
+    /// too, allows that origin - its `Access-Control-Allow-Origin` `*`
+    /// or the origin, byte for byte, as Chrome's CORS check reads it. A
+    /// redirect from one origin to another of a server not the page's
+    /// sends the origin `null` from there on; one to an address with a
+    /// user name or not on the web is had nowhere. The bytes are the
+    /// caller's to free.
+    pub fn fetchCors(web: *Web, dl: *DosBase, ub: *UtilityBase, where: *links.Location, origin: []const u8) ?[]u8 {
+        var why: Why = @splat(0);
+        web.sys.ObtainSemaphore(&web.lock);
+        defer web.sys.ReleaseSemaphore(&web.lock);
+        var cors = Cors{ .origin = origin, .ub = ub };
+        const page = web.get(dl, where, "*/*", &why, null, null, &cors) orelse return null;
+        return page.bytes;
+    }
+
+    /// A fetch in CORS mode: the page's origin, whether a redirect has
+    /// made it `null` (`tainted`, as Fetch's tainted origin flag).
+    const Cors = struct { origin: []const u8, tainted: bool = false, ub: *UtilityBase };
 
     /// What `where` holds - a film, a sound a page names - fetched as
     /// `fetch` fetches a page and written to `file` as it comes, however
@@ -185,10 +211,10 @@ pub const Web = struct {
     pub fn save(web: *Web, dl: *DosBase, where: *links.Location, file: *dos.FileHandle) bool {
         web.sys.ObtainSemaphore(&web.lock);
         defer web.sys.ReleaseSemaphore(&web.lock);
-        return web.get(dl, where, "*/*", &web.why, null, file) != null;
+        return web.get(dl, where, "*/*", &web.why, null, file, null) != null;
     }
 
-    fn get(web: *Web, dl: *DosBase, where: *links.Location, accept: []const u8, why: *Why, posted: ?Posted, file: ?*dos.FileHandle) ?Page {
+    fn get(web: *Web, dl: *DosBase, where: *links.Location, accept: []const u8, why: *Why, posted: ?Posted, file: ?*dos.FileHandle, cors: ?*Cors) ?Page {
         if (!web.ready(why)) return null;
         const hb: *HttpBase = @ptrCast(web.http_lib.?);
         const client = web.client.?;
@@ -214,15 +240,57 @@ pub const Web = struct {
             posting = true;
         }
         const body: []const u8 = if (posted) |p| p.body else &.{};
-        var err: i32 = http.HTTPERR_OK;
-        const request = hb.OpenRequest(client, if (posting) "POST" else "GET", where.name(), &[_]utility.TagItem{
-            .{ .tag = http.HTTP_Header, .data = @intFromPtr(&header) },
-            .{ .tag = if (has_type) http.HTTP_Header else utility.TAG_IGNORE, .data = @intFromPtr(&typed) },
-            .{ .tag = if (posting) http.HTTP_Body else utility.TAG_IGNORE, .data = @intFromPtr(body.ptr) },
-            .{ .tag = if (posting) http.HTTP_BodyLength else utility.TAG_IGNORE, .data = body.len },
-            .{ .tag = http.HTTP_Redirects, .data = redirects_most },
-            .{},
-        }, &err) orelse return web.failed(hb, err, why);
+        // In CORS mode its redirects are followed here, each answer
+        // checked as Chrome's CorsURLLoader checks it.
+        var hops: u32 = 0;
+        const request = while (true) {
+            // In CORS mode: the page's origin sent, `null` once tainted.
+            var sent_origin: [300]u8 = undefined;
+            const origin_prefix = "Origin: ";
+            const sent: []const u8 = if (cors) |c| (if (c.tainted) "null" else c.origin) else "";
+            if (cors != null) {
+                if (sent.len + origin_prefix.len >= sent_origin.len) return null;
+                @memcpy(sent_origin[0..origin_prefix.len], origin_prefix);
+                @memcpy(sent_origin[origin_prefix.len..][0..sent.len], sent);
+                sent_origin[origin_prefix.len + sent.len] = 0;
+            }
+            var err: i32 = http.HTTPERR_OK;
+            const r = hb.OpenRequest(client, if (posting) "POST" else "GET", where.name(), &[_]utility.TagItem{
+                .{ .tag = http.HTTP_Header, .data = @intFromPtr(&header) },
+                .{ .tag = if (has_type) http.HTTP_Header else utility.TAG_IGNORE, .data = @intFromPtr(&typed) },
+                .{ .tag = if (cors != null) http.HTTP_Header else utility.TAG_IGNORE, .data = @intFromPtr(&sent_origin) },
+                .{ .tag = if (posting) http.HTTP_Body else utility.TAG_IGNORE, .data = @intFromPtr(body.ptr) },
+                .{ .tag = if (posting) http.HTTP_BodyLength else utility.TAG_IGNORE, .data = body.len },
+                .{ .tag = http.HTTP_Redirects, .data = if (cors != null) 0 else redirects_most },
+                .{},
+            }, &err) orelse return web.failed(hb, err, why);
+            const c = cors orelse break r;
+            // Every answer allows the origin sent, a redirect's too.
+            if (!allows(hb.GetHeader(r, "Access-Control-Allow-Origin"), sent)) {
+                hb.CloseRequest(r);
+                _ = say(why, "its server does not allow this page's origin");
+                return null;
+            }
+            const status = hb.GetRequestAttr(r, http.HTTP_Status);
+            const redirect = status == 301 or status == 302 or status == 303 or status == 307 or status == 308;
+            const location = (if (redirect) hb.GetHeader(r, "Location") else null) orelse break r;
+            var next: links.Location = .{};
+            const led = hops < redirects_most and links.resolve(c.ub, where, std.mem.span(location), &next) == .there and
+                next.web and !hasUser(next.slice());
+            hb.CloseRequest(r);
+            if (!led) {
+                _ = say(why, "it is redirected where a picture of another origin is not had");
+                return null;
+            }
+            // To another origin from one not the page's: tainted.
+            var own: [300]u8 = undefined;
+            var from: [300]u8 = undefined;
+            var to: [300]u8 = undefined;
+            const current = originOf(where.slice(), &from);
+            if (!std.mem.eql(u8, current, originOf(next.slice(), &to)) and !std.mem.eql(u8, current, originOf(c.origin, &own))) c.tainted = true;
+            where.* = next;
+            hops += 1;
+        };
         defer hb.CloseRequest(request);
 
         const status = hb.GetRequestAttr(request, http.HTTP_Status);
@@ -359,3 +427,60 @@ pub const Web = struct {
         };
     }
 };
+
+/// Whether a server's `Access-Control-Allow-Origin` - `answered`, null
+/// for none - allows `origin`: `*`, or the origin itself byte for byte,
+/// as Chrome's CORS check compares them.
+fn allows(answered: ?[*:0]const u8, origin: []const u8) bool {
+    const given = answered orelse return false;
+    const value = std.mem.trim(u8, std.mem.span(given), " \t");
+    return std.mem.eql(u8, value, "*") or std.mem.eql(u8, value, origin);
+}
+
+/// Whether an address on the web names a user (`http://user@host/`), as
+/// Fetch refuses a CORS redirect to.
+fn hasUser(address: []const u8) bool {
+    const from = (std.mem.indexOf(u8, address, "://") orelse return false) + 3;
+    const end = std.mem.indexOfAnyPos(u8, address, from, "/?#") orelse address.len;
+    return std.mem.indexOfScalar(u8, address[from..end], '@') != null;
+}
+
+/// An address's origin as a browser writes it - its scheme and host in
+/// small letters, its port where not the scheme's own, no user -, in
+/// `into`; empty for one with none.
+fn originOf(address: []const u8, into: *[300]u8) []const u8 {
+    const marker = std.mem.indexOf(u8, address, "://") orelse return "";
+    const from = marker + 3;
+    const end = std.mem.indexOfAnyPos(u8, address, from, "/?#") orelse address.len;
+    var host = address[from..end];
+    if (std.mem.lastIndexOfScalar(u8, host, '@')) |at| host = host[at + 1 ..];
+    const scheme = address[0..marker];
+    // The port, where it is written after the host (not in an IPv6
+    // address's brackets).
+    var port: []const u8 = "";
+    if (std.mem.lastIndexOfScalar(u8, host, ':')) |colon| if (std.mem.indexOfScalarPos(u8, host, colon, ']') == null) {
+        port = host[colon + 1 ..];
+        host = host[0..colon];
+    };
+    const own_port = if (std.ascii.eqlIgnoreCase(scheme, "http") or std.ascii.eqlIgnoreCase(scheme, "ws")) "80" else if (std.ascii.eqlIgnoreCase(scheme, "https") or std.ascii.eqlIgnoreCase(scheme, "wss")) "443" else "";
+    if (std.mem.eql(u8, port, own_port)) port = "";
+    const length = scheme.len + 3 + host.len + (if (port.len > 0) port.len + 1 else 0);
+    if (length > into.len) return "";
+    var at: usize = 0;
+    for (scheme) |b| {
+        into[at] = std.ascii.toLower(b);
+        at += 1;
+    }
+    @memcpy(into[at..][0..3], "://");
+    at += 3;
+    for (host) |b| {
+        into[at] = std.ascii.toLower(b);
+        at += 1;
+    }
+    if (port.len > 0) {
+        into[at] = ':';
+        @memcpy(into[at + 1 ..][0..port.len], port);
+        at += 1 + port.len;
+    }
+    return into[0..at];
+}

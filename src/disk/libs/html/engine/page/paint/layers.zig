@@ -43,6 +43,9 @@ const backdropRoot = paint_widgets.backdropRoot;
 const paint_borders = @import("borders.zig");
 const itemOf = paint_borders.itemOf;
 const paint_backgrounds = @import("backgrounds.zig");
+const svg_filter = @import("../svg_filter.zig");
+const tree = @import("../../tree.zig");
+const inline_svg = @import("../inline_svg.zig");
 const foreignViewBox = paint_backgrounds.foreignViewBox;
 const blendOf = paint_backgrounds.blendOf;
 const along = paint_backgrounds.along;
@@ -936,9 +939,9 @@ pub fn openGroup(p: *Painter, box: *const Box, x: i32, y: i32, @"inline": bool, 
         try store.spaces.append(p.memory, .{ .m = m.m, .root = role == .root, .hidden_back = st.effects.backface_visibility == .hidden });
         space_at = @intCast(store.spaces.len);
     }
-    const filters = try p.filtersOf(store, st.box.filters, st.box.filter_count, st);
+    const filters = try p.filtersOf(store, st.box.filters, st.box.filter_count, st, box, false);
     // The root's has nothing under it within the root element group.
-    const backdrop: [2]u32 = if (box.parent == null) .{ 0, 0 } else try p.filtersOf(store, st.effects.backdrop_filters, st.effects.backdrop_filter_count, st);
+    const backdrop: [2]u32 = if (box.parent == null) .{ 0, 0 } else try p.filtersOf(store, st.effects.backdrop_filters, st.effects.backdrop_filter_count, st, box, true);
     const blend = blendOf(st.box.mix_blend_mode);
     // `clip` where no `clip-path` cuts it (1.72).
     // Not inlined: its path data's room and an SVG clipPath's
@@ -949,8 +952,22 @@ pub fn openGroup(p: *Painter, box: *const Box, x: i32, y: i32, @"inline": bool, 
     // What is under it filtered within its border box.
     var shape: ?fx_mod.Round = null;
     if (backdrop[1] > 0) {
-        const own = Area{ .x = x, .y = y, .width = box.width, .height = box.height };
-        if (p.roundOf(box, st, own, all_sides, true)) |r| shape = r.outer;
+        if (@"inline") {
+            // An inline box's: the box round its parts on their lines,
+            // as Blink's `BackdropFilterReferenceBox` takes its lines'
+            // bounding box (since 1.74). From the corner of the block
+            // whose lines hold it, where its group is.
+            if (linesBoundsOf(box, x, y, false)) |own| {
+                if (p.roundOf(box, st, own, all_sides, true)) |r| {
+                    shape = r.outer;
+                    shape.?.x += @floatFromInt(fx_mod.pixels(own.x) - fx_mod.pixels(x));
+                    shape.?.y += @floatFromInt(fx_mod.pixels(own.y) - fx_mod.pixels(y));
+                }
+            }
+        } else {
+            const own = Area{ .x = x, .y = y, .width = box.width, .height = box.height };
+            if (p.roundOf(box, st, own, all_sides, true)) |r| shape = r.outer;
+        }
     }
     if (backdrop[1] > 0 or blend != vector.BLEND_NORMAL) store.backdrops = true;
     if (blend != vector.BLEND_NORMAL) store.blending += 1;
@@ -1049,7 +1066,7 @@ pub fn openSplitGroups(p: *Painter, box: *const Box, x: i32, y: i32) Error!usize
             store.backdrops = true;
             store.blending += 1;
         }
-        const filters = try p.filtersOf(store, st.box.filters, st.box.filter_count, st);
+        const filters = try p.filtersOf(store, st.box.filters, st.box.filter_count, st, null, false);
         const index = try store.add(p.memory, .{ .group = .{ .opacity = std.math.clamp(st.box.opacity, 0, 1), .filters = filters, .blend = blend } });
         try p.add(.{ .kind = .group, .box = box, .x = fx_mod.pixels(x) * seam.unit, .y = fx_mod.pixels(y) * seam.unit, .width = box.width, .height = box.height, .effect = index });
     }
@@ -1077,11 +1094,63 @@ pub fn isolate(p: *Painter, box: *const Box, x: i32, y: i32, mark: usize, before
     store.blending = after;
 }
 
+/// Whether the effects' group `index`, a stacking context's, does
+/// nothing but cut what it holds to its `clip-path` or `clip`: Chrome
+/// cuts each thing drawn in it to that path on its own then, as a clip
+/// (Blink's path-based `ClipPathClipper` clip), not as a mask laid
+/// over all of it once - an outline whose inner edge is the edge cut
+/// to is not mixed into the pixels of that edge as much (since 1.74).
+pub fn cutsAlone(p: *const Painter, index: u32) bool {
+    const g = switch (p.fx.?.effects.items()[index]) {
+        .group => |it| it,
+        else => return false,
+    };
+    if (g.clip_path == null or g.backdrop_root or g.isolates) return false;
+    var rest = g;
+    rest.clip_path = null;
+    return fx_mod.isBare(rest);
+}
+
+/// A group that cuts what it holds alone (`cutsAlone`), its item `at`,
+/// shut, and one cut alike opened after it: what is painted next - a
+/// stacking context's outlines - cut on its own, as Chrome cuts each
+/// drawing to the path (since 1.74).
+pub fn splitForOutlines(p: *Painter, at: Item) Error!void {
+    const store = p.fx orelse return;
+    const g = store.effects.items()[at.effect].group;
+    const index = try store.add(p.memory, .{ .group = g });
+    try p.add(.{ .kind = .ungroup, .box = at.box, .x = 0, .y = 0 });
+    var again = at;
+    again.effect = index;
+    try p.add(again);
+}
+
 /// A box's `clip-path` - a basic shape, or a box alone - in pixels
 /// from its group's corner, its border box's at (`x`, `y`). None for
 /// one that names a clip path by its address, which a page has none
 /// of, or a shape not taken yet (`path()`, `shape()`).
 pub fn clipPathOf(p: *Painter, store: *fx_mod.Store, box: *const Box, x: i32, y: i32) Error!?fx_mod.ClipShape {
+    const corner = [2]i32{ fx_mod.pixels(x) * seam.unit, fx_mod.pixels(y) * seam.unit };
+    // An inline box's shape or box: of its first part on its lines, as
+    // Blink's `BorderBoxRect` takes an inline box's (as Gecko; since
+    // 1.74), from the corner of the block whose lines hold it.
+    const cp = box.style.effects.clip_path;
+    if (box.kind == .@"inline" and (cp.kind == .shape or cp.kind == .box)) {
+        if (linesBoundsOf(box, x, y, true)) |b| {
+            const whole = p.memory.create(Box) orelse return error.OutOfMemory;
+            defer p.memory.destroy(Box, whole);
+            whole.* = box.*;
+            whole.width = b.width;
+            whole.height = b.height;
+            return clipPathAt(p, store, whole, b.x, b.y, corner);
+        }
+    }
+    return clipPathAt(p, store, box, x, y, corner);
+}
+
+/// `clipPathOf` for a box whose border box is at (`x`, `y`), from the
+/// group's corner `corner` (64ths).
+fn clipPathAt(p: *Painter, store: *fx_mod.Store, box: *const Box, x: i32, y: i32, corner: [2]i32) Error!?fx_mod.ClipShape {
     const cp = box.style.effects.clip_path;
     // An SVG `<clipPath>` of one shape (`motion.clipPathData`; since
     // 1.73): its path data from the border box's corner, by the
@@ -1091,8 +1160,8 @@ pub fn clipPathOf(p: *Painter, store: *fx_mod.Store, box: *const Box, x: i32, y:
         const data = @call(.never_inline, motion.clipPathData, .{ box, &room }) orelse return null;
         const start: u32 = @intCast(store.texts.len);
         try store.texts.appendSlice(p.memory, data.text);
-        const fx0 = toPx(x - fx_mod.pixels(x) * seam.unit);
-        const fy0 = toPx(y - fx_mod.pixels(y) * seam.unit);
+        const fx0 = toPx(x - corner[0]);
+        const fy0 = toPx(y - corner[1]);
         return .{ .kind = .path, .text = .{ start, @intCast(data.text.len) }, .scale = box.zoom, .cx = fx0, .cy = fy0, .evenodd = data.evenodd, .bounds = .{ -1e5, -1e5, 2e5, 2e5 } };
     }
     if (cp.kind != .shape and cp.kind != .box) return null;
@@ -1139,8 +1208,8 @@ pub fn clipPathOf(p: *Painter, store: *fx_mod.Store, box: *const Box, x: i32, y:
             scale = 1;
         }
         const length: u32 = @intCast(store.texts.len - start);
-        const fx0 = toPx(at[0] - fx_mod.pixels(x) * seam.unit);
-        const fy0 = toPx(at[1] - fx_mod.pixels(y) * seam.unit);
+        const fx0 = toPx(at[0] - corner[0]);
+        const fy0 = toPx(at[1] - corner[1]);
         return .{ .kind = .path, .text = .{ start, length }, .scale = scale, .cx = fx0, .cy = fy0, .evenodd = so.fill_rule == .evenodd, .bounds = .{ -1e5, -1e5, 2e5, 2e5 } };
     }
     // A drawn foreignObject's `view-box`: its svg's viewport (since
@@ -1150,8 +1219,8 @@ pub fn clipPathOf(p: *Painter, store: *fx_mod.Store, box: *const Box, x: i32, y:
     else
         shape_mod.shapeOf(p.layout, box, so, which, x - box.margin[left], y - box.margin[top]) orelse return null;
     // From the group's corner, in pixels.
-    const gx = fx_mod.pixels(x) * seam.unit;
-    const gy = fx_mod.pixels(y) * seam.unit;
+    const gx = corner[0];
+    const gy = corner[1];
     const px = struct {
         fn of(v: i32, from: i32) f32 {
             return toPx(v - from);
@@ -1178,6 +1247,15 @@ pub fn clipPathOf(p: *Painter, store: *fx_mod.Store, box: *const Box, x: i32, y:
                     }
                 }
             }
+            // Corners that meet each way: an oval, drawn as one, as
+            // Skia's rounded rectangle of that type is.
+            const hw = round.width / 2;
+            const hh = round.height / 2;
+            var oval = hw > 0 and hh > 0 and !round.isShaped();
+            for (round.radii) |r| {
+                if (@abs(r[0] - hw) > 0.001 or @abs(r[1] - hh) > 0.001) oval = false;
+            }
+            if (oval) return .{ .kind = .ellipse, .cx = round.x + hw, .cy = round.y + hh, .rx = hw, .ry = hh, .bounds = .{ round.x, round.y, round.width, round.height } };
             return .{ .kind = .round, .round = round, .bounds = .{ round.x, round.y, round.width, round.height } };
         },
         .ellipse => {
@@ -1230,15 +1308,18 @@ pub fn clipRectOf(p: *const Painter, box: *const Box, x: i32, y: i32) ?fx_mod.Cl
 /// border box at (`x`, `y`): each a picture or a gradient placed in
 /// its origin's box as a background's is - sized, positioned and
 /// repeated -, shown within its clip's box, from the group's corner.
-/// A picture that cannot be had is a layer of nothing. None at all
-/// where a layer names a mask in the page (`url(#id)`), which is
-/// not drawn: the box is then shown whole.
+/// A picture that cannot be had is a layer of nothing. A layer that
+/// names an SVG `<mask>` of the page (`url(#id)`, since 1.74) is that
+/// mask drawn over the border box (`svgMaskOf`) - one that names none a
+/// layer of nothing, as Chrome's.
 pub fn masksOf(p: *Painter, store: *fx_mod.Store, box: *const Box, x: i32, y: i32) Error![2]u32 {
     const e = box.style.effects;
     const list = (e.mask_images orelse return .{ 0, 0 })[0..e.mask_image_count];
     var any = false;
     for (list) |image| {
-        if (image.kind == .url) {
+        // A drawn foreignObject's `<mask>` is its svg's to draw
+        // (`Box.svg_items`).
+        if (image.kind == .url and box.foreign != null) {
             const address = mem.span(image.url orelse "");
             if (address.len > 0 and address[0] == '#') return .{ 0, 0 };
         }
@@ -1280,6 +1361,26 @@ pub fn masksOf(p: *Painter, store: *fx_mod.Store, box: *const Box, x: i32, y: i3
                 const pictures = p.pictures orelse return .{ 0, 0 };
                 if (address.len == 0) {
                     layer.none = true;
+                } else if (address[0] == '#') {
+                    // A `<mask>` of the page over the border box, no
+                    // size, place nor repeat of its own (CSS Masking 1's
+                    // 6.x); its coverage, as its `mask-type` or the
+                    // layer's `mask-mode` says.
+                    const mode = itemOf(css.MaskMode, e.mask_modes, e.mask_mode_count, at, .match_source);
+                    const luminance: ?bool = switch (mode) {
+                        .match_source => null,
+                        .luminance => true,
+                        .alpha => false,
+                    };
+                    layer.luminance = false;
+                    var region: [4]f32 = undefined;
+                    if (try @call(.never_inline, svgMaskOf, .{ p, box, address[1..], luminance, &region })) |had| {
+                        // Its user units zoomed, as the box's lengths are.
+                        const z = box.zoom;
+                        layer.tiles = .{ .x = toPx(x - gx) + region[0] * z, .y = toPx(y - gy) + region[1] * z, .width = region[2] * z, .height = region[3] * z, .picture = p.pictures.?.in(had, seam.fromPx(region[2] * z), seam.fromPx(region[3] * z)) };
+                    } else layer.none = true;
+                    try store.masks.append(p.memory, layer);
+                    continue;
                 } else if (try pictures.find(address, sheet)) |had| {
                     const as_file = box.style.effects.image_orientation_none;
                     layer.tiles.picture = had.handle;
@@ -1329,6 +1430,28 @@ pub fn masksOf(p: *Painter, store: *fx_mod.Store, box: *const Box, x: i32, y: i3
     return .{ start, @intCast(list.len) };
 }
 
+/// The picture of the SVG `<mask>` of the page whose id is `id` laid on
+/// `box` (`inline_svg.maskFile`): kept by the page as a picture it
+/// names; null where the page has no such mask, or it cannot be made.
+fn svgMaskOf(p: *Painter, box: *const Box, id: []const u8, luminance: ?bool, region: *[4]f32) Error!?*const pictures_mod.Picture {
+    const pictures = p.pictures orelse return null;
+    const node = box.node orelse return null;
+    if (id.len == 0) return null;
+    const top_node = inline_svg.topOf(node);
+    const found = (if (p.svg_ids) |index| index.find(top_node, id) else inline_svg.byId(top_node, id)) orelse return null;
+    if (!tree.isNamed(found, tree.NS_SVG, "mask")) return null;
+    // In user units: the box's CSS pixels unzoomed.
+    const z = if (box.zoom > 0) box.zoom else 1;
+    const w = toPx(box.width) / z;
+    const h = toPx(box.height) / z;
+    if (!(w > 0) or !(h > 0)) return null;
+    region.* = inline_svg.maskRegion(found, w, h);
+    if (!(region[2] > 0) or !(region[3] > 0)) return null;
+    const address = try inline_svg.maskFile(p.memory, p.svg_ids, found, id, region.*, luminance);
+    defer p.memory.free(u8, address);
+    return try pictures.find(address, null);
+}
+
 /// A drawn `<foreignObject>`'s `view-box` (CSS Masking 1's
 /// geometry box, since 1.61): the viewport of the nearest `<svg>` it
 /// is in, from its border box's corner at (`x`, `y`), in its own
@@ -1340,15 +1463,34 @@ pub fn viewBoxIn(box: *const Box, x: i32, y: i32, which: css.GeometryBox) ?Area 
     return .{ .x = x +| r.x, .y = y +| r.y, .width = r.width, .height = r.height };
 }
 
-/// A list of filter functions - `filter`'s, `backdrop-filter`'s -
-/// kept in the store: where they start, and how many. None for a list
-/// that names a filter by its address, which a page has none of - the
-/// whole list is then not run.
-pub fn filtersOf(p: *Painter, store: *fx_mod.Store, given: ?[*]const css.Filter, count: u32, st: *const css.Style) Error![2]u32 {
+/// A list of filter functions - `filter`'s, `backdrop-filter`'s
+/// (`backdrop`) - kept in the store: where they start, and how many.
+/// A `url()` of `box` runs the page's `<filter>` it names (since 1.74);
+/// none for a list that names an address no filter the page runs is
+/// at - the whole list is then not run -, and for any of an inline
+/// box's parts (`box` null).
+pub fn filtersOf(p: *Painter, store: *fx_mod.Store, given: ?[*]const css.Filter, count: u32, st: *const css.Style, box: ?*const Box, backdrop: bool) Error![2]u32 {
     const list = (given orelse return .{ 0, 0 })[0..count];
-    for (list) |f| if (f.kind == .url) return .{ 0, 0 };
     const start: u32 = @intCast(store.filters.len);
+    // What the next `<filter>` of the list reads is tainted - made
+    // from `currentcolor` - as Chrome has it; what is under a box
+    // always is, a displacement map of it moving nothing.
+    var tainted = backdrop;
     for (list) |f| {
+        if (f.kind == .drop_shadow and (f.colour.current or f.colour.via_current)) tainted = true;
+        if (f.kind == .url) {
+            // A `<filter>` of the page run on the box (since 1.74), as
+            // Chrome runs one on an HTML element: in the units of its
+            // border box, from its corner. One that names no filter, or
+            // one the page does not run, leaves the box unfiltered.
+            const made = (if (box) |b| try @call(.never_inline, boxFilterOf, .{ p, store, b, st, f.url, tainted }) else null) orelse {
+                store.filters.len = start;
+                return .{ 0, 0 };
+            };
+            try store.filters.append(p.memory, made);
+            tainted = made.tainted;
+            continue;
+        }
         try store.filters.append(p.memory, .{
             .kind = f.kind,
             .amount = f.amount,
@@ -1360,6 +1502,310 @@ pub fn filtersOf(p: *Painter, store: *fx_mod.Store, given: ?[*]const css.Filter,
         });
     }
     return .{ start, @intCast(list.len) };
+}
+
+/// The box round the parts of the inline box `box` on the lines of the
+/// block that holds them, its border box at (`x`, `y`): Blink's
+/// `PhysicalLinesBoundingBox` - its first part's alone with `first`.
+/// Null for one with none, or set down columns.
+fn linesBoundsOf(box: *const Box, x: i32, y: i32, first: bool) ?Area {
+    var block = box.parent orelse return null;
+    while (block.kind == .@"inline") block = block.parent orelse return null;
+    const ls = block.lines orelse return null;
+    if (ls.frame.vertical()) return null;
+    const cx = x +| block.border[left] +| block.padding[left];
+    const cy = y +| block.border[top] +| block.padding[top];
+    var lo = [2]i32{ std.math.maxInt(i32), std.math.maxInt(i32) };
+    var hi = [2]i32{ std.math.minInt(i32), std.math.minInt(i32) };
+    for (ls.lines) |ln| {
+        for (ls.fragments[ln.first..][0..ln.count]) |f| {
+            if (f.kind != .box or ls.items[f.item].box != box) continue;
+            const fx0 = cx +| f.x;
+            const fy0 = cy +| ln.top +| f.y;
+            lo = .{ @min(lo[0], fx0), @min(lo[1], fy0) };
+            hi = .{ @max(hi[0], fx0 +| f.width), @max(hi[1], fy0 +| f.height) };
+            if (first) break;
+        }
+        if (first and hi[0] > lo[0]) break;
+    }
+    if (hi[0] <= lo[0] or hi[1] <= lo[1]) return null;
+    return .{ .x = lo[0], .y = lo[1], .width = hi[0] - lo[0], .height = hi[1] - lo[1] };
+}
+
+/// A box's reflection (`-webkit-box-reflect`, as Blink's
+/// `PaintLayerPainter` paints one): what it painted - the list from
+/// `mark` on -, its border box's corner at (`x`, `y`), painted again in
+/// a group mirrored across its border edge on the side its direction
+/// names, its offset away, under what it painted; masked by its mask -
+/// a picture or a gradient laid over its border box as a
+/// `-webkit-mask-box-image` is, in nine parts (`reflectMask`), before
+/// it is mirrored, as Chrome's mask of a reflection is laid. Nothing
+/// where there are no effects, or css.library keeps no such property.
+pub fn reflect(p: *Painter, box: *const Box, x: i32, y: i32, mark: usize) Error!void {
+    if (!p.layout.box_reflect or p.coverage != null) return;
+    const store = p.fx orelse return;
+    const r = box.style.effects.box_reflect;
+    if (r.direction == .none) return;
+    const end = p.list.len;
+    if (end <= mark) return;
+    const gx = fx_mod.pixels(x) * seam.unit;
+    const gy = fx_mod.pixels(y) * seam.unit;
+    const x0 = toPx(x - gx);
+    const y0 = toPx(y - gy);
+    const w = toPx(box.width);
+    const h = toPx(box.height);
+    const vertical = r.direction == .above or r.direction == .below;
+    const o = toPx(p.layout.length(r.offset, if (vertical) box.height else box.width));
+    const m: vector.Matrix = switch (r.direction) {
+        .below => .{ .a = 1, .b = 0, .c = 0, .d = -1, .e = 0, .f = 2 * (y0 + h) + o },
+        .above => .{ .a = 1, .b = 0, .c = 0, .d = -1, .e = 0, .f = 2 * y0 - o },
+        .right => .{ .a = -1, .b = 0, .c = 0, .d = 1, .e = 2 * (x0 + w) + o, .f = 0 },
+        .left => .{ .a = -1, .b = 0, .c = 0, .d = 1, .e = 2 * x0 - o, .f = 0 },
+        .none => unreachable,
+    };
+    const masks = try @call(.never_inline, reflectMask, .{ p, store, box, x - gx, y - gy });
+    const index = try store.add(p.memory, .{ .group = .{ .matrix = m, .masks = masks } });
+    try p.add(.{ .kind = .group, .box = box, .x = gx, .y = gy, .width = box.width, .height = box.height, .effect = index });
+    // What it painted, again: copied from the list, which may grow.
+    var i = mark;
+    while (i < end) : (i += 1) try p.list.append(p.memory, p.list.items()[i]);
+    try p.add(.{ .kind = .ungroup, .box = box, .x = 0, .y = 0 });
+    // Under what it painted.
+    std.mem.rotate(Item, p.list.items()[mark..], end - mark);
+}
+
+/// The mask of a box's reflection (`reflect`) as layers of the group's
+/// mask: its picture or gradient cut in nine as Blink's
+/// `NinePieceImagePainter` cuts a `-webkit-mask-box-image` - slices,
+/// widths (`auto` the slices'), outsets and repeats -, laid over the
+/// border box at (`x`, `y`) of the group (64ths), the middle filled
+/// (the mask's coverage); where they start in the store, and how many.
+/// None where it names no picture or gradient; one that cannot be had
+/// a layer of nothing, the reflection unseen, as Chrome's.
+fn reflectMask(p: *Painter, store: *fx_mod.Store, box: *const Box, x: i32, y: i32) Error![2]u32 {
+    const bi = &box.style.effects.box_reflect.mask;
+    const chosen = sources.ofImageSet(bi.source) orelse return .{ 0, 0 };
+    const image = chosen.image;
+    if (image.kind != .url and image.kind != .gradient) return .{ 0, 0 };
+    const start: u32 = @intCast(store.masks.len);
+    var had: ?*const pictures_mod.Picture = null;
+    if (image.kind == .url) {
+        const address = mem.span(image.url orelse "");
+        const sheet: ?[]const u8 = if (image.base) |b| mem.span(b) else null;
+        had = if (p.pictures != null and address.len > 0) try p.pictures.?.find(address, sheet) else null;
+    }
+    const g: ?*const css.Gradient = if (image.kind == .gradient) image.gradient else null;
+    if (had == null and g == null) {
+        try store.masks.append(p.memory, .{ .tiles = .{ .x = 0, .y = 0 }, .none = true });
+        return .{ start, 1 };
+    }
+    const scaled = paint_backgrounds.scaled;
+    const b = box.border;
+    var grow: [4]i32 = undefined;
+    for (0..4) |i| {
+        const o = bi.outset[i];
+        grow[i] = if (o.length) seam.fromPx(o.value) else scaled(b[i], o.value);
+    }
+    const area = Area{ .x = x - grow[left], .y = y - grow[top], .width = box.width + grow[left] + grow[right], .height = box.height + grow[top] + grow[bottom] };
+    if (area.width <= 0 or area.height <= 0) return .{ 0, 0 };
+    const as_file = box.style.effects.image_orientation_none;
+    var size = [2]i32{ area.width, area.height };
+    if (had) |hp| size = pictures_mod.concrete(hp.naturalAt(as_file, chosen.density / box.zoom), null, null, size);
+    if (size[0] <= 0 or size[1] <= 0) return .{ 0, 0 };
+    var slice: [4]i32 = undefined;
+    for (0..4) |i| {
+        const side = if (i == top or i == bottom) size[1] else size[0];
+        const sl = bi.slice[i];
+        const v = if (sl.percent) scaled(side, sl.value / 100) else seam.fromPx(sl.value);
+        slice[i] = std.math.clamp(v, 0, side);
+    }
+    var width: [4]i32 = undefined;
+    for (0..4) |i| {
+        const wi = bi.width[i];
+        const side = if (i == top or i == bottom) area.height else area.width;
+        width[i] = @max(0, switch (wi.kind) {
+            .number => scaled(b[i], wi.number),
+            .length_percentage => p.layout.length(wi.value, side),
+            .auto => slice[i],
+        });
+    }
+    var f: f64 = 1;
+    if (width[left] + width[right] > area.width) f = @min(f, @as(f64, @floatFromInt(area.width)) / @as(f64, @floatFromInt(width[left] + width[right])));
+    if (width[top] + width[bottom] > area.height) f = @min(f, @as(f64, @floatFromInt(area.height)) / @as(f64, @floatFromInt(width[top] + width[bottom])));
+    if (f < 1) {
+        for (&width) |*one| one.* = scaled(one.*, f);
+    }
+    const xs = [4]i32{ area.x, area.x + width[left], area.x + area.width - width[right], area.x + area.width };
+    const ys = [4]i32{ area.y, area.y + width[top], area.y + area.height - width[bottom], area.y + area.height };
+    const sx = [4]i32{ 0, slice[left], size[0] - slice[right], size[0] };
+    const sy = [4]i32{ 0, slice[top], size[1] - slice[bottom], size[1] };
+    const middle_x = paint_borders.factorOf(width[top], slice[top]) orelse paint_borders.factorOf(width[bottom], slice[bottom]) orelse 1;
+    const middle_y = paint_borders.factorOf(width[left], slice[left]) orelse paint_borders.factorOf(width[right], slice[right]) orelse 1;
+    var resolved: ?fx_mod.Gradient = null;
+    if (g) |source| resolved = try fx_mod.resolveGradient(p.memory, store, source, toPx(size[0]), toPx(size[1]), Lengths{ .layout = p.layout });
+    const handle: ?*anyopaque = if (had) |hp| p.pictures.?.in(hp, size[0], size[1]) else null;
+    const turn: u8 = if (had) |hp| hp.turnAs(as_file) else 1;
+    for (0..3) |row| {
+        for (0..3) |column| {
+            // Always filled (Blink's `NinePieceImage::MaskDefaults`).
+            const into = Area{ .x = xs[column], .y = ys[row], .width = xs[column + 1] - xs[column], .height = ys[row + 1] - ys[row] };
+            const from = [4]i32{ sx[column], sy[row], sx[column + 1], sy[row + 1] };
+            if (into.width <= 0 or into.height <= 0 or from[2] <= from[0] or from[3] <= from[1]) continue;
+            const from_w: f64 = @floatFromInt(from[2] - from[0]);
+            const from_h: f64 = @floatFromInt(from[3] - from[1]);
+            var copy_w = into.width;
+            var copy_h = into.height;
+            if (column == 1 and row != 1) copy_w = scaled(from[2] - from[0], @as(f64, @floatFromInt(into.height)) / from_h);
+            if (row == 1 and column != 1) copy_h = scaled(from[3] - from[1], @as(f64, @floatFromInt(into.width)) / from_w);
+            if (row == 1 and column == 1) {
+                copy_w = scaled(from[2] - from[0], middle_x);
+                copy_h = scaled(from[3] - from[1], middle_y);
+            }
+            const across = if (column == 1) paint_borders.laidAlong(bi.repeat[0], into.x, into.width, copy_w) else paint_borders.Laid{ .start = into.x, .size = into.width };
+            const down = if (row == 1) paint_borders.laidAlong(bi.repeat[1], into.y, into.height, copy_h) else paint_borders.Laid{ .start = into.y, .size = into.height };
+            if (across.size <= 0 or down.size <= 0) continue;
+            var tiles = fx_mod.Tiles{
+                .x = toPx(across.start),
+                .y = toPx(down.start),
+                .width = toPx(across.size),
+                .height = toPx(down.size),
+                .step_x = toPx(across.step),
+                .step_y = toPx(down.step),
+                .clip = .{ .x = toPx(into.x), .y = toPx(into.y), .width = toPx(into.width), .height = toPx(into.height) },
+                .snap = true,
+            };
+            if (handle) |hd| {
+                const sw: f32 = @floatFromInt(size[0]);
+                const sh: f32 = @floatFromInt(size[1]);
+                tiles.picture = hd;
+                tiles.turn = turn;
+                tiles.source = .{ @as(f32, @floatFromInt(from[0])) / sw, @as(f32, @floatFromInt(from[1])) / sh, @as(f32, @floatFromInt(from[2])) / sw, @as(f32, @floatFromInt(from[3])) / sh };
+            } else {
+                tiles.gradient = resolved.?;
+                tiles.source = .{ toPx(from[0]), toPx(from[1]), toPx(from[2]), toPx(from[3]) };
+            }
+            try store.masks.append(p.memory, .{ .tiles = tiles });
+        }
+    }
+    const count: u32 = @as(u32, @intCast(store.masks.len)) - start;
+    if (count == 0) {
+        try store.masks.append(p.memory, .{ .tiles = .{ .x = 0, .y = 0 }, .none = true });
+        return .{ start, 1 };
+    }
+    return .{ start, count };
+}
+
+/// The `<filter>` `url` names, as its primitives (`svg_filter.build`) run
+/// on `box`: its user units the box's CSS pixels from its border box's
+/// corner, its bounding box the border box, percentages of that; what
+/// reads the box `tainted`. Null for an address that names no filter of
+/// the page, or one the page does not run (`svg_filter.takes`). Apart
+/// from `filtersOf`, whose frame does not hold a filter's builder.
+fn boxFilterOf(p: *Painter, store: *fx_mod.Store, box: *const Box, st: *const css.Style, url: ?[*:0]const u8, tainted: bool) Error!?fx_mod.Filter {
+    const node = box.node orelse return null;
+    const filter = svg_filter.filterNamed(p.svg_ids, inline_svg.topOf(node), url) orelse return null;
+    if (!svg_filter.takes(filter, true)) return null;
+    const w = toPx(box.width);
+    const h = toPx(box.height);
+    var made = try svg_filter.build(p.memory, store, filter, .{
+        .space = .{},
+        .viewport = .{ w, h },
+        .box = filterBoxOf(p, box),
+        .colour = st.text.color.argb,
+        .tainted = tainted,
+        .rendered = drawnSvg(box, filter),
+    });
+    made.scales = fx_mod.graphScales(store, made);
+    return made;
+}
+
+/// The box a `<filter>` on an HTML box takes its percentages of, as
+/// Chrome takes it: its border box with those of the boxes it holds,
+/// each where its own transform puts it (Blink's `PaintLayer::
+/// LocalBoundingBoxIncludingSelfPaintingDescendants`) - but not what a
+/// box that clips its overflow both ways holds, the box's own either
+/// (Blink's `KnownToClipSubtreeToPaddingBox`) -, in pixels from its
+/// border box's corner: across, down, wide, high.
+fn filterBoxOf(p: *Painter, box: *const Box) [4]f32 {
+    var lo = [2]f32{ 0, 0 };
+    var hi = [2]f32{ toPx(box.width), toPx(box.height) };
+    if (clipsBothWays(box)) return .{ 0, 0, hi[0], hi[1] };
+    const places = p.placer();
+    // The boxes still to look at, from the box's corner; so many at
+    // most.
+    const Next = struct { b: *const Box, x: i32, y: i32 };
+    var stack: [48]Next = undefined;
+    var n: usize = 0;
+    var c = box.first;
+    while (c) |one| : (c = one.next) {
+        if (n == stack.len) break;
+        stack[n] = .{ .b = one, .x = one.x, .y = one.y };
+        n += 1;
+    }
+    var seen: usize = 0;
+    while (n > 0 and seen < 4096) : (seen += 1) {
+        n -= 1;
+        const at = stack[n];
+        const d = at.b;
+        if (d.kind != .text and d.kind != .line_break and d.width > 0 and d.height > 0) {
+            const x0 = toPx(at.x);
+            const y0 = toPx(at.y);
+            const dw = toPx(d.width);
+            const dh = toPx(d.height);
+            const corners = [4][2]f32{ .{ 0, 0 }, .{ dw, 0 }, .{ 0, dh }, .{ dw, dh } };
+            const m = places.transformOf(d);
+            for (corners) |k| {
+                const q = if (m) |t| [2]f32{ t.a * k[0] + t.c * k[1] + t.e, t.b * k[0] + t.d * k[1] + t.f } else k;
+                lo = .{ @min(lo[0], x0 + q[0]), @min(lo[1], y0 + q[1]) };
+                hi = .{ @max(hi[0], x0 + q[0]), @max(hi[1], y0 + q[1]) };
+            }
+        }
+        if (clipsBothWays(d)) continue;
+        var k = d.first;
+        while (k) |one| : (k = one.next) {
+            if (n == stack.len) break;
+            stack[n] = .{ .b = one, .x = at.x +| one.x, .y = at.y +| one.y };
+            n += 1;
+        }
+    }
+    return .{ lo[0], lo[1], hi[0] - lo[0], hi[1] - lo[1] };
+}
+
+/// Whether a box cuts what it holds to its padding box both ways.
+fn clipsBothWays(b: *const Box) bool {
+    return b.style.box.overflow_x != .visible and b.style.box.overflow_y != .visible;
+}
+
+/// Whether the outermost `<svg>` `node` is in has a box on the page
+/// `box` is on: is drawn, not under `display: none`.
+fn drawnSvg(box: *const Box, node: *const box_mod.Node) bool {
+    var svg: ?*const box_mod.Node = null;
+    var at: ?*const box_mod.Node = node;
+    while (at) |n| : (at = n.parent) {
+        if (n.kind == tree.ELEMENT and n.space == tree.NS_SVG and mem.eql(u8, tree.nameOf(n), "svg")) svg = n;
+    }
+    const want = svg orelse return false;
+    var root = box;
+    while (root.parent) |up| root = up;
+    // Each box in the tree's order, down first.
+    var b: ?*const Box = root;
+    while (b) |one| {
+        if (one.node == want) return true;
+        if (one.first) |down| {
+            b = down;
+            continue;
+        }
+        var up: ?*const Box = one;
+        b = null;
+        while (up) |u| : (up = u.parent) {
+            if (u == root) break;
+            if (u.next) |n| {
+                b = n;
+                break;
+            }
+        }
+    }
+    return false;
 }
 
 /// A line laid down as one, less opaque, where its style says so:

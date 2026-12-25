@@ -283,6 +283,11 @@ pub const Out = struct {
         // draws an inline svg: without its `width` and `height`, which
         // svg.datatype stretches a picture from (since 1.61).
         const unsized = root and svg_space.sizedByPage(node);
+        // `width` and `height` as CSS gives them - geometry properties,
+        // which Chrome takes for a rect, an image, a foreignObject and
+        // an svg inside: written as the attributes (since 1.74).
+        const sized = if (root) [2]?css.LengthPercentage{ null, null } else geometryOf(name, style);
+        var sized_written = [2]bool{ false, false };
         for (tree.attributesOf(node)) |*a| {
             const local = mem.span(a.name);
             const value = a.value[0..a.length];
@@ -292,6 +297,13 @@ pub const Out = struct {
                     if (root and isEffect(local)) continue;
                     if (unsized and (mem.eql(u8, local, "width") or mem.eql(u8, local, "height"))) continue;
                     if (chosen and isConditional(local)) continue;
+                    // Where its attribute stands, as its style gives it.
+                    const side: ?usize = if (mem.eql(u8, local, "width")) 0 else if (mem.eql(u8, local, "height")) 1 else null;
+                    if (side) |i| if (sized[i] != null) {
+                        try o.geometryAttribute(local, sized[i].?);
+                        sized_written[i] = true;
+                        continue;
+                    };
                     try o.raw(" ");
                     try o.raw(local);
                 },
@@ -312,6 +324,9 @@ pub const Out = struct {
             if (!resolved) try o.escaped(value, true);
             try o.raw("\"");
             try o.noteAttribute(a.space, local, value);
+        }
+        for (sized, sized_written, [2][]const u8{ "width", "height" }) |given, written, attribute| {
+            if (!written) if (given) |lp| try o.geometryAttribute(attribute, lp);
         }
         if (style) |s| {
             // Its own declarations first, for what is not written here
@@ -334,6 +349,19 @@ pub const Out = struct {
             }
         }
         try o.raw(">");
+    }
+
+    /// A geometry property its style gives an element (`geometryOf`)
+    /// written as its attribute `name`: in user units, or a percentage.
+    fn geometryAttribute(o: *Out, name: []const u8, lp: css.LengthPercentage) Error!void {
+        try o.raw(" ");
+        try o.raw(name);
+        try o.raw("=\"");
+        switch (lp.kind) {
+            .percentage => try o.print("{d}%", .{lp.percent}),
+            else => try o.print("{d}", .{lp.px / o.unzoom}),
+        }
+        try o.raw("\"");
     }
 
     /// The lengths of an attribute's `value`, by spaces or commas, each
@@ -521,9 +549,9 @@ pub const Out = struct {
         const sh = s.shape;
         if (sh.stop_color.argb != initial_shape.stop_color.argb or given(node, "stop-color")) try o.colourOf("stop-color", sh.stop_color);
         if (sh.stop_opacity != 1 or given(node, "stop-opacity")) try o.writeNumber("stop-opacity", sh.stop_opacity);
-        if (sh.flood_color.argb != initial_shape.flood_color.argb or given(node, "flood-color")) try o.colourOf("flood-color", sh.flood_color);
+        if (sh.flood_color.argb != initial_shape.flood_color.argb or given(node, "flood-color")) try o.taintingColourOf("flood-color", sh.flood_color);
         if (sh.flood_opacity != 1 or given(node, "flood-opacity")) try o.writeNumber("flood-opacity", sh.flood_opacity);
-        if (sh.lighting_color.argb != initial_shape.lighting_color.argb or given(node, "lighting-color")) try o.colourOf("lighting-color", sh.lighting_color);
+        if (sh.lighting_color.argb != initial_shape.lighting_color.argb or given(node, "lighting-color")) try o.taintingColourOf("lighting-color", sh.lighting_color);
         if (s.box.opacity != 1 or given(node, "opacity")) try o.writeNumber("opacity", s.box.opacity);
         if (s.box.display.box == .none) try o.writeKeyword("display", "none");
         if (sh.vector_effect != .none or given(node, "vector-effect")) try o.writeKeyword("vector-effect", @tagName(sh.vector_effect));
@@ -615,6 +643,23 @@ pub const Out = struct {
     fn colourOf(o: *Out, name: []const u8, c: css.Colour) Error!void {
         try o.property(name);
         try o.writeColour(c);
+    }
+
+    /// A filter primitive's colour, which taints what it makes when it
+    /// is made from `currentcolor` (svg.datatype 1.26): `currentcolor`
+    /// itself, or one made from it at any depth as a mix of none of it,
+    /// so that the picture has it as the page does - the colour as it
+    /// came out, tainted.
+    fn taintingColourOf(o: *Out, name: []const u8, c: css.Colour) Error!void {
+        if (c.current) {
+            try o.property(name);
+            return o.raw("currentcolor");
+        }
+        if (!c.via_current) return o.colourOf(name, c);
+        try o.property(name);
+        try o.raw("color-mix(in srgb,currentcolor 0%,");
+        try o.writeColour(c);
+        try o.raw(")");
     }
 
     fn writeColour(o: *Out, c: css.Colour) Error!void {
@@ -1460,6 +1505,24 @@ pub const Svg = struct {
         return addressOf(memory, bytes.items());
     }
 };
+
+/// The `width` and `height` an SVG element `name` is given by its style,
+/// where it is one they are geometry properties of - a rect, an image,
+/// a foreignObject, an svg - and they are a length or a percentage (not
+/// `auto`, which leaves its attribute's); null for the others.
+fn geometryOf(name: []const u8, style: ?*const css.Style) [2]?css.LengthPercentage {
+    const none = [2]?css.LengthPercentage{ null, null };
+    const s = style orelse return none;
+    for ([_][]const u8{ "rect", "image", "foreignObject", "svg" }) |one| {
+        if (mem.eql(u8, name, one)) break;
+    } else return none;
+    var out = none;
+    for ([2]css.Size{ s.box.width, s.box.height }, 0..) |size, i| {
+        if (size.kind != .length_percentage) continue;
+        if (size.value.kind == .length or size.value.kind == .percentage) out[i] = size.value;
+    }
+    return out;
+}
 
 /// The attributes of an SVG element `element` that are lengths, or
 /// lists of them, whose units `Out.lengthsInto` works out: of a filter
@@ -2418,6 +2481,64 @@ fn sameFont(a: *const css.Font, b: *const css.Font) bool {
 /// The element of the page from `top` whose id is `id`, in the page's
 /// order, the tree walked; null where there is none.
 pub const byId = svg_filter.byId;
+
+/// The region of an SVG `<mask>` laid on an HTML box `width` by `height`
+/// CSS pixels (`maskFile`): its `x`, `y`, `width` and `height` - of the
+/// box, or in its pixels with `maskUnits="userSpaceOnUse"`; -10 %, -10 %,
+/// 120 % and 120 % of the box where not given -, from its border box's
+/// corner: across, down, wide, high, 4096 pixels each way at most.
+pub fn maskRegion(mask: *const Node, width: f32, height: f32) [4]f32 {
+    const user = std.ascii.eqlIgnoreCase(mem.trim(u8, tree.attributeValue(mask, "maskUnits") orelse "", " \t\r\n"), "userSpaceOnUse");
+    const names = [4][]const u8{ "x", "y", "width", "height" };
+    const defaults = [4]f32{ -0.1, -0.1, 1.2, 1.2 };
+    var out: [4]f32 = undefined;
+    for (names, defaults, 0..) |name, default, i| {
+        const side = if (i % 2 == 0) width else height;
+        out[i] = default * side;
+        const text = mem.trim(u8, tree.attributeValue(mask, name) orelse continue, " \t\r\n");
+        if (mem.endsWith(u8, text, "%")) {
+            const v = std.fmt.parseFloat(f32, text[0 .. text.len - 1]) catch continue;
+            out[i] = v / 100 * side;
+        } else {
+            const v = std.fmt.parseFloat(f32, if (mem.endsWith(u8, text, "px")) text[0 .. text.len - 2] else text) catch continue;
+            out[i] = if (user) v else v * side;
+        }
+        if (!std.math.isFinite(out[i])) out[i] = default * side;
+    }
+    out[2] = std.math.clamp(out[2], 0, 4096);
+    out[3] = std.math.clamp(out[3], 0, 4096);
+    out[0] = std.math.clamp(out[0], -4096, 4096);
+    out[1] = std.math.clamp(out[1], -4096, 4096);
+    return out;
+}
+
+/// The file of an SVG `<mask>` of the page laid on an HTML box
+/// (`mask-image: url(#id)`, since 1.74) over its region `region`
+/// (`maskRegion`), as a `data:` address the caller frees: a white
+/// rectangle over the region masked by it - the mask, with what it
+/// names, written as the page has it -, its user units the box's pixels
+/// from its border box's corner, its bounding box the border box (CSS
+/// Masking 1's for a box that is not SVG's); as `luminance` says where
+/// given (a layer's `mask-mode`), else as its `mask-type` says. What it
+/// shows is the mask's coverage.
+pub fn maskFile(memory: Memory, ids: ?*svg_filter.Ids, mask: *const Node, id: []const u8, region: [4]f32, luminance: ?bool) Error![]u8 {
+    var o = Out{ .memory = memory };
+    defer o.deinit();
+    try o.print("<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"{d}\" height=\"{d}\" viewBox=\"{d} {d} {d} {d}\">", .{ region[2], region[3], region[0], region[1], region[2], region[3] });
+    if (luminance) |l| {
+        try o.raw("<style>mask{mask-type:");
+        try o.raw(if (l) "luminance" else "alpha");
+        try o.raw(" !important}</style>");
+    }
+    try o.raw("<defs>");
+    try o.subtree(mask);
+    try o.raw("</defs>");
+    try o.referenced(ids, topOf(mask));
+    try o.print("<rect x=\"{d}\" y=\"{d}\" width=\"{d}\" height=\"{d}\" fill=\"#fff\" mask=\"url(#", .{ region[0], region[1], region[2], region[3] });
+    try o.escaped(id, true);
+    try o.raw(")\"/></svg>");
+    return o.address();
+}
 
 /// The page's top: the node above every other `node` is in.
 pub fn topOf(node: *const Node) *const Node {

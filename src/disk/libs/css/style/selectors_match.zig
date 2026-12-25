@@ -428,7 +428,7 @@ const Matcher = struct {
     fn pseudoClass(m: *const Matcher, pc: *const PseudoClassSelector, e: *const Element, place: Place) bool {
         const state = e.state;
         return switch (pc.class) {
-            .is, .where => m.anyOf(pc.list, place),
+            .is, .where, .webkit_any => m.anyOf(pc.list, place),
             .not => !m.anyOf(pc.list, place),
             .has => m.marked(pc.question, e),
             .root => e.root,
@@ -455,7 +455,7 @@ const Matcher = struct {
                 if (std.mem.eql(u8, which, "rtl")) break :dir e.direction == .rtl;
                 break :dir false;
             },
-            .link, .any_link => state.link,
+            .link, .any_link, .webkit_any_link => state.link,
             .visited => false,
             .target => state.target,
             .target_within => state.target_within,
@@ -485,7 +485,7 @@ const Matcher = struct {
             .modal => state.modal,
             .popover_open => state.popover_open,
             .open => state.open,
-            .fullscreen => state.fullscreen,
+            .fullscreen, .webkit_full_screen => state.fullscreen,
             .picture_in_picture => state.picture_in_picture,
             .playing => state.playing,
             .paused => state.paused,
@@ -507,6 +507,10 @@ const Matcher = struct {
                 break :state false;
             },
             .active_view_transition, .active_view_transition_type => false,
+            // Nothing is dragged, in a page of media alone or above what
+            // fills the screen; no scrollbar is styled (1.44).
+            .webkit_full_screen_ancestor, .webkit_full_page_media, .webkit_drag => false,
+            .horizontal, .vertical, .decrement, .increment, .start, .end, .double_button, .single_button, .no_button, .corner_present, .window_inactive => false,
         };
     }
 
@@ -680,7 +684,7 @@ fn partNamed(list: *const SelectorList, pe: *const PseudoElementSelector, names:
 fn featurelessMay(s: *const Simple) bool {
     return switch (s.*) {
         .pseudo_class => |pc| switch (pc.class) {
-            .host, .host_context, .scope, .has, .is, .where => true,
+            .host, .host_context, .scope, .has, .is, .where, .webkit_any => true,
             else => false,
         },
         .nesting => true,
@@ -1063,7 +1067,8 @@ pub const Names = struct {
 /// state so.
 pub fn stateOf(class: selectors.PseudoClass) ?u6 {
     const name: []const u8 = switch (class) {
-        .link, .any_link => "link",
+        .link, .any_link, .webkit_any_link => "link",
+        .webkit_full_screen => "fullscreen",
         .autofill, .webkit_autofill => "autofill",
         .hover, .active, .focus, .focus_visible, .focus_within, .target, .target_within, .enabled, .disabled, .read_write, .placeholder_shown, .default, .checked, .indeterminate, .valid, .invalid, .in_range, .out_of_range, .required, .optional, .user_valid, .user_invalid, .defined, .modal, .popover_open, .open, .fullscreen, .picture_in_picture, .playing, .paused, .seeking, .buffering, .stalled, .muted, .volume_locked, .past, .future => @tagName(class),
         else => return null,

@@ -992,6 +992,9 @@ pub const Multicol = struct {
     /// is in it - each shown in the piece of the flow it is in so, moved
     /// from there (`relDown`; since 1.71's review).
     rel: []Rel = &.{},
+    /// The tables' header and footer row groups shown again in its
+    /// columns (`Repeat`, since 1.74).
+    repeats: []Repeat = &.{},
 
     /// Where along its flow a box from (`x`, `y`) in its border box,
     /// `width` wide, begins: its top - where the flow runs across, its
@@ -1058,6 +1061,15 @@ pub fn relDown(m: *const Multicol, container: *const Box, b: *const Box) i32 {
 /// where its content does there (since 1.56). Neither painted nor in
 /// the box's rectangle.
 pub const Gap = struct { box: *const Box, top: i32, bottom: i32 };
+
+/// A table's header or footer row group shown again in a column of a
+/// multi-column container that breaks the table (`Multicol.repeats`):
+/// its border box's top `y` down the container's flow there, as Chrome
+/// 159 repeats a `table-header-group` or `table-footer-group` that
+/// avoids breaks inside (`break-inside: avoid`) in each fragment of its
+/// table (`columns.zig`'s `Pusher`; since 1.74) - in no piece, above
+/// them all, where its table's first break decided not to.
+pub const Repeat = struct { box: *const Box, y: i32 };
 
 /// A piece of a multi-column container's flow, from `top` to `bottom`
 /// down its border box - across it, from its left, where the flow runs

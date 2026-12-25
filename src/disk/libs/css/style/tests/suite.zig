@@ -156,8 +156,18 @@ test "color_function_4.json" {
 }
 
 test "color_functions_5.json" {
-    try runFile("color_functions_5.json", colourCase, &colour_skips, colour_skips.len);
+    try runFile("color_functions_5.json", colourCase, &colour_5_skips, colour_5_skips.len);
 }
+
+/// CSS Color 5's `device-cmyk()` and `color()` of an `@color-profile`'s
+/// space, which Chrome 159 reads not (1.44).
+const colour_5_skips = colour_skips ++ [_][]const u8{
+    "device-cmyk(0 81% 81% 30%)",        "device-cmyk(0, 0.81, 0.81, 0.3)",                                "device-cmyk(0 81% 81% 30% / 50%)",
+    "device-cmyk(0 81% 81% 30% / 200%)", "device-cmyk(0 81% 81% 30% / -200%)",                             "device-cmyk(0 81% 81% 130%)",
+    "device-cmyk(0 81% 81% -30%)",       "color(--valid 0 0 0 0)",                                         "color(--valid 10% 10% 10% 0)",
+    "color(--valid 0 0 0 0 / 50%)",      "color(--valid 0 0 0 0 / 0.5)",                                   "color(--valid 0 0 0 0 / 150%)",
+    "color(--valid 0 0 0 0 / -150%)",    "light-dark(device-cmyk(0 81% 81% 30%), color(--valid 0 0 0 0))",
+};
 
 /// Reads one case's input and writes what the module makes of it; false
 /// for a case it leaves out.

@@ -81,12 +81,23 @@ pub const Built = struct {
     number_count: u32 = 0,
     inputs: [max_inputs]i32 = undefined,
     input_count: u32 = 0,
+    /// Each primitive's result tainted (since 1.26): made from
+    /// `currentcolor` - its flood's or its lighting's colour, at any
+    /// depth -, or from a result that is, as Chrome taints one.
+    tainted: [most_primitives]bool = undefined,
 
-    fn add(built: *Built, primitive: vector.FilterPrimitive, name: ?[]const u8, rect: Rect) void {
+    fn add(built: *Built, primitive: vector.FilterPrimitive, name: ?[]const u8, rect: Rect, tainted: bool) void {
         built.primitives[built.count] = primitive;
         built.names[built.count] = name;
         built.rects[built.count] = rect;
+        built.tainted[built.count] = tainted;
         built.count += 1;
+    }
+
+    /// Whether what the filter made last is tainted - what a filter
+    /// after it in the list reads as the element then is.
+    pub fn taintedResult(built: *const Built) bool {
+        return built.count != 0 and built.tainted[built.count - 1];
     }
 
     /// Room for `count` numbers; null when there is none left.
@@ -109,6 +120,10 @@ pub const Setup = struct {
     /// Its `color`, and its font's size, which an `em` is.
     colour: Colour,
     font_size: f32,
+    /// What it is drawn as is tainted (since 1.26): a filter of the list
+    /// before this one made it from `currentcolor` - a `drop-shadow()`
+    /// of such a colour, or a filter whose result is.
+    tainted: bool = false,
 };
 
 // --- the list -------------------------------------------------------------------
@@ -124,6 +139,9 @@ pub const Function = struct {
     deviation: f32 = 0,
     /// A drop shadow's colour; null for the element's `color`.
     colour: ?Colour = null,
+    /// A drop shadow's colour made from `currentcolor`, at any depth:
+    /// what it makes is tainted (since 1.26).
+    tainted: bool = false,
 };
 
 pub const Entry = union(enum) {
@@ -160,6 +178,7 @@ pub const Entries = struct {
                 .dy = f.y,
                 .deviation = f.blur,
                 .colour = if (f.colour.current) null else values.fromComputed(f.colour, .{}),
+                .tainted = f.colour.current or f.colour.via_current,
             } },
             .brightness => .brightness,
             .contrast => .contrast,
@@ -286,7 +305,7 @@ pub fn buildFunction(function: Function, setup: *const Setup, built: *Built) boo
             primitive.as = .{ .transfer = transfer };
         },
     }
-    built.add(primitive, null, region);
+    built.add(primitive, null, region, setup.tainted or function.tainted);
     return true;
 }
 
@@ -368,7 +387,7 @@ pub fn build(p: anytype, filter: u32, setup: *const Setup, built: *Built) bool {
         var primitive = vector.FilterPrimitive{ .region = boxThrough(setup.space, rect) };
         primitive.flags = if (p.linearAt(child)) vector.FILTERF_LINEARRGB else 0;
         if (!builder.make(p, child, tag, rect, &primitive)) primitive = clear(primitive);
-        built.add(primitive, doc.get(child, .result), rect);
+        built.add(primitive, doc.get(child, .result), rect, builder.taintOf(p, child, tag, &primitive));
     }
     return built.count != 0;
 }
@@ -485,6 +504,42 @@ const Builder = struct {
         const found = all orelse return built.region;
         if (!(found.width > 0) or !(found.height > 0)) return built.region;
         return found;
+    }
+
+    /// Whether the input `input` names - `FILTERIN_*` or a result - is
+    /// tainted: the element as the filter before this one left it, or
+    /// a result made from `currentcolor`.
+    fn readsTainted(builder: *const Builder, input: i32) bool {
+        if (input < 0) return builder.setup.tainted;
+        const at: u32 = @intCast(input);
+        return at < builder.built.count and builder.built.tainted[at];
+    }
+
+    /// Whether the primitive `node` made as `primitive` is tainted, as
+    /// Chrome taints one (Filter Effects' "tainted filter primitives"):
+    /// a flood or a shadow of a `flood-color`, a lighting of a
+    /// `lighting-color`, made from `currentcolor` at any depth, or one
+    /// that reads a tainted result.
+    fn taintOf(builder: *const Builder, p: anytype, node: u32, tag: Tag, primitive: *const vector.FilterPrimitive) bool {
+        switch (tag) {
+            .feFlood, .feDropShadow => if (p.floodTaintedAt(node)) return true,
+            .feDiffuseLighting, .feSpecularLighting => if (p.lightingTaintedAt(node)) return true,
+            else => {},
+        }
+        switch (tag) {
+            .feFlood, .feImage, .feTurbulence => return false,
+            .feMerge => {
+                if (primitive.kind != vector.FILTER_MERGE) return false;
+                const merge = primitive.as.merge;
+                const inputs = merge.inputs orelse return false;
+                for (inputs[0..merge.count]) |input| {
+                    if (builder.readsTainted(input)) return true;
+                }
+                return false;
+            },
+            .feBlend, .feComposite, .feDisplacementMap => return builder.readsTainted(primitive.in) or builder.readsTainted(primitive.in2),
+            else => return builder.readsTainted(primitive.in),
+        }
     }
 
     /// What a primitive's `in` or `in2` names: `FILTERIN_*`, or the
@@ -619,6 +674,13 @@ const Builder = struct {
             .feDisplacementMap => {
                 primitive.kind = vector.FILTER_DISPLACEMENT_MAP;
                 primitive.in2 = builder.inputOf(node, .in2);
+                // A map that is tainted moves nothing: `in` is passed on
+                // as it is (since 1.26), as Chrome passes it.
+                if (builder.readsTainted(primitive.in2)) {
+                    primitive.kind = vector.FILTER_OFFSET;
+                    primitive.as = .{ .offset = .{} };
+                    return true;
+                }
                 const scale = builder.numberOf(node, .scale, 0) * (builder.scale[0] + builder.scale[1]) / 2;
                 primitive.as = .{ .displacement = .{
                     .scale_x = scale * stretch[0],
@@ -920,6 +982,14 @@ const Bare = struct {
     }
     pub fn lightingAt(_: *Bare, _: u32) Colour {
         return .{ .r = 1, .g = 1, .b = 1 };
+    }
+    /// A flood or a lighting of `currentcolor` named so in its
+    /// attribute.
+    pub fn floodTaintedAt(bare: *Bare, node: u32) bool {
+        return std.ascii.indexOfIgnoreCase(bare.doc.get(node, .@"flood-color") orelse "", "currentcolor") != null;
+    }
+    pub fn lightingTaintedAt(bare: *Bare, node: u32) bool {
+        return std.ascii.indexOfIgnoreCase(bare.doc.get(node, .@"lighting-color") orelse "", "currentcolor") != null;
     }
     pub fn linearAt(bare: *Bare, node: u32) bool {
         const given = bare.doc.get(node, .@"color-interpolation-filters") orelse return true;

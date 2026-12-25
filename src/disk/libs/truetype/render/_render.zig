@@ -142,7 +142,7 @@ pub const Scale = struct {
     /// How many rows above the baseline the height `units` is: below the
     /// baseline and above the last fitted height by the scale, up to a
     /// fitted height and between two of them by its share of the way.
-    fn above(scale: Scale, units: f32) f32 {
+    pub fn above(scale: Scale, units: f32) f32 {
         if (!(units > 0)) return units * scale.factor;
         var from = Fitted{};
         for (scale.fitted[0..scale.fitted_count]) |to| {

@@ -659,6 +659,11 @@ pub fn shapeArea(box: *const Box, bs: *const css.BorderShape, i: usize, own: Are
             .content_box, .fill_box => for (&inset, box.border, box.padding) |*v, b, pd| {
                 v.* = b +| pd;
             },
+            // Halfway into its border (css.library 1.44's
+            // `half-border-box`, as Chrome 159 has it).
+            .half_border_box => for (&inset, box.border) |*v, b| {
+                v.* = @divTrunc(b, 2);
+            },
             else => {},
         }
     }
@@ -882,7 +887,8 @@ pub fn shapedBox(p: *Painter, box: *const Box, st: *const css.Style, bs: *const 
     // the area its border draws (`border-area`) by that alone.
     if (p.canvas_from != box and hasBackground(st)) {
         const layers = @max(1, st.background.image_count);
-        const area = p.layerClip(st, null, layers - 1) == .area;
+        const clip = p.layerClip(st, null, layers - 1);
+        const area = clip == .area or clip == .area_text;
         const edge = if (set.second) |r| r else set.base;
         if (!area) {
             try p.openPlainGroup(box, own, vector.BLEND_NORMAL);
@@ -1180,6 +1186,51 @@ pub fn tableBackground(p: *Painter, box: *const Box, x: i32, y: i32) Error!void 
     if (g.collapsed and !box.flags.hidden) try p.collapsedBorders(box, g, x, y);
 }
 
+/// A table's header or footer row group shown again where the columns
+/// of a multi-column container break the table (`box.Repeat`; since
+/// 1.74): what `tableBackground` and `cellContent` paint of it, for
+/// `backgrounds` its parts' and cells' backgrounds and the blocks' in its
+/// cells, else the rest of what its cells hold - the table's own
+/// background and borders, and its collapsed borders, not again. The
+/// table's border box at (`x`, `y`), as moved for it.
+pub fn repeatedGroup(p: *Painter, box: *const Box, group: *const Box, x: i32, y: i32, backgrounds: bool) Error!void {
+    const g = box.grid orelse return;
+    const gb = group;
+    const ga = Area{ .x = x +| gb.x, .y = y +| gb.y, .width = gb.width, .height = gb.height };
+    var row = gb.first;
+    while (row) |rb| : (row = rb.next) {
+        const ra = Area{ .x = ga.x + rb.x, .y = ga.y + rb.y, .width = rb.width, .height = rb.height };
+        var cell = rb.first;
+        while (cell) |cb| : (cell = cb.next) {
+            if (cb.cell.gone) continue;
+            if (backgrounds) {
+                const ca = Area{ .x = ra.x + cb.x, .y = ra.y + cb.y, .width = cb.width, .height = cb.height };
+                try p.cellBackgrounds(box, g, x, y, gb, ga, rb, ra, cb, ca);
+            }
+        }
+    }
+    row = gb.first;
+    while (row) |rb| : (row = rb.next) {
+        var cell = rb.first;
+        while (cell) |cb| : (cell = cb.next) {
+            if (cb.cell.gone or isLayer(cb)) continue;
+            const cx = x +| gb.x +| rb.x +| cb.x;
+            const cy = y +| gb.y +| rb.y +| cb.y;
+            if (cb.cell.clipped) try p.pushClip(cb, .{ .x = cx, .y = cy, .width = cb.width, .height = cb.height });
+            const opened = try p.openLinksOf(cb, cx, cy);
+            if (backgrounds) {
+                try p.blocks(cb, cx, cy);
+            } else {
+                try p.floatsOf(cb, cx, cy);
+                try p.inlines(cb, cx, cy);
+            }
+            try p.closeLinks(opened);
+            if (!backgrounds) try p.bars(cb, cx, cy);
+            if (cb.cell.clipped) try p.popClip(cb);
+        }
+    }
+}
+
 /// The backgrounds and borders of the blocks in a table's cells, or
 /// the rest of what is in them - without their floats, `foreground`,
 /// where the stacking context the table is painted in the phases of
@@ -1289,7 +1340,8 @@ pub fn borderImage(p: *Painter, box: *const Box, st: *const css.Style, own: Area
             const address = mem.span(image.url orelse return false);
             if (address.len == 0) return false;
             const sheet: ?[]const u8 = if (image.base) |b| mem.span(b) else null;
-            had = try pictures.find(address, sheet) orelse return false;
+            // As in a dark colour scheme where its used one is (1.74).
+            had = try pictures.findSchemed(address, sheet, paint_widgets.usedDark(st, p.dark)) orelse return false;
         },
         .gradient => {
             if (p.fx == null) return false;

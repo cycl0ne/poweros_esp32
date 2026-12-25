@@ -641,6 +641,7 @@ pub fn styleOf(w: *Walk, given: ?*const css.Element, kept: *const element.Elemen
         .fonts = &w.cascade.font_rules,
         .mathml = pseudo == 0 and std.mem.eql(u8, kept.namespace, element.mathml_namespace),
         .html_table = pseudo == 0 and std.mem.eql(u8, kept.namespace, element.html_namespace) and std.mem.eql(u8, kept.name, "table"),
+        .body = if (w.cascade.settings.quirks) w.bodyStyle() else null,
         .parent_zoom = if (parent) |p| p.zoom else 1,
         .zoom_ignored = inSvg(kept, if (parent) |p| p.element else null),
         // The languages' scripts its fonts are measured in (1.37).
@@ -677,14 +678,16 @@ pub fn styleOf(w: *Walk, given: ?*const css.Element, kept: *const element.Elemen
     if (context.parent_zoom != 1) if (parent_style) |ps| {
         context.parent = try w.unzoomedOf(ps, context.parent_zoom);
     };
-    var b: computed.Builder = undefined;
+    // Worked out in one of the walk's builders, not on the stack (r36).
+    const b = try w.takeBuilder();
+    defer w.giveBuilder();
     b.begin(&context);
     var customs: *const CustomMap = parent_customs;
-    const style = try w.workOut(given, parent_customs, own_level, pseudo, &b, &customs);
+    const style = try w.workOut(given, parent_customs, own_level, pseudo, b, &customs);
     // Not one made with a custom property's name missed (`missed`,
     // 1.30): it is not answered, nor shared.
     if (share) |*key| {
-        if (!w.missed and !hook.asked and !b.sibling_read and !runsAnimations(&b, pseudo)) try w.cascade.shared.put(w.cascade.tables, w.cascade.lock, w.arena.memory(), key, w.parts.items(), style, customs);
+        if (!w.missed and !hook.asked and !b.sibling_read and !runsAnimations(b, pseudo)) try w.cascade.shared.put(w.cascade.tables, w.cascade.lock, w.arena.memory(), key, w.parts.items(), style, customs);
     }
     return style;
 }

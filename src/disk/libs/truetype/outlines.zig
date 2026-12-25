@@ -5,7 +5,8 @@
 //! (`variation`), a font's names (`names`), a glyph's measures in a
 //! column (`vertical`), its drawing in colour (`colour`, `picture`,
 //! `document`) and the pictures a font without outlines keeps its
-//! glyphs as (`strike`) - the same code the
+//! glyphs as (`strike`), and where rendering puts a glyph's points at a
+//! size (`render`'s `scaleOf`) - the same code the
 //! library's calls are made of, without its jump table. tools/svgcompare
 //! draws text with it, and tools/fontconv lists a variable font's styles.
 
@@ -18,3 +19,4 @@ pub const colour = @import("colour/_colr.zig");
 pub const picture = @import("colour/glyphpicture.zig");
 pub const document = @import("colour/glyphdocument.zig");
 pub const strike = @import("outline/_strike.zig");
+pub const render = @import("render/_render.zig");

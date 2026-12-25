@@ -19,17 +19,15 @@
 # css.library follows named.
 
 # Row 8, pictures and paint (css.library 1.9): path()'s data is kept as
-# it is written, neither checked nor normalized as it is read - as for
-# shape-outside since row 6 -, and ellipse() takes two radii or none.
+# it is written, not normalized as it is read - as for shape-outside
+# since row 6; checked since 1.44 -, and ellipse() takes two radii or
+# none.
 css/css-masking/parsing/clip-path-valid.html	path(	row 6: path() written as CSS Shapes normalizes its data
 css/css-shapes/shape-functions/path-function-valid.html	path(	row 6: path() written as CSS Shapes normalizes its data
 css/css-shapes/shape-functions/path-function-computed.html	path(	row 6: path() written as CSS Shapes normalizes its data
 css/motion/parsing/offset-parsing-valid.html	path(	row 6: path() written as CSS Shapes normalizes its data
 css/motion/parsing/offset-path-parsing-valid.html	path(	row 6: path() written as CSS Shapes normalizes its data
 css/motion/parsing/offset-path-computed.html	path(	row 6: path() written as CSS Shapes normalizes its data
-css/css-masking/parsing/clip-path-invalid.html	path(	row 6: path()'s data checked as it is read
-css/css-shapes/shape-functions/path-function-invalid.html	path(	row 6: path()'s data checked as it is read
-css/motion/parsing/offset-path-parsing-invalid.html	path(	row 6: path()'s data checked as it is read
 css/css-masking/parsing/clip-path-valid.html	"ellipse(3%	the tests disagree: ellipse() of one radius, invalid in css-shapes/shape-functions/ellipse-function-invalid.html
 css/css-masking/parsing/clip-path-valid.html	"ellipse(closest-side)"	the tests disagree: ellipse() of one radius, invalid in css-shapes/shape-functions/ellipse-function-invalid.html
 css/css-masking/parsing/clip-path-valid.html	"ellipse(farthest-side at	the tests disagree: ellipse() of one radius, invalid in css-shapes/shape-functions/ellipse-function-invalid.html
@@ -61,13 +59,13 @@ css/css-fonts/parsing/font-synthesis-valid.html	oblique-only	not every browser: 
 css/css-fonts/parsing/font-synthesis-style-valid.html	oblique-only	not every browser: font-synthesis' oblique-only
 css/css-display/parsing/tentative/display-valid.html	grid-lanes	not every browser: display: grid-lanes (masonry)
 css/css-display/parsing/display-valid.html	"ruby-base"	not every browser: display: ruby-base, which Chrome 159 reads not (css.library 1.35)
+css/css-display/parsing/display-valid.html	run-in	not every browser: display: run-in, which Chrome 159 reads not (css.library 1.44)
 css/css-color/parsing/opacity-auto-valid.tentative.html	auto	not every browser: opacity: auto
 css/css-backgrounds/parsing/background-image-valid.html	cross-fade(	not every browser: cross-fade()
 css/css-images/parsing/image-function-valid.html	cross-fade(	not every browser: cross-fade()
 css/css-images/parsing/image-function-valid.html	image(url(	not every browser: image() of a picture
 css/css-masking/parsing/clip-path-half-border-box-valid.html	*	not every browser: half-border-box
 css/css-borders/border-width-hairline.html	*	not every browser: hairline
-css/css-backgrounds/parsing/background-clip-valid.html	border-area text	background-clip: border-area text, the union, has no BackgroundClip value (r35 proposal: border_area_text)
 css/css-backgrounds/parsing/background-position-x-valid.html	x-start	not every browser: background-position-x's x-start and x-end
 css/css-backgrounds/parsing/background-position-x-valid.html	x-end	not every browser: background-position-x's x-start and x-end
 css/css-backgrounds/parsing/background-position-y-valid.html	y-start	not every browser: background-position-y's y-start and y-end
@@ -177,8 +175,6 @@ css/css-values/viewport-units-scrollbars-compute.html	needs_layout	needs layout 
 
 # Not every browser, in the computed values.
 css/css-color/parsing/opacity-auto-computed.tentative.html	auto	not every browser: opacity: auto
-css/css-backgrounds/parsing/background-clip-computed.html	border-area text	background-clip: border-area text, the union, has no BackgroundClip value (r35 proposal: border_area_text)
-css/css-backgrounds/parsing/background-computed.html	border-area text	background-clip: border-area text, the union, has no BackgroundClip value (r35 proposal: border_area_text)
 css/css-backgrounds/parsing/background-position-x-computed.html	x-start	not every browser: background-position-x's x-start and x-end
 css/css-backgrounds/parsing/background-position-x-computed.html	x-end	not every browser: background-position-x's x-start and x-end
 css/css-backgrounds/parsing/background-position-y-computed.html	y-start	not every browser: background-position-y's y-start and y-end
@@ -186,6 +182,13 @@ css/css-backgrounds/parsing/background-position-y-computed.html	y-end	not every 
 css/css-values/urls/url-request-modifiers-computed.sub.html	*	not every browser: url()'s request modifiers
 css/css-display/parsing/tentative/display-computed.html	grid-lanes	not every browser: display: grid-lanes (masonry)
 css/css-display/parsing/display-computed.html	"ruby-base"	not every browser: display: ruby-base, which Chrome 159 reads not (css.library 1.35)
+css/css-display/parsing/display-computed.html	run-in	not every browser: display: run-in, which Chrome 159 reads not (css.library 1.44)
+css/css-fonts/parsing/font-synthesis-valid.html	position	not every browser: font-synthesis: position, which Chrome 159 reads not (css.library 1.44)
+css/css-fonts/parsing/font-synthesis-computed.html	position	not every browser: font-synthesis: position, which Chrome 159 reads not (css.library 1.44)
+css/css-ui/parsing/user-select-valid-contain.html	contain	not every browser: user-select: contain, which Chrome 159 reads not (css.library 1.44)
+css/css-ui/parsing/user-select-computed-contain.html	contain	not every browser: user-select: contain, which Chrome 159 reads not (css.library 1.44)
+css/css-easing/timing-functions-syntax-valid.html	steps(calc(1), jump-none)	Blink: steps() of jump-none a count worked out as it is read, under 2 dropped (css.library 1.44)
+css/css-easing/timing-functions-syntax-computed.html	steps(calc(1), jump-none)	Blink: steps() of jump-none a count worked out as it is read, under 2 dropped (css.library 1.44)
 css/css-fonts/parsing/font-synthesis-computed.html	oblique-only	not every browser: font-synthesis' oblique-only
 css/css-inline/parsing/vertical-align-computed.html	*	not every browser: vertical-align as a shorthand of baseline-source, alignment-baseline and baseline-shift
 css/css-values/random-item-computed.html	*	not every browser: random-item()
@@ -210,7 +213,6 @@ css/css-flexbox/parsing/flex-basis-stretch-function.html	stretch(	not every brow
 css/css-shapes/parsing/shape-outside-half-border-box-valid.html	*	not every browser: half-border-box
 css/css-shapes/parsing/shape-outside-computed.html	path(	row 6: path() written as CSS Shapes normalizes its data
 css/css-shapes/parsing/shape-outside-path-valid.html	path(	row 6: path() written as CSS Shapes normalizes its data
-css/css-shapes/parsing/shape-outside-path-invalid.html	path(	row 6: path()'s data checked as it is read
 css/css-scroll-snap/parsing/scroll-snap-stop-before.html	*	not every browser: scroll-snap-stop: before
 css/css-scroll-snap/parsing/scroll-snap-type-pair.html	*	not every browser: scroll-snap-type's pair
 css/css-ui/parsing/cursor-computed.html	gradient(	the gradients cursor-invalid.html refuses
@@ -231,7 +233,6 @@ css/css-animations/parsing/animation-delay-computed.html	cqw	row 13: container u
 css/css-animations/parsing/animation-duration-computed.html	cqw	row 13: container units
 css/css-animations/parsing/animation-iteration-count-computed.html	cqw	row 13: container units
 css/css-easing/linear-timing-functions-syntax.html	calc(0/0)	NaN read as browsers read it, worked out only when computed
-css/css-easing/step-timing-functions-syntax.html	calc(0/0)	NaN read as browsers read it, worked out only when computed
 css/css-easing/linear-timing-functions-syntax.html	1.004	linear()'s inputs written to six decimals, not six digits
 
 # Row 19, shadow trees from markup (css.library 1.25): where the tests
@@ -243,6 +244,8 @@ css/css-shadow/slotted-parsing.html	::picker	not every browser: customizable sel
 css/css-shadow/slotted-parsing.html	::scroll-	not every browser: CSS Overflow 5's scroll markers and buttons
 css/css-shadow/part/pseudo-classes-after-part.html	:xr-overlay	not every browser: WebXR's :xr-overlay (Blink alone)
 css/css-shadow/part/pseudo-elements-after-part.html	::search-text	not every browser: ::search-text (Blink alone)
+css/selectors/parsing/invalid-pseudos.html	:-webkit-full-page-media	Blink: Chrome 159 reads WebKit's :-webkit-full-page-media (css.library 1.44)
+css/selectors/parsing/invalid-pseudos.html	:-webkit-full-screen-ancestor	Blink: Chrome 159 reads WebKit's :-webkit-full-screen-ancestor (css.library 1.44)
 
 # Colours made from currentcolor (css.library 1.29): a registered
 # <color>'s computed value keeps `currentcolor` - a `light-dark()` whose

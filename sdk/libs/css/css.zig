@@ -1148,7 +1148,14 @@ pub const Text = extern struct {
     text_autospace: TextAutospace = .no_autospace,
     /// `text-fit`. Since 1.43.
     text_fit: TextFit = .{},
+    /// `-webkit-text-security`. Inherited. Since 1.44.
+    text_security: TextSecurity = .none,
 };
+
+/// `-webkit-text-security` (Blink's): the text drawn as it is, or each
+/// character as a disc, a circle or a square - a password field's look.
+/// Since 1.44.
+pub const TextSecurity = enum(u8) { none, disc, circle, square };
 
 /// `math-style`: a formula set as in a display, or `compact` - as in a
 /// line, its fractions' and limits' parts smaller and closer. Since 1.26.
@@ -1888,6 +1895,11 @@ pub const Layout = extern struct {
     /// items into, its intrinsic size worked out for them (>= 1). Not
     /// inherited. Since 1.43.
     flex_line_count: u32 = 1,
+    /// Which of the block-start and block-end margins are a user agent
+    /// sheet's quirky ones (Blink's `__qem`, an em that a body or table
+    /// cell in quirks mode passes over at its start and end). Not
+    /// inherited. Since 1.44.
+    margin_quirk: MarginQuirk = .{},
 
     /// `-webkit-box-pack` (1.28): `start` and `end` the box's own start
     /// and end along it - reversed with it -; `justify` the room shared
@@ -1899,6 +1911,12 @@ pub const Layout = extern struct {
     /// row's items' first baselines - at the start in a column.
     pub const WebkitBoxAlign = enum(u8) { stretch, start, end, center, baseline };
 };
+
+/// The margins a quirks mode body or table cell passes over where they
+/// meet its start or its end (`Layout.margin_quirk`): the user agent
+/// sheet's of a `p`, `h1`-`h6`, list or `blockquote` - Blink's
+/// `HasMarginBlockStartQuirk` and `HasMarginBlockEndQuirk`. Since 1.44.
+pub const MarginQuirk = packed struct(u8) { block_start: bool = false, block_end: bool = false, _: u6 = 0 };
 
 // --- pictures and paint (1.9) --------------------------------------------------------
 
@@ -2051,8 +2069,12 @@ pub const ObjectFit = enum(u8) { fill, contain, cover, none, scale_down, cover_s
 
 /// The boxes of an element a clip, mask or motion path is laid on (CSS
 /// Masking 1's `<geometry-box>`, CSS Motion 1's `<coord-box>`): CSS's
-/// four, SVG's three, and `no-clip`, `mask-clip`'s alone.
-pub const GeometryBox = enum(u8) { border_box, padding_box, content_box, margin_box, fill_box, stroke_box, view_box, no_clip };
+/// four, SVG's three, and `no-clip`, `mask-clip`'s alone; and (since
+/// 1.44) `half_border_box`, the box halfway between the border box and
+/// the padding box, which `border-shape` alone takes (Chrome 159's
+/// `half-border-box`; one shape's is kept as no box given, the box it
+/// is on anyway).
+pub const GeometryBox = enum(u8) { border_box, padding_box, content_box, margin_box, fill_box, stroke_box, view_box, no_clip, half_border_box };
 
 /// `clip-path` (CSS Masking 1): none, an address, a basic shape on a
 /// box, or a box alone. `Box.clip_path` holds the address too.
@@ -2132,9 +2154,11 @@ pub const OffsetPlace = extern struct {
 /// `background-clip`'s value with what `Background.clips` has no word
 /// for: `text`, the backgrounds drawn in the glyphs alone; `border-area`,
 /// in the area the borders paint (their styles' dashes and gaps, not the
-/// border box) - since 1.43. A value a later revision adds is to be read as
-/// border-box.
-pub const BackgroundClip = enum(u8) { border_box, padding_box, content_box, text, border_area };
+/// border box) - since 1.43; `border_area_text`, `border-area text` (or
+/// `text border-area`), the backgrounds drawn in the union of the two,
+/// the glyphs and that area - since 1.44. A value a later revision adds is to be read
+/// as border-box.
+pub const BackgroundClip = enum(u8) { border_box, padding_box, content_box, text, border_area, border_area_text };
 
 /// `border-shape` (CSS Borders 4): none; one shape - the border drawn as
 /// its outline, the border's width wide -; or two - the border the room
@@ -2161,8 +2185,9 @@ pub const Effects = extern struct {
     background_images: ?[*]const Image = null,
     background_blend_mode_count: u32 = 0,
     background_blend_modes: ?[*]const BlendMode = null,
-    /// `background-clip` with `text` and (since 1.43) `border-area`;
-    /// `Background.clips` has border-box where this has either.
+    /// `background-clip` with `text`, (since 1.43) `border-area` and
+    /// (since 1.44) `border-area text`; `Background.clips` has
+    /// border-box where this has any of them.
     background_clip_count: u32 = 0,
     background_clips: ?[*]const BackgroundClip = null,
     /// `list-style-image` with its gradients (`List.list_style_image`
@@ -2267,6 +2292,20 @@ pub const Effects = extern struct {
     clip: ClipRect = .{},
     /// `border-shape`. Not inherited. Since 1.43.
     border_shape: BorderShape = .{},
+    /// `-webkit-box-reflect`. Not inherited. Since 1.44.
+    box_reflect: BoxReflect = .{},
+};
+
+/// `-webkit-box-reflect` (Blink's): none, or the box drawn again
+/// mirrored on the side `direction` names, `offset` away from it (a
+/// percentage of the box's size along that side's axis), through
+/// `mask`, a picture border laid on the mirrored box as
+/// `-webkit-mask-box-image` is (no source: no mask; `fill` always set,
+/// its slice 0 and width `auto` unless written). Since 1.44.
+pub const BoxReflect = extern struct {
+    direction: enum(u8) { none, above, below, left, right } = .none,
+    offset: LengthPercentage = .{},
+    mask: BorderImage = .{},
 };
 
 /// `clip` (CSS 2 §11.1.2, CSS Masking 1 §8): `auto`, or the rectangle an

@@ -605,8 +605,12 @@ const Parser = struct {
         switch (value.kind) {
             .ident => {
                 if (double) {
-                    const which = PseudoElement.lookup(text, false) orelse return null;
-                    return .{ .simple = .{ .pseudo_element = .{ .element = which } }, .specificity = selectors.one_type };
+                    if (PseudoElement.lookup(text, false)) |which| return .{ .simple = .{ .pseudo_element = .{ .element = which } }, .specificity = selectors.one_type };
+                    // WebKit's (1.44), as Chrome 159 reads any.
+                    const which = PseudoElement.webkit(text) orelse return null;
+                    var selector = PseudoElementSelector{ .element = which, .webkit = true };
+                    if (which == .webkit_scrollbar or which == .webkit_custom) selector.names = try p.piece(text);
+                    return .{ .simple = .{ .pseudo_element = selector }, .specificity = selectors.one_type };
                 }
                 if (PseudoClass.lookup(text, false)) |class| {
                     if (class == .scope) p.scopes += 1;
@@ -630,6 +634,13 @@ const Parser = struct {
         var selector = PseudoClassSelector{ .class = class };
         var spec: Specificity = selectors.one_class;
         switch (class) {
+            // Compounds alone, none forgiven, of a class's specificity,
+            // as Blink reads `:-webkit-any()` (1.44).
+            .webkit_any => selector.list = try p.list(inside, .{
+                .pseudo_elements = false,
+                .in_has = true,
+                .compound_only = true,
+            }) orelse return null,
             .is, .where, .not => {
                 selector.list = try p.list(inside, .{
                     .forgiving = class != .not and p.context.forgiving,
