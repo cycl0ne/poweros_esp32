@@ -186,6 +186,10 @@
 //!   pixel that changed outside it named. With `--hover-all`, every
 //!   element of the page hovered so, the viewport scrolled to each, not
 //!   its first links.
+//! - `htmlcompare --hint-dump FONT EM64 TEXT` - the font's blue zones
+//!   at an em of EM64 64ths of a pixel, and each character of TEXT's
+//!   glyph's points' heights as truetype.library hints them (FreeType's
+//!   light autofitter), in 64ths of a pixel: held against FreeType's.
 //!
 //! Each takes `--hyphenation DIR` too: hyph-utf8's patterns
 //! (scripts/fetch-hyphenation.sh), made into the sets locale.library
@@ -1123,6 +1127,8 @@ const Fonts = struct {
     verbs: []u8 = &.{},
     segment_points: []vector.Point = &.{},
     deltas: []align(4) u8 = &.{},
+    /// Room a glyph is hinted in (`tt.autohint.roomOf`).
+    hint_room: []u8 = &.{},
     /// Room for a glyph drawn bolder (`Face.bolder`): its points in
     /// pixels, made lines and grown, and the path of it.
     bold: struct {
@@ -1281,6 +1287,7 @@ const Fonts = struct {
         file.stretch = file.font.stretch;
         file.italic = file.font.style & graphics.FSF_ITALIC != 0;
         f.roomFor(&file.font);
+        f.hintInit(&file.font);
         return file;
     }
 
@@ -1371,6 +1378,7 @@ const Fonts = struct {
         file.italic = file.font.style & graphics.FSF_ITALIC != 0;
         try f.files.append(gpa, file);
         f.roomFor(&file.font);
+        f.hintInit(&file.font);
     }
 
     fn nameOf(font: *const tt.outline.Font, which: u32) ?[]const u8 {
@@ -1393,6 +1401,17 @@ const Fonts = struct {
             if (f.deltas.len != 0) gpa.free(f.deltas);
             f.deltas = more;
         }
+    }
+
+    /// The font's hinting found, as truetype.library's `OpenOutline`
+    /// finds it (`render/_autohint.zig`): Chrome's FreeType light
+    /// autofitter's heights.
+    fn hintInit(f: *Fonts, font: *tt.outline.Font) void {
+        var c = tt.outline.Contours{ .points = f.points, .ends = f.ends, .flags = f.flags };
+        if (tt.outline.isVaried(font) and f.deltas.len != 0) c.vary = tt.variation.Scratch.within(f.deltas.ptr, font.max_points + 1);
+        grow(u8, &f.hint_room, tt.autohint.roomOf(font.max_points + 1, font.max_contours + 1));
+        const coverage: ?[]u8 = gpa.alignedAlloc(u8, .of(u64), tt.autohint.coverageBytes(font.glyph_count)) catch null;
+        tt.autohint.init(font, &c, .within(&f.hint_room), coverage);
     }
 
     fn grow(comptime T: type, room: *[]T, n: usize) void {
@@ -2038,6 +2057,7 @@ const Fonts = struct {
                     file.stretch = @intFromFloat(width_ * 10);
                     file.italic = c.italic;
                     f.roomFor(&file.font);
+                    f.hintInit(&file.font);
                     break :made file;
                 },
                 .local => f.localFile(mem.span(source.text)) orelse continue,
@@ -2458,8 +2478,9 @@ const Fonts = struct {
     /// it at `scale`: in the font's units, y up, each point's height
     /// moved to where the scale's fitted heights put it (`Scale.above`).
     fn addFitted(f: *Fonts, font: *const tt.outline.Font, index: u32, path: *module.Path, scale: tt.render.Scale) bool {
-        const segments = f.segmentsOf(font, index) orelse return false;
-        if (scale.factor > 0) {
+        var hinted = false;
+        const segments = f.segmentsHinted(font, index, &scale, &hinted) orelse return false;
+        if (!hinted and scale.factor > 0) {
             for (f.segment_points[0..segments.point_count]) |*p| p.y = scale.above(p.y) / scale.factor;
         }
         _ = path.addSegments(f.verbs[0..segments.verb_count], f.segment_points[0..segments.point_count]);
@@ -2469,9 +2490,23 @@ const Fonts = struct {
     /// The segments of `index` in `f.verbs` and `f.segment_points`, in
     /// the font's units, y up; null for none.
     fn segmentsOf(f: *Fonts, font: *const tt.outline.Font, index: u32) ?truetype.Segments {
+        var hinted = false;
+        return f.segmentsHinted(font, index, null, &hinted);
+    }
+
+    /// The segments of `index` as `segmentsOf` has them, its points'
+    /// heights hinted at `scale` where truetype.library hints them
+    /// (`hinted` then set): in units of the scale's factor.
+    fn segmentsHinted(f: *Fonts, font: *const tt.outline.Font, index: u32, scale: ?*const tt.render.Scale, hinted: *bool) ?truetype.Segments {
         var c = tt.outline.Contours{ .points = f.points, .ends = f.ends, .flags = f.flags };
         if (tt.outline.isVaried(font) and f.deltas.len != 0) c.vary = tt.variation.Scratch.within(f.deltas.ptr, font.max_points + 1);
         if (!tt.outline.contours(font, index, &c, .{ 1, 0, 0, 1, 0, 0 }, 0)) return null;
+        if (scale) |s| {
+            if (tt.autohint.hints(&font.hint, &s.hint, index)) {
+                grow(u8, &f.hint_room, tt.autohint.roomOf(c.point_count, c.end_count));
+                hinted.* = tt.autohint.hint(&font.hint, &s.hint, index, &c, s.factor, f.hint_room);
+            }
+        }
         var segments = truetype.Segments{
             .verbs = f.verbs.ptr,
             .points = f.segment_points.ptr,
@@ -8023,10 +8058,46 @@ fn unicodeOnHost() !*UnicodeBase {
     return host_rom.unicode.makeOnHost(block[0..host_rom.unicode.host_size]);
 }
 
+/// `--hint-dump FONT EM64 TEXT`, the check against FreeType's light
+/// autofitter: the font's blue zones at an em of `EM64` 64ths of a pixel,
+/// then each character of `TEXT`'s glyph's points' heights, hinted, in
+/// 26.6 pixels above the baseline (as `FT_LOAD_TARGET_LIGHT` loads them).
+fn hintDump(io: Io, path: []const u8, em64: []const u8, text: []const u8) !void {
+    const bytes = Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(64 << 20)) catch fatal("{s}: not read", .{path});
+    var font: tt.outline.Font = undefined;
+    if (!tt.outline.open(&font, bytes.ptr, @intCast(bytes.len), 0, null, 0)) fatal("not a font", .{});
+    const points = try gpa.alloc(tt.outline.Point, font.max_points + 1);
+    const ends = try gpa.alloc(u32, font.max_contours + 1);
+    const flags = try gpa.alloc(u8, font.max_points + 1);
+    var room = try gpa.alloc(u8, tt.autohint.roomOf(font.max_points + 1, font.max_contours + 1));
+    const coverage = try gpa.alignedAlloc(u8, .of(u64), tt.autohint.coverageBytes(font.glyph_count));
+    var c = tt.outline.Contours{ .points = points, .ends = ends, .flags = flags };
+    tt.autohint.init(&font, &c, .within(&room), coverage);
+    const em = std.fmt.parseInt(u32, em64, 10) catch fatal("em", .{});
+    const scale = tt.render.scaleOf(&font, truetype.TTSIZE_EM | em) orelse fatal("scale", .{});
+    const g = &font.hint;
+    std.debug.print("on {} blues {d} widths {d} std {d} scale {d}/{d}\n", .{ g.on, g.blue_count, g.width_count, g.standard_width, scale.hint.scale, @as(i64, @intFromFloat(@round(@as(f64, scale.factor) * 64 * 65536))) });
+    for (g.blues[0..g.blue_count], 0..) |b, k| std.debug.print("  blue {d}: ref {d} shoot {d} asc {d} desc {d} flags {d} fit {d}/{d} active {}\n", .{ k, b.ref, b.shoot, b.ascender, b.descender, b.flags, scale.hint.ref_fit[k], scale.hint.shoot_fit[k], scale.hint.active[k] });
+    var it = (std.unicode.Utf8View.init(text) catch fatal("utf8", .{})).iterator();
+    while (it.nextCodepoint()) |cp| {
+        const glyph = tt.outline.glyphIndex(&font, cp);
+        c = .{ .points = points, .ends = ends, .flags = flags };
+        if (!tt.outline.contours(&font, glyph, &c, .{ 1, 0, 0, 1, 0, 0 }, 0)) continue;
+        const hinted = tt.autohint.hint(&font.hint, &scale.hint, glyph, &c, scale.factor, room);
+        std.debug.print("U+{X:0>4} g{d} n{d}{s}:", .{ cp, glyph, c.point_count, if (hinted) "" else " (fitted)" });
+        for (c.points[0..c.point_count]) |p| {
+            const y = if (hinted) p.y * scale.factor else scale.above(p.y);
+            std.debug.print(" {d}", .{@as(i64, @intFromFloat(@round(y * 64)))});
+        }
+        std.debug.print("\n", .{});
+    }
+}
+
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
+    if (args.len >= 5 and mem.eql(u8, args[1], "--hint-dump")) return hintDump(io, args[2], args[3], args[4]);
     host_unicode = try unicodeOnHost();
     var ctx = Context{ .io = io, .root = ".", .unicode_base = host_unicode };
     var report: ?[]const u8 = null;

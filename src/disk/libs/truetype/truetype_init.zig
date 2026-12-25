@@ -15,8 +15,13 @@ const truetype_lvo = @import("truetype_lvo.zig");
 
 pub const LIBRARY_NAME = sdk.truetype.TRUETYPENAME;
 pub const LIBRARY_VERSION = 1;
-pub const LIBRARY_REVISION = 20;
-const BUILD_DATE = "09.12.2026";
+/// 21: Latin glyphs of TrueType fonts hinted as FreeType 2.15's light
+/// autofitter hints them (blue zones, x-height to whole pixels, stems on
+/// edges): Chrome's rows; other scripts and CFF fonts keep the fitted
+/// heights; OpenOutline finds the hints in room as large as the glyph it
+/// reads.
+pub const LIBRARY_REVISION = 21;
+const BUILD_DATE = "25.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++

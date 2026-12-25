@@ -54,6 +54,7 @@ const _cff = @import("_cff.zig");
 const _strike = @import("_strike.zig");
 const _variation = @import("_variation.zig");
 const _macroman = @import("_macroman.zig");
+const _autohint = @import("../render/_autohint.zig");
 const CompressionBase = sdk.interface.compression.CompressionBase;
 
 /// A font file, opened: where its tables are and the measures rendering
@@ -101,6 +102,10 @@ pub const Font = struct {
     /// Whether the outline is rendered as it is drawn, no height fitted
     /// to the rows (`TTA_Plain`, since 1.10).
     plain: bool,
+    /// What the outline's heights are hinted with, as FreeType's light
+    /// autofitter hints them (`render/_autohint.zig`); off until
+    /// `_autohint.init` is called.
+    hint: _autohint.Globals = .{},
     /// The palette `GlyphPaints` paints in, and the colours of it
     /// replaced, kept behind the Font in its memory (`TTA_Palette` and
     /// `TTA_PaletteColours`, since 1.19).
@@ -301,6 +306,7 @@ pub fn open(font: *Font, data: [*]const u8, size: u32, index: u32, axes: ?[*]con
     font.kern = findTable(font, "kern") orelse .{};
     if (font.units_per_em == 0 or font.hmetric_count == 0 or font.ascender <= font.descender) return false;
     font.plain = false;
+    font.hint = .{};
     font.palette = 0;
     font.overrides = &.{};
     font.fit_x_height = 0;

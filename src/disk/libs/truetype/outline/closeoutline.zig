@@ -49,5 +49,6 @@ const _outline = @import("_outline.zig");
 pub fn CloseOutline(tb: *TrueTypeBase, outline: ?*truetype.Outline) void {
     const font: *_outline.Font = @ptrCast(@alignCast(outline orelse return));
     if (font.compression) |cb| tb.sys_base.CloseLibrary(cb.lib());
+    if (font.hint.coverage) |coverage| tb.sys_base.FreeVec(coverage);
     tb.sys_base.FreeVec(font);
 }

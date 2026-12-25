@@ -5,6 +5,13 @@
 //! plain rendered as it is drawn, and the fetched fonts' capitals and
 //! small letters standing on whole rows.
 //!
+//! A Latin glyph of a font of quadratic curves is hinted as FreeType's
+//! light autofitter hints it (`render/_autohint.zig`): its heights are
+//! the blue zones' of the font's letters, on rows, and not the heights
+//! the font says. The other glyphs, and every glyph of a font of cubic
+//! curves, keep the fitted heights: the tests of those use a font of
+//! Cyrillic letters.
+//!
 //! A built font's glyph is a square 500 units wide and 700 tall on the
 //! baseline, in a line of 800 above it and 200 below: its first column
 //! is covered wholly wherever a row is, so a row of it that is not 15
@@ -75,6 +82,9 @@ test "fitted: the baseline, the x height and the cap height a font says lie on r
     const tb = rig.tb;
 
     // x height 480, cap height 700: the square reaches the cap height.
+    // Its letters are Latin, so the square is hinted: its top is the
+    // capitals' blue zone, the nearest row to 700 units - FreeType's,
+    // at every size here -, the x height the font says not looked at.
     var file: File = .{};
     builder.whole(&file);
     const outline = tb.OpenOutline(&file.bytes, file.len, null) orelse return error.NotRead;
@@ -82,8 +92,7 @@ test "fitted: the baseline, the x height and the cap height a font says lie on r
     var rows: u32 = 2;
     while (rows <= 96) : (rows += 1) {
         const baseline = nearest(800, rows, 1000);
-        const x_rows = @max(nearest(480, rows, 1000), 1);
-        const cap_rows = @max(nearest(700, rows, 1000), x_rows + 1);
+        const cap_rows = @max(nearest(700, rows, 1000), 1);
         const glyph = try render(tb, outline, 1, rows);
         try testing.expectEqual(baseline - cap_rows, @as(i32, glyph.top));
         try testing.expectEqual(cap_rows, @as(i32, glyph.rows));
@@ -118,14 +127,14 @@ test "fitted: a point between two heights keeps its share of the way, and one ou
     // height 10. An x height of 350 units is 5 rows there: the square's
     // top, 700, is the cap height of a font that says 700 - and in a font
     // whose cap height is 1000 it is half way from 350 to 1000, between
-    // 5 rows and 14.
+    // 5 rows and 14. Its letters are Cyrillic, which are not hinted.
     var os2: File = .{};
     os2.word(2);
     os2.skip(94);
     os2.setWord(86, 350);
     os2.setWord(88, 1000);
     var file: File = .{};
-    lettered(&file, 'A', 'C', &.{.{ .tag = "OS/2", .bytes = os2.written() }});
+    lettered(&file, 0x410, 0x412, &.{.{ .tag = "OS/2", .bytes = os2.written() }});
     const outline = tb.OpenOutline(&file.bytes, file.len, null) orelse return error.NotRead;
 
     // 700 is 350 of the 650 from the x height to the cap height: 5 rows
@@ -136,8 +145,19 @@ test "fitted: a point between two heights keeps its share of the way, and one ou
     // The top row is covered by 0.846 of it, the others wholly.
     try testing.expectEqual(@as(u8, 13), pixel(&glyph, 0, 0));
     for (1..glyph.rows) |y| try testing.expectEqual(@as(u8, 15), pixel(&glyph, 0, @intCast(y)));
-
     tb.CloseOutline(outline);
+
+    // The same font of Latin letters is hinted: the square's top is put
+    // on a row, 10 whole rows as FreeType has them.
+    var latin: File = .{};
+    lettered(&latin, 'A', 'C', &.{.{ .tag = "OS/2", .bytes = os2.written() }});
+    const hinted = tb.OpenOutline(&latin.bytes, latin.len, null) orelse return error.NotRead;
+    const whole = try render(tb, hinted, 1, 14);
+    try testing.expectEqual(@as(i16, 1), whole.top);
+    try testing.expectEqual(@as(u16, 10), whole.rows);
+    for (0..whole.rows) |y| try testing.expectEqual(@as(u8, 15), pixel(&whole, 0, @intCast(y)));
+    tb.CloseOutline(hinted);
+
     try rig.down();
 }
 
@@ -177,9 +197,10 @@ test "fitted: a font that says no height has its letters' tops, and one without 
     tb.CloseOutline(small_outline);
 
     // Neither letter: the baseline alone is on a row. At 14 rows it is
-    // 11 down and the square's top 9.8 rows above it.
+    // 11 down and the square's top 9.8 rows above it - of Cyrillic
+    // letters, not hinted.
     var without: File = .{};
-    lettered(&without, 'A', 'C', &.{});
+    lettered(&without, 0x410, 0x412, &.{});
     const bare = tb.OpenOutline(&without.bytes, without.len, null) orelse return error.NotRead;
     const bare_font: *const _outline.Font = @ptrCast(@alignCast(bare));
     try testing.expectEqual(@as(i32, 0), bare_font.fit_x_height);
@@ -190,6 +211,16 @@ test "fitted: a font that says no height has its letters' tops, and one without 
     try testing.expectEqual(@as(u8, 12), pixel(&glyph, 0, 0));
     try testing.expectEqual(@as(u8, 15), pixel(&glyph, 0, 9));
     tb.CloseOutline(bare);
+
+    // Of Latin letters it is hinted: the top on a row, as FreeType has it.
+    var bare_latin: File = .{};
+    lettered(&bare_latin, 'A', 'C', &.{});
+    const hinted = tb.OpenOutline(&bare_latin.bytes, bare_latin.len, null) orelse return error.NotRead;
+    const whole = try render(tb, hinted, 1, 14);
+    try testing.expectEqual(@as(i16, 1), whole.top);
+    try testing.expectEqual(@as(u16, 10), whole.rows);
+    try testing.expectEqual(@as(u8, 15), pixel(&whole, 0, 0));
+    tb.CloseOutline(hinted);
 
     try rig.down();
 }
@@ -268,15 +299,22 @@ test "fitted: an outline opened plain is rendered as it is drawn" {
     try rig.down();
 }
 
+/// The rows of a hinted font's `H` and `x` from 8 rows to 40, as
+/// FreeType's light autofitter (2.15) renders them at the same scale:
+/// the sizes' units by `FT_Request_Size`'s scales, `FT_LOAD_TARGET_LIGHT`
+/// and `FT_LOAD_FORCE_AUTOHINT`.
+const Hinted = struct { capital: [33]u8, small: [33]u8 };
+
 /// The capitals and the small letters of a fetched font stand on whole
 /// rows from 8 rows to 40: an `H` and an `x` whose tops are the font's
 /// cap height and x height have their ink from that many rows above the
-/// baseline down to it, and the `H`'s upright stems are covered in
-/// their first and last rows as in the rows next to them. A letter
-/// whose top is not the height the font says is passed over; `exact`
-/// says how many of the two are looked at. An advance is what the
-/// plain outline's is.
-fn expectStanding(expected: *const reference.Font, exact: u32) !void {
+/// baseline down to it - the nearest row to the height, or for a font
+/// hinted (`hinted`) FreeType's rows -, and the `H`'s upright stems are
+/// covered in their first and last rows as in the rows next to them. A
+/// letter whose top is not the height the font says is passed over;
+/// `exact` says how many of the two are looked at. An advance is what
+/// the plain outline's is.
+fn expectStanding(expected: *const reference.Font, exact: u32, hinted: ?*const Hinted) !void {
     const file = try reference.read(expected);
     defer testing.allocator.free(file);
     var rig = try built.Rig.up();
@@ -298,8 +336,8 @@ fn expectStanding(expected: *const reference.Font, exact: u32) !void {
     while (rows <= 40) : (rows += 1) {
         var looked_at: u32 = 0;
         const baseline = nearest(metrics.ascender, rows, line);
-        const x_rows = @max(nearest(metrics.x_height, rows, line), 1);
-        const cap_rows = @max(nearest(metrics.cap_height, rows, line), x_rows + 1);
+        const x_rows = if (hinted) |h| h.small[rows - 8] else @max(nearest(metrics.x_height, rows, line), 1);
+        const cap_rows = if (hinted) |h| h.capital[rows - 8] else @max(nearest(metrics.cap_height, rows, line), x_rows + 1);
         for ([_]struct { letter: u32, height: i32, rows: i32 }{
             .{ .letter = 'H', .height = metrics.cap_height, .rows = cap_rows },
             .{ .letter = 'x', .height = metrics.x_height, .rows = x_rows },
@@ -334,15 +372,21 @@ fn expectStanding(expected: *const reference.Font, exact: u32) !void {
     try rig.down();
 }
 
-test "fitted: go/Go-Regular.ttf stands on whole rows" {
-    try expectStanding(reference.go_regular, 2);
+test "fitted: go/Go-Regular.ttf stands on whole rows, FreeType's" {
+    try expectStanding(reference.go_regular, 2, &.{
+        .capital = .{ 5, 5, 7, 7, 8, 8, 9, 9, 11, 11, 12, 12, 13, 13, 13, 15, 15, 16, 16, 17, 17, 19, 19, 20, 20, 21, 21, 23, 23, 23, 24, 24, 25 },
+        .small = .{ 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 10, 11, 11, 12, 12, 13, 13, 14, 14, 15, 15, 16, 16, 17, 17, 17, 18, 18, 19 },
+    });
 }
 
-test "fitted: liberation/LiberationSans-Regular.ttf stands on whole rows" {
-    try expectStanding(reference.liberation_sans_regular, 2);
+test "fitted: liberation/LiberationSans-Regular.ttf stands on whole rows, FreeType's" {
+    try expectStanding(reference.liberation_sans_regular, 2, &.{
+        .capital = .{ 5, 5, 6, 6, 8, 8, 9, 9, 10, 10, 12, 12, 13, 13, 14, 14, 15, 15, 17, 17, 18, 18, 19, 19, 20, 20, 22, 22, 22, 23, 23, 24, 24 },
+        .small = .{ 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 14, 14, 15, 15, 16, 16, 17, 17, 17, 18, 18, 19, 19 },
+    });
 }
 
 test "fitted: source-sans/SourceSans3-Regular.otf, of cubic curves, stands on whole rows" {
     // Its `H` ends 4 units under the cap height it says.
-    try expectStanding(reference.source_sans_3_regular, 1);
+    try expectStanding(reference.source_sans_3_regular, 1, null);
 }

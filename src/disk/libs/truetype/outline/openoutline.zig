@@ -10,6 +10,8 @@ const _base = @import("../truetype_base.zig");
 const TrueTypeBase = _base.TrueTypeBase;
 const _outline = @import("_outline.zig");
 const _colr = @import("../colour/_colr.zig");
+const _render = @import("../render/_render.zig");
+const _autohint = @import("../render/_autohint.zig");
 
 /// A font of a TrueType or OpenType file, opened for rendering.
 ///
@@ -200,6 +202,7 @@ pub fn OpenOutline(tb: *TrueTypeBase, file: [*]const u8, size: u32, tags: ?[*]co
         return null;
     }
     font.plain = tb.utility_base.GetTagData(truetype.TTA_Plain, 0, tags) != 0;
+    hintInit(tb, font);
     font.palette = _colr.paletteOf(font, tb.utility_base.GetTagData(truetype.TTA_Palette, 0, tags));
     if (colours) |given| {
         const kept: [*]truetype.PaletteColour = @ptrCast(@alignCast(@as([*]u8, @ptrCast(memory)) + @sizeOf(_outline.Font)));
@@ -218,3 +221,30 @@ pub fn OpenOutline(tb: *TrueTypeBase, file: [*]const u8, size: u32, tags: ?[*]co
     }
     return @ptrCast(font);
 }
+
+/// The font's hinting found (`render/_autohint.zig`), in room of its own
+/// given back - as much as the glyph it is found from needs; the
+/// glyphs' scripts in memory kept with the outline.
+fn hintInit(tb: *TrueTypeBase, font: *_outline.Font) void {
+    if (!_autohint.hintable(font)) return;
+    const sys = tb.sys_base;
+    var work = _render.Work.init(sys, font) orelse return;
+    defer work.deinit(sys);
+    var lent = Lent{ .sys = sys, .work = &work };
+    const coverage_bytes = _autohint.coverageBytes(font.glyph_count);
+    const coverage: ?[*]u8 = @ptrCast(sys.AllocVec(@intCast(coverage_bytes), exec.MEMF_ANY));
+    _autohint.init(font, &work.contours, .{ .context = &lent, .get = &Lent.get }, if (coverage) |c| c[0..coverage_bytes] else null);
+    if (coverage) |c| if (font.hint.coverage == null) sys.FreeVec(c);
+}
+
+/// The room a glyph is hinted in while the font's hinting is found: the
+/// work's (`Work.hintRoom`).
+const Lent = struct {
+    sys: *sdk.interface.exec.ExecBase,
+    work: *_render.Work,
+
+    fn get(context: *anyopaque, bytes: usize) ?[]u8 {
+        const lent: *Lent = @ptrCast(@alignCast(context));
+        return lent.work.hintRoom(lent.sys, bytes);
+    }
+};

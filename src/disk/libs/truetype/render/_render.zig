@@ -37,6 +37,7 @@ const _picture = @import("_picture.zig");
 const _outline = @import("../outline/_outline.zig");
 const _strike = @import("../outline/_strike.zig");
 const _variation = @import("../outline/_variation.zig");
+const _autohint = @import("_autohint.zig");
 const Font = _outline.Font;
 const Point = _outline.Point;
 const ExecBase = sdk.interface.exec.ExecBase;
@@ -63,6 +64,10 @@ pub const Rendered = struct {
 pub const Work = struct {
     contours: _outline.Contours,
     memory: ?*anyopaque,
+    /// The room a glyph is hinted in (`_autohint.roomOf`), made as large
+    /// as the largest glyph hinted so far needs.
+    hint_memory: ?*anyopaque = null,
+    hint_bytes: usize = 0,
 
     /// Room for the largest glyph `font` says it has, and no less than a
     /// font that does not say is read with.
@@ -106,6 +111,21 @@ pub const Work = struct {
 
     pub fn deinit(work: *Work, sys: *ExecBase) void {
         sys.FreeVec(work.memory);
+        if (work.hint_memory) |m| sys.FreeVec(m);
+    }
+
+    /// At least `bytes` of room to hint in; null without memory.
+    pub fn hintRoom(work: *Work, sys: *ExecBase, bytes: usize) ?[]u8 {
+        if (work.hint_bytes < bytes) {
+            if (work.hint_memory) |m| sys.FreeVec(m);
+            work.hint_memory = null;
+            work.hint_bytes = 0;
+            const grown = @max(bytes, 4096);
+            work.hint_memory = sys.AllocVec(@intCast(grown), exec.MEMF_ANY) orelse return null;
+            work.hint_bytes = grown;
+        }
+        const base: [*]u8 = @ptrCast(work.hint_memory.?);
+        return base[0..work.hint_bytes];
     }
 };
 
@@ -134,6 +154,10 @@ pub const Scale = struct {
     /// How far a glyph's outline may lie from its origin and from the top
     /// of its line, in pixels, any way: `reachOf` the line's height.
     reach: f32,
+    /// Its heights hinted as FreeType's light autofitter hints them
+    /// (`_autohint.zig`): a Latin glyph's points in place of the fitted
+    /// heights.
+    hint: _autohint.Sized = .{},
 
     fn of(scale: Scale, p: Point) P {
         return .{ .x = p.x * scale.factor, .y = scale.baseline - scale.above(p.y) };
@@ -213,6 +237,14 @@ pub fn scaleOf(font: *const Font, size: u32) ?Scale {
         };
     }
     if (font.plain) return scale;
+    if (font.hint.on) {
+        const y_scale: i64 = if (size & sdk.truetype.TTSIZE_EM != 0) blk: {
+            const em: i64 = size & ~sdk.truetype.TTSIZE_EM;
+            const upem: i64 = font.units_per_em;
+            break :blk @divTrunc((em << 16) + @divTrunc(upem, 2), upem);
+        } else @intFromFloat(@round(@as(f64, scale.factor) * 64.0 * 65536.0));
+        scale.hint = _autohint.size(&font.hint, y_scale);
+    }
     const factor = scale.factor;
     var below = Fitted{};
     for ([2]i32{ font.fit_x_height, font.fit_cap_height }) |height| {
@@ -261,7 +293,7 @@ pub fn advanceOf(font: *const Font, glyph: u32, scale: Scale) i32 {
 
 /// `glyph` of `font` rendered at `scale`; null only without memory.
 pub fn renderGlyph(sys: *ExecBase, font: *const Font, glyph: u32, scale: Scale, work: *Work) ?Rendered {
-    var out = Rendered{ .advance = advanceOf(font, glyph, scale) };
+    const out = Rendered{ .advance = advanceOf(font, glyph, scale) };
     if (_outline.hasPictures(font)) return _picture.render(sys, font, glyph, scale, out);
     const c = &work.contours;
     c.point_count = 0;
@@ -276,7 +308,26 @@ pub fn renderGlyph(sys: *ExecBase, font: *const Font, glyph: u32, scale: Scale, 
         if (!_outline.contours(font, glyph, c, identity, 0)) return out;
     }
     if (c.point_count == 0) return out;
+    return renderContours(sys, hinted(sys, font, glyph, scale, work) orelse return null, work, out);
+}
 
+/// The scale `glyph`'s points in `work` are drawn at: hinted
+/// (`_autohint.hint`), its heights then the points' own, or fitted as
+/// `scale` fits them. Null without memory to hint in.
+fn hinted(sys: *ExecBase, font: *const Font, glyph: u32, scale: Scale, work: *Work) ?Scale {
+    if (!_autohint.hints(&font.hint, &scale.hint, glyph)) return scale;
+    const c = &work.contours;
+    const room = work.hintRoom(sys, _autohint.roomOf(c.point_count, c.end_count)) orelse return null;
+    if (!_autohint.hint(&font.hint, &scale.hint, glyph, c, scale.factor, room)) return scale;
+    var plain = scale;
+    plain.fitted_count = 0;
+    return plain;
+}
+
+/// The contours read into `work` filled at `scale`.
+fn renderContours(sys: *ExecBase, scale: Scale, work: *Work, rendered: Rendered) ?Rendered {
+    var out = rendered;
+    const c = &work.contours;
     var min_x: f32 = 1e30;
     var min_y: f32 = 1e30;
     var max_x: f32 = -1e30;

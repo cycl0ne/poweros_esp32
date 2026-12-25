@@ -97,3 +97,23 @@ This Font Software is licensed under the SIL Open Font License,
 Version 1.1. This license is copied in FONTS:armenian.licence, and is
 also available with a FAQ at: https://scripts.sil.org/OFL
 ```
+
+## FreeType's autofitter
+
+`src/disk/libs/truetype/render/_autohint.zig` is a port of the vertical
+half of FreeType 2.15's Latin autofitter (`src/autofit/aflatin.c`,
+`afhints.c`, `afglobal.c` and the script ranges of `afranges.c`) and of
+the fixed-point arithmetic it uses (`src/base/ftcalc.c`): the
+light hinting Chrome's text has on Linux, which truetype.library gives
+a TrueType font's Latin glyphs. It is under the FreeType Project
+License.
+
+```
+Portions of this software are copyright © 1996-2025 The FreeType
+Project (www.freetype.org).  All rights reserved.
+
+FreeType 2 is distributed under the FreeType Project License (FTL),
+docs/FTL.TXT in its sources: use, modification and redistribution are
+permitted provided that the credit above is given in the
+documentation of products using it.
+```

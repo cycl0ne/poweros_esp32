@@ -236,12 +236,13 @@ test "RenderGlyph: a height of nothing or too tall, a glyph the font lacks and a
     var both = imageOf(4096);
     try testing.expectEqual(truetype.TRUETYPEERR_ROWS, tb.RenderGlyph(outline, 4, 0, &both));
     try expectNothing(&both);
-    // The tallest line there is: the square is 2048 by 2868 pixels, which
-    // the room here does not hold.
+    // The tallest line there is: the square is 2048 by 2867 pixels, its
+    // top hinted onto a row as FreeType puts it, which the room here does
+    // not hold.
     var tall = imageOf(4096);
     try testing.expectEqual(truetype.TRUETYPEERR_ROOM, tb.RenderGlyph(outline, 1, 4096, &tall));
-    try testing.expectEqual(fontimage.Glyph{ .width = 2048, .rows = 2868, .top = 409, .left = 0, .advance = 2458, .pitch = 1024 }, tall.glyph);
-    try testing.expectEqual(@as(u32, 1024 * 2868), tall.size);
+    try testing.expectEqual(fontimage.Glyph{ .width = 2048, .rows = 2867, .top = 410, .left = 0, .advance = 2458, .pitch = 1024 }, tall.glyph);
+    try testing.expectEqual(@as(u32, 1024 * 2867), tall.size);
     try expectUntouched(0);
     tb.CloseOutline(outline);
 

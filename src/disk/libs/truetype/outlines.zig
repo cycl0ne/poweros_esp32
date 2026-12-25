@@ -20,3 +20,4 @@ pub const picture = @import("colour/glyphpicture.zig");
 pub const document = @import("colour/glyphdocument.zig");
 pub const strike = @import("outline/_strike.zig");
 pub const render = @import("render/_render.zig");
+pub const autohint = @import("render/_autohint.zig");
