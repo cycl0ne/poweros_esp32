@@ -263,11 +263,21 @@ fn stopPosition(b: *Builder, s: Source, kind: css.GradientKind, m: Match) Error!
         const env = b.environment();
         var scratch: calc.Tree = .{};
         defer scratch.deinit(b.context.memory);
+        // A percentage alone stays one; one mixed with angles is of the
+        // turn, 360deg (since 1.46).
         const root = calc.simplify(&s.store.tree, m.payload, &scratch, b.context.memory, .{ .environment = &env }) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.Complex => return .{},
         };
-        const v = calc.numeric(&scratch, root) orelse return .{};
+        const v = calc.numeric(&scratch, root) orelse whole: {
+            scratch.deinit(b.context.memory);
+            scratch = .{};
+            const again = calc.simplify(&s.store.tree, m.payload, &scratch, b.context.memory, .{ .environment = &env, .basis = 360, .hint = .angle }) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.Complex => return .{},
+            };
+            break :whole calc.numeric(&scratch, again) orelse return .{};
+        };
         if (v.unit == .percent) return .{ .percent = @floatCast(v.number), .kind = .percentage };
         return .{ .px = @floatCast(v.number), .kind = .length };
     }

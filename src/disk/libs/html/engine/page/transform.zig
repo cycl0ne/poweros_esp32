@@ -449,7 +449,8 @@ const reach_back = 256;
 /// The places in `text` - a box's text, put in the block after
 /// `before`, what the block holds so far - of the characters
 /// `capitalize` puts in title case: the first letter or number of each
-/// word, where it is no capital. Appended to `marks`, in order.
+/// word, where it is not in title case already (`titled`). Appended to
+/// `marks`, in order.
 pub fn capitals(m: Memory, unicode_base: *UnicodeBase, before: []const u8, text: []const u8, marks: *List(u32)) Error!void {
     // The word the text begins in, from the last space before it.
     var from = before.len;
@@ -471,12 +472,24 @@ pub fn capitals(m: Memory, unicode_base: *UnicodeBase, before: []const u8, text:
         while (at < end) {
             const char = utf8.read(joined[at..end]).char;
             if (isLetterUnit(unicode_base, char)) {
-                if (at >= tail.len and unicode_base.CharClass(char) != .upper) try marks.append(m, @intCast(at - tail.len));
+                if (at >= tail.len and !titled(unicode_base, char)) try marks.append(m, @intCast(at - tail.len));
                 break;
             }
             at = unicode_base.ClusterEnd(joined.ptr, end, at);
         }
     }
+}
+
+/// Whether `char` is in title case already: a capital or title case
+/// letter that is its own title case - not `Ǆ`, whose is `ǅ`, as Chrome
+/// 159 capitalizes it (since 1.76).
+fn titled(unicode_base: *UnicodeBase, char: u32) bool {
+    switch (unicode_base.CharClass(char)) {
+        .upper, .title => {},
+        else => return false,
+    }
+    var into: [3]u32 = undefined;
+    return unicode_base.FullCase(char, unicode.UNICODE_TITLE, &into) == 1 and into[0] == char;
 }
 
 /// Whether a cluster that begins with `char` is a typographic letter

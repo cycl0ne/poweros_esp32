@@ -858,7 +858,7 @@ pub fn cutColumn(p: *Painter, block: *const Box, st: *const css.Style, ls: *cons
         a.x = alongOf(g, high, up);
         a.width = g.height;
     }
-    return p.cutLine(block, st, ls, seen, null, mark, overflows, rtl, column);
+    return p.cutLine(block, st, ls, seen, null, mark, overflows, rtl, column, 0);
 }
 
 /// The mark a line set down a column is cut for (`cutColumn`), from
@@ -1019,9 +1019,9 @@ pub fn lines(p: *Painter, block: *const Box, x: i32, y: i32, only: ?u32) Error!v
         // The mark in the line's style: `::first-line`'s on the first.
         const line_style = if (line_index == 0 and frags.len > 0 and frags[0].first_line) block.line orelse block.style else block.style;
         if ((line_index + 1 == shown and block.clamp_lines != std.math.maxInt(u32)) or line_index + 1 == block.clamp_mark) {
-            if (block.clamp_ellipsis) |mark| cut = try p.cutLine(block, line_style, ls, frags, breakEnding(ls, line_index), mark, false, ln.rtl, null);
+            if (block.clamp_ellipsis) |mark| cut = try p.cutLine(block, line_style, ls, frags, breakEnding(ls, line_index), mark, false, ln.rtl, null, ln.end_inset);
         } else if (overflow_mark) |mark| {
-            cut = try p.cutLine(block, line_style, ls, frags, null, mark, true, ln.rtl, null);
+            cut = try p.cutLine(block, line_style, ls, frags, null, mark, true, ln.rtl, null, ln.end_inset);
         }
         // `::first-line`'s opacity: the line laid down as one.
         const faded = only == null and line_index == 0 and frags.len > 0 and frags[0].first_line and block.line != null and
@@ -1219,19 +1219,22 @@ pub fn lineMark(p: *Painter, c: Cut, block: *const Box, line_style: *const css.S
 /// boxes ended before it, with their end margins -, else the text or
 /// atomic box reaching furthest, an inline box's end padding,
 /// border and margin after that under the mark.
-pub fn cutLine(p: *Painter, block: *const Box, st: *const css.Style, ls: *const box_mod.Lines, frags: []const box_mod.Fragment, ending: ?*const Box, mark: []const u8, overflows: bool, rtl: bool, column: ?seam.Orientation) Error!?Cut {
-    return cutIn(p.layout, block, st, ls, frags, ending, mark, overflows, rtl, column);
+pub fn cutLine(p: *Painter, block: *const Box, st: *const css.Style, ls: *const box_mod.Lines, frags: []const box_mod.Fragment, ending: ?*const Box, mark: []const u8, overflows: bool, rtl: bool, column: ?seam.Orientation, inset: i32) Error!?Cut {
+    return cutIn(p.layout, block, st, ls, frags, ending, mark, overflows, rtl, column, inset);
 }
 
 /// `cutLine` measured in `layout`'s fonts, for `endMark` as well
 /// (since 1.56): with the fragment the mark is put after - the one
 /// shown furthest towards the line's end -, or whether it follows
 /// the `<br>` the line ends with.
-pub fn cutIn(layout: *flow.Layout, block: *const Box, st: *const css.Style, ls: *const box_mod.Lines, frags: []const box_mod.Fragment, ending: ?*const Box, mark: []const u8, overflows: bool, rtl: bool, column: ?seam.Orientation) Error!?Cut {
+pub fn cutIn(layout: *flow.Layout, block: *const Box, st: *const css.Style, ls: *const box_mod.Lines, frags: []const box_mod.Fragment, ending: ?*const Box, mark: []const u8, overflows: bool, rtl: bool, column: ?seam.Orientation, inset: i32) Error!?Cut {
     const face = try layout.face(st.font);
     const spacing = spacingOf(layout, st);
     const mark_width = layout.fonts.lengthIn(face.font, mark, spacing, column, false);
-    const edge = if (column != null) block.contentHeight() else block.contentWidth();
+    // Short of the floats beside the line at its end, as Blink's
+    // `NGLineTruncator` cuts a line at its available width (`inset`,
+    // `Line.end_inset`, since 1.76).
+    const edge = (if (column != null) block.contentHeight() else block.contentWidth()) -| (if (rtl) 0 else inset);
     const far = std.math.maxInt(i32) / 4;
     // Its lines moved right by as far as they reach left past its
     // scrollport, for it to be scrolled back to (`Scroll.lead`,
@@ -1525,7 +1528,11 @@ pub fn fitTail(fonts: seam.Fonts, font: *anyopaque, text: []const u8, spacing: s
 /// The mark `text-overflow` ends a line that reaches past the end edge
 /// of `block` with: its own where it cuts off what it holds along its
 /// lines, or its parent's for an anonymous block (as Blink has it);
-/// null for none - `clip`.
+/// null for none - `clip`. A string's runs of line breaks - line feeds,
+/// carriage returns, form feeds, line tabulations, next lines and line
+/// and paragraph separators - are each one space, as Chrome shows them
+/// (since 1.76): as the block's lines were laid out with it, after
+/// their text (`line.overflowString`).
 pub fn textOverflowOf(block: *const Box) ?[]const u8 {
     const owner = if (block.flags.anonymous) (block.parent orelse return null) else block;
     // A block container's: not a flex or a grid container's, whose
@@ -1549,7 +1556,10 @@ pub fn textOverflowOf(block: *const Box) ?[]const u8 {
     return switch (end.kind) {
         .clip => null,
         .ellipsis => flow.ellipsis,
-        .string => if (end.string) |s| std.mem.span(s) else null,
+        .string => if (end.string) |s| marked: {
+            const ls = block.lines orelse break :marked std.mem.span(s);
+            break :marked if (ls.mark[1] > ls.mark[0]) ls.text[ls.mark[0]..ls.mark[1]] else std.mem.span(s);
+        } else null,
     };
 }
 
@@ -1584,7 +1594,7 @@ pub fn endMark(layout: *flow.Layout, block: *const Box, index: usize) Error!?End
     const frags = ls.fragments[ln.first..][0..ln.count];
     const line_style = if (index == 0 and frags.len > 0 and frags[0].first_line) block.line orelse block.style else block.style;
     const ending = if (clamped) breakEnding(ls, index) else null;
-    const cut = (try Painter.cutIn(layout, block, line_style, ls, frags, ending, mark, !clamped, ln.rtl, null)) orelse return null;
+    const cut = (try Painter.cutIn(layout, block, line_style, ls, frags, ending, mark, !clamped, ln.rtl, null, ln.end_inset)) orelse return null;
     const m = cut.face.metrics;
     var after: ?*const Box = if (cut.after_break) ending else null;
     if (cut.after) |i| after = ls.items[frags[i].item].box;

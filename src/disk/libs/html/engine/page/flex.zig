@@ -478,8 +478,18 @@ fn sizeItem(f: *Flex, it: *Item) Error!void {
         const keyed = !axes.horizontal and !frame_mod.crossing(l, c) and (flow.needsSizes(least_prop) or flow.needsSizes(most_prop));
         const content: ?Sizes = if (keyed) try widths(f, it) else null;
         const room = f.width -| it.margin_cross[0] -| it.margin_cross[1];
-        it.least_cross = (if (content != null and flow.needsSizes(least_prop)) flow.specified(l, c, least_prop, f.crossBasis(), it.bp_cross, content, room) else flow.specifiedSize(l, c, least_prop, f.crossBasis(), it.bp_cross)) orelse 0;
-        it.most_cross = @max(it.least_cross, (if (content != null and flow.needsSizes(most_prop)) flow.specified(l, c, most_prop, f.crossBasis(), it.bp_cross, content, room) else flow.specifiedSize(l, c, most_prop, f.crossBasis(), it.bp_cross)) orelse infinite);
+        // A least or greatest size across of `stretch`: the container's
+        // size across less its margins where that is known, as Chrome
+        // 159 holds it in (keyword-sizes-on-flex-item-*; since
+        // html.library 1.76).
+        // A row of no height known: its greatest height's, as Chrome
+        // 159 holds `min-height: stretch` in a row of `max-height:
+        // 100px` (keyword-sizes-on-flex-item-001, its indefinite
+        // stretch).
+        const known_cross: ?i32 = f.crossSize() orelse if (axes.horizontal) f.most else null;
+        const fill: ?i32 = if (known_cross) |o| @max(0, o -| it.margin_cross[0] -| it.margin_cross[1] -| it.bp_cross) else null;
+        it.least_cross = if (least_prop.kind == .stretch) fill orelse 0 else (if (content != null and flow.needsSizes(least_prop)) flow.specified(l, c, least_prop, f.crossBasis(), it.bp_cross, content, room) else flow.specifiedSize(l, c, least_prop, f.crossBasis(), it.bp_cross)) orelse 0;
+        it.most_cross = @max(it.least_cross, if (most_prop.kind == .stretch) fill orelse infinite else (if (content != null and flow.needsSizes(most_prop)) flow.specified(l, c, most_prop, f.crossBasis(), it.bp_cross, content, room) else flow.specifiedSize(l, c, most_prop, f.crossBasis(), it.bp_cross)) orelse infinite);
         it.cross_auto = cross_prop.kind == .auto;
         it.cross_stretch = cross_prop.kind == .stretch;
     }
@@ -521,16 +531,23 @@ fn sizeItem(f: *Flex, it: *Item) Error!void {
     if (!anonymous) {
         const least_prop = if (axes.horizontal) b.min_width else b.min_height;
         const most_prop = if (axes.horizontal) b.max_width else b.max_height;
-        if (flow.needsSizes(most_prop)) {
-            it.most = flow.specified(l, c, most_prop, mainBasisOf(f, it), it.bp_main, try mainSizes(f, it, measured), f.mainSize() orelse infinite) orelse infinite;
+        // `stretch`: the container's main size less its margins where
+        // that is known (since html.library 1.76).
+        const fill: ?i32 = if (f.mainSize()) |o| @max(0, o -| it.margin_main[0] -| it.margin_main[1] -| it.bp_main) else null;
+        if (most_prop.kind == .stretch) {
+            it.most = fill orelse infinite;
+        } else if (flow.needsSizes(most_prop)) {
+            it.most = flow.specified(l, c, most_prop, mainBasisOf(f, it), it.bp_main, try mainSizes(f, it, measured), fitRoom(f, it)) orelse infinite;
         } else {
             it.most = flow.specifiedSize(l, c, most_prop, mainBasisOf(f, it), it.bp_main) orelse infinite;
         }
-        if (least_prop.kind == .auto) {
+        if (least_prop.kind == .stretch) {
+            it.least = fill orelse 0;
+        } else if (least_prop.kind == .auto) {
             // None in a `-webkit-box` (1.55).
             it.least = if (f.box.style.layout.webkit_box) 0 else try automaticLeast(f, it, main_prop, measured);
         } else if (flow.needsSizes(least_prop)) {
-            it.least = flow.specified(l, c, least_prop, mainBasisOf(f, it), it.bp_main, try mainSizes(f, it, measured), f.mainSize() orelse infinite) orelse 0;
+            it.least = flow.specified(l, c, least_prop, mainBasisOf(f, it), it.bp_main, try mainSizes(f, it, measured), fitRoom(f, it)) orelse 0;
         } else {
             it.least = flow.specifiedSize(l, c, least_prop, mainBasisOf(f, it), it.bp_main) orelse 0;
         }
@@ -642,8 +659,38 @@ fn alongOf(f: *Flex, it: *Item) Error!Sizes {
 
 /// How high an item's content is laid out as wide as it is to be.
 fn measureHeight(f: *Flex, it: *Item) Error!i32 {
+    const l = f.l;
+    // Measured already in this width and measure (`Layout.flex_heights`):
+    // not laid out again.
+    const crossing_row = f.axes.horizontal and f.balance != null and frame_mod.crossing(l, it.box);
+    const key = flow.Layout.FlexHeight{
+        .width = it.cross +| it.bp_cross,
+        .percent_basis = f.width,
+        .percent_height = if (crossing_row) shared(f, f.percent_height) else f.percent_height,
+        .measure = l.measure,
+        .crossing = l.crossing,
+        .set = true,
+    };
+    var kept: [2]flow.Layout.FlexHeight = if (l.flex_heights.get(it.box)) |last| last.* else @splat(.{});
+    for (kept) |k| {
+        if (k.same(key)) return k.height;
+    }
     try layOutItem(f, it, it.cross +| it.bp_cross, null, false, true);
-    return @max(0, it.box.height -| it.bp_main -| it.captions);
+    const height = @max(0, it.box.height -| it.bp_main -| it.captions);
+    var made = key;
+    made.height = height;
+    kept[1] = kept[0];
+    kept[0] = made;
+    try l.flex_heights.put(l.memory, it.box, kept);
+    return height;
+}
+
+/// The room `fit-content` fills along the main axis: the flex
+/// container's main size less the item's margins (CSS Sizing 3's 5.2),
+/// as Chrome 159 fills it (keyword-sizes-on-flex-item-*; since
+/// html.library 1.76).
+fn fitRoom(f: *Flex, it: *const Item) i32 {
+    return (f.mainSize() orelse infinite) -| it.margin_main[0] -| it.margin_main[1];
 }
 
 /// What an item's content asks along the main axis, for a `flex-basis`
@@ -664,11 +711,11 @@ fn contentMain(f: *Flex, it: *Item, basis: css.Size) Error!i32 {
         // high before it flexes).
         if (!frame_mod.crossing(f.l, c)) return measureHeight(f, it);
         const s = try alongOf(f, it);
-        if (flow.needsSizes(basis)) return flow.specified(f.l, c, basis, f.mainBasis(), it.bp_main, s, f.mainSize() orelse infinite) orelse s.max;
+        if (flow.needsSizes(basis)) return flow.specified(f.l, c, basis, f.mainBasis(), it.bp_main, s, fitRoom(f, it)) orelse s.max;
         return s.max;
     }
     const s = try widths(f, it);
-    if (flow.needsSizes(basis)) return flow.specified(f.l, c, basis, f.width, it.bp_main, s, f.width) orelse s.max;
+    if (flow.needsSizes(basis)) return flow.specified(f.l, c, basis, f.width, it.bp_main, s, f.width -| it.margin_main[0] -| it.margin_main[1]) orelse s.max;
     if (f.box.style.layout.webkit_box and basis.kind == .auto) {
         const room = @max(0, f.width -| it.margin_main[0] -| it.margin_main[1] -| it.bp_main);
         return @min(s.max, @max(s.min, room));
@@ -774,6 +821,12 @@ fn automaticLeast(f: *Flex, it: *Item, main_prop: css.Size, measured: ?i32) Erro
     }
     content = @min(content, it.most);
     if (flow.specifiedSize(f.l, c, main_prop, mainBasisOf(f, it), it.bp_main)) |given| content = @min(content, given);
+    // A `stretch` size is its specified size suggestion too: the
+    // container's main size less its margins, where that is known
+    // (keyword-sizes-on-flex-item-001; since html.library 1.76).
+    if (main_prop.kind == .stretch) {
+        if (f.mainSize()) |room| content = @min(content, @max(0, room -| it.margin_main[0] -| it.margin_main[1] -| it.bp_main));
+    }
     return @max(0, content);
 }
 
@@ -1237,6 +1290,17 @@ fn crossSizes(f: *Flex) Error!void {
                 } else {
                     try layOutItem(f, it, it.target +| it.bp_main, null, false, false);
                     it.cross = @max(0, c.height -| it.bp_cross);
+                    // A least or greatest height of `stretch` its layout
+                    // knew not, in a row of no height known: held in by
+                    // it again (`fill`).
+                    const b = c.style.box;
+                    if (f.crossSize() == null and (b.min_height.kind == .stretch or b.max_height.kind == .stretch)) {
+                        const held_cross = it.clampCross(it.cross);
+                        if (held_cross != it.cross) {
+                            it.cross = held_cross;
+                            try layOutItem(f, it, it.target +| it.bp_main, held_cross, true, false);
+                        }
+                    }
                 }
             } else {
                 // A picture, or a box with a ratio, as wide as that makes

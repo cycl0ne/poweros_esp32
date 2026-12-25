@@ -23,11 +23,12 @@
 //! **Primitives**: `feBlend`, `feColorMatrix`, `feComponentTransfer`,
 //! `feComposite`, `feConvolveMatrix`, `feDisplacementMap`,
 //! `feDropShadow`, `feFlood`, `feGaussianBlur`, `feMerge`,
-//! `feMorphology`, `feOffset`, `feTile` and `feTurbulence`, each in
+//! `feMorphology`, `feOffset`, `feTile`, `feTurbulence` and the
+//! lightings (since 1.76), each in
 //! linear light unless `color-interpolation-filters` says sRGB; their
 //! `flood-color` and `flood-opacity` as the cascade computed them where
 //! the element was styled (`Styles`), else as its attributes say. A
-//! filter that holds another - `feImage`, a lighting -, more than
+//! filter that holds another - `feImage` -, more than
 //! `fx.most_primitives`, or that takes its primitives from another by
 //! its `href`, is not taken (`takes`): svg.datatype draws it in each
 //! slice of the graphics, and the foreignObject's content is drawn
@@ -229,9 +230,10 @@ pub fn lastNamed(ids: ?*Ids, top: *const Node, list: []const css.Filter) ?*const
 }
 
 const primitives_made = [_][]const u8{
-    "feBlend",           "feColorMatrix", "feComponentTransfer", "feComposite",    "feConvolveMatrix",
-    "feDisplacementMap", "feDropShadow",  "feFlood",             "feGaussianBlur", "feMerge",
-    "feMorphology",      "feOffset",      "feTile",              "feTurbulence",
+    "feBlend",            "feColorMatrix", "feComponentTransfer", "feComposite",    "feConvolveMatrix",
+    "feDisplacementMap",  "feDropShadow",  "feFlood",             "feGaussianBlur", "feMerge",
+    "feMorphology",       "feOffset",      "feTile",              "feTurbulence",   "feDiffuseLighting",
+    "feSpecularLighting",
 };
 
 fn supported(name: []const u8) bool {
@@ -262,14 +264,17 @@ pub fn build(memory: Memory, store: *fx_mod.Store, filter: *const Node, element:
     };
     const names = [4][]const u8{ "x", "y", "width", "height" };
     const start: u32 = @intCast(store.primitives.len);
+    const em = emOf(filter, element.styles);
     for (names, defaults, 0..) |name, default, i| {
-        const given = (if (tree.attributeValue(filter, name)) |t| svg_space.lengthOf(t) else null) orelse default;
+        // An em of the filter's font size, a `calc()` of lengths and
+        // percentages too (since 1.76), as Chrome 159 takes them.
+        const side = (if (tree.attributeValue(filter, name)) |t| sideOf(t, em) else null) orelse Side{ .percent = default.value };
         region[i] = if (box_units) blk: {
             // Of a box not known here - a group's -: as far as the layer
             // reaches, the region cut by the coverage (`SvgGroup`).
             const box = element.box orelse break :blk unbounded[i];
-            break :blk inBox(given, box, i);
-        } else given.resolve(if (i % 2 == 0) .x else .y, element.viewport, 16);
+            break :blk inBox(.{ .value = side.px + side.percent / 100, .unit = .px }, box, i);
+        } else side.px + side.percent * element.viewport[i % 2] / 100;
     }
     if (!(region[2] > 0) or !(region[3] > 0)) return nothing(memory, store, start);
     const pixels = through(element.space, region);
@@ -283,7 +288,7 @@ pub fn build(memory: Memory, store: *fx_mod.Store, filter: *const Node, element:
         .primitive_box = primitive_box,
         .scale = if (primitive_box) (if (element.box) |box| .{ box[2], box[3] } else .{ 0, 0 }) else .{ 1, 1 },
         .stretch = stretchOf(element.space),
-        .linear = colourSpaceOf(filter, element.styles, element.rendered),
+        .linear = colourSpaceOf(filter, element.styles, inheritedSpace(filter, element.styles, element.rendered)),
     };
     var at = filter.first;
     while (at) |n| : (at = n.next) {
@@ -311,6 +316,46 @@ pub fn build(memory: Memory, store: *fx_mod.Store, filter: *const Node, element:
     out.graph = .{ start, b.count };
     out.tainted = b.count != 0 and b.tainted[b.count - 1];
     return out;
+}
+
+/// A side of a filter's region as given: so many user units and so
+/// many percent.
+const Side = struct { px: f32 = 0, percent: f32 = 0 };
+
+/// A side of a filter's region (`Side`): a length - an em `em` user
+/// units -, a percentage, or a `calc()` that adds and takes away such;
+/// null for another value.
+fn sideOf(text: []const u8, em: f32) ?Side {
+    const t = mem.trim(u8, text, space_characters);
+    if (t.len > 6 and std.ascii.startsWithIgnoreCase(t, "calc(") and t[t.len - 1] == ')') {
+        var out = Side{};
+        var sign: f32 = 1;
+        var term = true;
+        var it = mem.tokenizeAny(u8, t[5 .. t.len - 1], space_characters);
+        while (it.next()) |one| {
+            if (term) {
+                const v = sideOf(one, em) orelse return null;
+                out.px += sign * v.px;
+                out.percent += sign * v.percent;
+            } else if (mem.eql(u8, one, "+")) {
+                sign = 1;
+            } else if (mem.eql(u8, one, "-")) {
+                sign = -1;
+            } else return null;
+            term = !term;
+        }
+        return if (term) null else out;
+    }
+    const l = svg_space.lengthOf(t) orelse return null;
+    return if (l.unit == .percent) .{ .percent = l.value } else .{ .px = l.resolve(.x, .{ 0, 0 }, em) };
+}
+
+/// A filter element's font size: its style's, else its `font-size`
+/// attribute's in pixels, else 16.
+fn emOf(node: *const Node, styles: Styles) f32 {
+    if (styleOf(styles, node)) |st| return st.font.size;
+    const l = svg_space.lengthOf(tree.attributeValue(node, "font-size") orelse return 16) orelse return 16;
+    return if (l.unit == .px) l.value else 16;
 }
 
 /// A region in user units past any layer's reach.
@@ -394,6 +439,21 @@ fn colourSpaceOf(node: *const Node, styles: Styles, inherited: bool) bool {
     if (std.ascii.eqlIgnoreCase(given, "sRGB")) return false;
     if (std.ascii.eqlIgnoreCase(given, "linearRGB")) return true;
     return inherited;
+}
+
+/// The colour space a `<filter>` inherits (`colourSpaceOf`): that its
+/// nearest SVG element above it says - by its style, else its
+/// attribute (since 1.76) -, else `rendered`'s.
+fn inheritedSpace(filter: *const Node, styles: Styles, rendered: bool) bool {
+    var at = filter.parent;
+    while (at) |n| : (at = n.parent) {
+        if (n.kind != tree.ELEMENT or n.space != tree.NS_SVG) break;
+        if (styleOf(styles, n)) |st| return st.painting.color_interpolation_filters != .srgb;
+        const given = mem.trim(u8, tree.attributeValue(n, "color-interpolation-filters") orelse continue, space_characters);
+        if (std.ascii.eqlIgnoreCase(given, "sRGB")) return false;
+        if (std.ascii.eqlIgnoreCase(given, "linearRGB")) return true;
+    }
+    return rendered;
 }
 
 const Builder = struct {
@@ -600,6 +660,57 @@ const Builder = struct {
         return c;
     }
 
+    /// A lighting's `lighting-color`, as its style has it - else its
+    /// attribute -, in sRGB; white where none says.
+    fn lightingOf(b: *const Builder, node: *const Node) vector.Colour {
+        var argb: u32 = 0xFFFFFFFF;
+        if (styleOf(b.element.styles, node)) |st| {
+            argb = st.shape.lighting_color.argb;
+        } else if (tree.attributeValue(node, "lighting-color")) |text| argb = colourOf(text, b.element.colour) orelse argb;
+        return fx_mod.colourOf(argb);
+    }
+
+    /// A lighting's light - its first child that is one - in pixels;
+    /// null for none.
+    fn lightOf(b: *const Builder, node: *const Node) ?vector.FilterLight {
+        var at = node.first;
+        while (at) |c| : (at = c.next) {
+            if (c.kind != tree.ELEMENT or c.space != tree.NS_SVG) continue;
+            const tag = tree.nameOf(c);
+            const distant = mem.eql(u8, tag, "feDistantLight");
+            const point = mem.eql(u8, tag, "fePointLight");
+            if (!distant and !point and !mem.eql(u8, tag, "feSpotLight")) continue;
+            if (distant) return .{
+                .kind = vector.LIGHT_DISTANT,
+                .azimuth = numberOf(c, "azimuth", 0),
+                .elevation = numberOf(c, "elevation", 0),
+            };
+            const space = b.element.space;
+            const depth = @sqrt(space.a * space.a + space.d * space.d) / std.math.sqrt2;
+            const xy = space.apply(.{ .x = numberOf(c, "x", 0), .y = numberOf(c, "y", 0) });
+            var light = vector.FilterLight{
+                .kind = if (point) vector.LIGHT_POINT else vector.LIGHT_SPOT,
+                .x = xy.x,
+                .y = xy.y,
+                .z = numberOf(c, "z", 0) * depth,
+            };
+            if (!point) {
+                const to = space.apply(.{ .x = numberOf(c, "pointsAtX", 0), .y = numberOf(c, "pointsAtY", 0) });
+                light.at_x = to.x;
+                light.at_y = to.y;
+                light.at_z = numberOf(c, "pointsAtZ", 0) * depth;
+                const exponent = numberOf(c, "specularExponent", 1);
+                light.spot_exponent = if (exponent >= 0) exponent else 1;
+                if (tree.attributeValue(c, "limitingConeAngle") != null) {
+                    const angle = numberOf(c, "limitingConeAngle", std.math.nan(f32));
+                    if (!std.math.isNan(angle)) light.cone = @max(@abs(angle), 1e-4);
+                }
+            }
+            return light;
+        }
+        return null;
+    }
+
     /// A primitive's parameters; false for one that makes its region
     /// clear.
     fn make(b: *Builder, node: *const Node, name: []const u8, rect: Rect, p: *vector.FilterPrimitive, extra: *fx_mod.Primitive) Error!bool {
@@ -690,6 +801,24 @@ const Builder = struct {
         } else if (mem.eql(u8, name, "feFlood")) {
             p.kind = vector.FILTER_FLOOD;
             p.as = .{ .flood = .{ .colour = b.floodOf(node) } };
+        } else if (mem.eql(u8, name, "feDiffuseLighting") or mem.eql(u8, name, "feSpecularLighting")) {
+            // As svg.datatype lights one (since 1.76): one with no
+            // light, or a shine whose exponent is not 1 to 128, makes
+            // its region clear.
+            const specular = mem.eql(u8, name, "feSpecularLighting");
+            p.kind = if (specular) vector.FILTER_SPECULAR_LIGHTING else vector.FILTER_DIFFUSE_LIGHTING;
+            var lighting = vector.FilterLighting{
+                .surface_scale = numberOf(node, "surfaceScale", 1),
+                .constant = numberOf(node, if (specular) "specularConstant" else "diffuseConstant", 1),
+            };
+            if (specular) {
+                lighting.exponent = numberOf(node, "specularExponent", 1);
+                if (!(lighting.exponent >= 1 and lighting.exponent <= 128)) return false;
+            }
+            lighting.colour = b.lightingOf(node);
+            lighting.colour.a = 1;
+            lighting.light = b.lightOf(node) orelse return false;
+            p.as = .{ .lighting = lighting };
         } else if (mem.eql(u8, name, "feGaussianBlur")) {
             p.kind = vector.FILTER_GAUSSIAN_BLUR;
             const d = b.deviationOf(node, 0);
@@ -812,8 +941,9 @@ const Builder = struct {
         for (b.store.numbers.items()[kernel[0]..][0..count]) |weight| sum += weight;
         sum = @round(sum * 1_000_000) / 1_000_000;
         if (sum == 0) sum = 1;
-        const divisor = numberOf(node, "divisor", sum);
-        if (divisor == 0) return false;
+        // A divisor of 0 is the default, as Chrome 159 takes it (1.76).
+        var divisor = numberOf(node, "divisor", sum);
+        if (divisor == 0) divisor = sum;
         var target: [2]i32 = undefined;
         for ([2][]const u8{ "targetX", "targetY" }, 0..) |name, axis| {
             const default: f32 = @floor(@as(f32, @floatFromInt(order[axis])) / 2);

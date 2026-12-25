@@ -936,7 +936,9 @@ pub fn simplify(from: *const Tree, root: u32, to: *Tree, memory: Memory, known: 
     if (kid_count > kid_buffer.len) return error.Complex;
     @memcpy(kid_buffer[0..kid_count], from.children(root));
     for (kid_buffer[0..kid_count]) |*kid| kid.* = try simplify(from, kid.*, to, memory, known);
-    return combine(node, to, memory, kid_buffer[0..kid_count], known.environment != null);
+    // A length's percentages wait for their basis in a comparison (1.46).
+    const wait = known.hint == .length and known.basis == null;
+    return combine(node, to, memory, kid_buffer[0..kid_count], known.environment != null, wait);
 }
 
 /// An anchor function simplified (1.42): with what its percentages are
@@ -1054,7 +1056,7 @@ pub fn askOf(node: Node, percent: f64, axis: u8, side: u8) ?Asked {
 /// children are done: what this works with is not on the stack for each
 /// level of a tree, only their indices are. `computed`: the lengths are
 /// absolute, as a computed value's are.
-noinline fn combine(node: Node, to: *Tree, memory: Memory, children: []const u32, computed: bool) Fail!u32 {
+noinline fn combine(node: Node, to: *Tree, memory: Memory, children: []const u32, computed: bool, wait: bool) Fail!u32 {
     switch (node.op) {
         .negate => {
             const child = to.node(children[0]);
@@ -1071,12 +1073,15 @@ noinline fn combine(node: Node, to: *Tree, memory: Memory, children: []const u32
         .sum => return simplifySum(to, memory, children, computed),
         .product => return simplifyProduct(to, memory, children),
         .min, .max => {
-            // Children of one unit are compared now; the rest wait.
+            // Children of one unit are compared now; the rest wait - a
+            // length's percentage too (`wait`), whose basis may be
+            // negative (a background's position: Chrome 159 resolves
+            // `min(0%, 100%)` there; since 1.46).
             var kept: [Parser.max_terms * 2]u32 = undefined;
             var n: usize = 0;
             outer: for (children) |kid| {
                 const k = to.node(kid);
-                if (k.isValue()) {
+                if (k.isValue() and !(wait and k.unit == .percent)) {
                     for (kept[0..n]) |*other| {
                         const o = to.node(other.*);
                         if (o.isValue() and o.unit == k.unit) {
@@ -1094,8 +1099,10 @@ noinline fn combine(node: Node, to: *Tree, memory: Memory, children: []const u32
         },
         else => {},
     }
-    // A function of numbers known in one unit is computed.
-    if (sameUnit(to, children)) |unit| {
+    // A function of numbers known in one unit is computed; a clamp of
+    // percentages waits for their basis, as `min` does (1.46).
+    if (sameUnit(to, children)) |unit| compute: {
+        if (wait and node.op == .clamp and unit == .percent) break :compute;
         var numbers: [Parser.max_terms * 2]f64 = undefined;
         var bounds: [3]?f64 = .{ null, null, null };
         for (children, 0..) |kid, i| {

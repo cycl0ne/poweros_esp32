@@ -827,7 +827,61 @@ pub const LIBRARY_VERSION = 1;
 /// block-start border and padding pushed whole, the break before it a
 /// last resort. New features need css.library 1.45; before it they are
 /// left out.
-pub const LIBRARY_REVISION = 75;
+/// 76: Text: text-overflow strings show each run of line breaks as one
+/// space, and ellipses and strings are cut at the line's available
+/// width beside floats; font-size-adjust applied (ex/cap/ch/ic,
+/// from-font, fallback faces sized to the first face's aspect, sizes
+/// on 1/64 px); Thai, Lao, Khmer, Myanmar and Tai text breaks between
+/// syllable clusters; a segment break beside a zero width space is
+/// removed; break-spaces wraps after each tab; collapsible spaces
+/// before a forced break don't count in intrinsic sizes; text-wrap:
+/// balance is never narrower than the widest word; overflow-wrap
+/// breaks between boxes that don't wrap (layout and anywhere's
+/// min-content); textarea wrap hinted as Blink; capitalize gives the
+/// title case ǅ/ǈ/ǲ as Chrome 159. Paint: conic gradients from their
+/// `from` angle with finite stops; gradient stops past sRGB's gamut
+/// with `none` taken from the neighbour in a space of its kind; hints
+/// mixed from the stops as written; gradient copies under a pixel one
+/// way drawn as one stretched over each row or column, their mean
+/// colour only for copies under a pixel both ways; `image(colour)`;
+/// filtered groups reach past the page; hidden inline svg drawn, a
+/// root element's filter or clip-path over the canvas; spread shadows
+/// of empty boxes; the clip-path reference box of vertical inline
+/// boxes; SVG filters with no light, divisor 0, regions in em/calc,
+/// the inherited colour space; mix-blend-mode past rounded clips, with
+/// no layer made where no open group passes the backdrop; mask-type
+/// from the page's style for url(#) masks; margin-box clip-paths with
+/// the style's margins and margin-box radii; translate lengths kept
+/// unrounded in transforms. Layout: absolutely positioned replaced
+/// boxes take percentage widths of their containing block; a root
+/// positioned absolute or fixed is laid out in the initial containing
+/// block; transforms count in scrollable overflow, a transformed box
+/// wholly before the scroll origin not; fit-content fills the room
+/// less the margins (blocks, flex items, contributions); stretch sizes
+/// and min/max sizes of flex items (the automatic minimum too, and in
+/// a row of only a greatest height) and of absolutely positioned
+/// boxes, their least and greatest heights of `stretch` held in with
+/// the length ones, the least winning; aspect-ratio of a border-box
+/// picture applies to its border box, fractional ratios kept and whole
+/// ones exact; percentage heights inside a keyword-width box take its
+/// resolved paddings off; orthogonal replaced boxes not compressible;
+/// replaced keyword min/max widths of their natural width in
+/// contributions; an inline svg of only a viewBox none wide in
+/// contributions; margins after a self-collapsing cleared box stay in
+/// its parent, its clearance covering its top margin; clearance looks
+/// at the first children's collapsing top margins; justify-self
+/// stretch and self-start/self-end of orthogonal blocks; an orthogonal
+/// box positioned absolutely measured as wide along its lines as its
+/// insets stretch it, an orthogonal table positioned absolutely as
+/// high as its `justify-self` stretches it; `width: stretch` at a
+/// static position the room `justify-self` leaves there;
+/// min-content/max-content least heights measured with the box's own
+/// height for percentages; a size-contained grid sized as if empty
+/// (auto-fit tracks collapsed), its tracks then sized with its items;
+/// flex items' heights measured once per width and measure, as Blink's
+/// layout result cache keeps them (nested columns no longer blow up).
+/// Needs css.library 1.46.
+pub const LIBRARY_REVISION = 76;
 const BUILD_DATE = "25.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

@@ -584,7 +584,7 @@ const hint_names = names: {
         .@"dominant-baseline",   .@"alignment-baseline",          .@"baseline-shift",      .@"writing-mode",
         .@"text-rendering",      .@"font-variant",                .@"font-stretch",        .@"font-variation-settings",
         .@"font-optical-sizing", .kerning,                        .direction,              .@"unicode-bidi",
-        .@"transform-origin",
+        .@"transform-origin",    .@"vector-effect",
     };
     for (all) |name| table[@intFromEnum(name)] = @tagName(name);
     break :names table;

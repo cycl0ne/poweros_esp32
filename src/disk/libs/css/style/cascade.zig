@@ -1936,4 +1936,5 @@ test {
     _ = @import("tests/legacy36.zig");
     _ = @import("tests/legacy36_selectors.zig");
     _ = @import("tests/review36a.zig");
+    _ = @import("tests/calc_r38.zig");
 }

@@ -126,6 +126,45 @@ pub const Metrics = struct {
     }
 };
 
+/// The size `font` is drawn at, `font-size-adjust` taken (CSS Fonts 5's
+/// 2.6): its size times the value over the aspect the metric has in
+/// `m`, the measures of its first font at its own size - `ex-height`
+/// its x-height, `cap-height` its capitals', `ch-width` the advance of
+/// `0`, `ic-width` and `ic-height` that of `水` (an em where the font has
+/// none) -, each of the em, as Blink takes them
+/// (`FontSizeFunctions::MetricsMultiplierAdjustedFontSize`). Its own
+/// size for `none`, for `from-font` - the font's own aspect, so the
+/// size it is -, and where the font cannot say. Since 1.76.
+pub fn adjustedSize(font: *const css.Font, m: *const Metrics) f32 {
+    const adjust = font.size_adjust;
+    if (adjust.kind != .number or !(font.size > 0)) return font.size;
+    const of = aspect(adjust.metric, m, font.size);
+    if (!(of > 0)) return font.size;
+    return @max(0, snapped(font.size * adjust.value / of));
+}
+
+/// `px` on the nearest 64th, as an em is kept: a face scaled again by
+/// its rule's `size-adjust` comes out on the size Blink's float gives
+/// (since 1.76).
+pub fn snapped(px: f32) f32 {
+    const scaled: f32 = @floatFromInt(unit);
+    return @round(px * scaled) / scaled;
+}
+
+/// What of the em at `size` pixels `metric` is in `m` (`adjustedSize`):
+/// 0 where the font cannot say. Since 1.76.
+pub fn aspect(metric: css.FontMetric, m: *const Metrics, size: f32) f32 {
+    const em: f32 = size * @as(f32, @floatFromInt(unit));
+    if (!(em > 0)) return 0;
+    const measure: i32 = switch (metric) {
+        .ex_height => m.x_height,
+        .cap_height => m.cap_height,
+        .ch_width => m.zero,
+        .ic_width, .ic_height => if (m.ideograph > 0) m.ideograph else return 1,
+    };
+    return @as(f32, @floatFromInt(@max(measure, 0))) / em;
+}
+
 /// `units` of a font's own, of `units_per_em` to the em, at an em of
 /// `em` 64ths, on the nearest 64th, the half up (`Metrics.ex_edge`,
 /// `cap_edge`, since 1.71); 0 for none.

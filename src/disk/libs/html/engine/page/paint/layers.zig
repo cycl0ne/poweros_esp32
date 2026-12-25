@@ -1221,8 +1221,14 @@ fn clipPathAt(p: *Painter, store: *fx_mod.Store, box: *const Box, x: i32, y: i32
     // 1.61), a box of no edges of that size.
     const s = if (box.foreign != null and cp.box == .view_box)
         p.foreignViewShape(box, so, x, y) orelse return null
-    else
-        shape_mod.shapeOf(p.layout, box, so, which, x - box.margin[left], y - box.margin[top]) orelse return null;
+    else if (which == .margin_box) margin: {
+        // Its margins as its style gives them where a length does, not
+        // as the layout took them up (an over-constrained block's
+        // end margin), as Blink's margin box for a shape is.
+        const mg = cssMargins(box);
+        const edges = [4]i32{ x -| mg[left], y -| mg[top], x +| box.width +| mg[right], y +| box.height +| mg[bottom] };
+        break :margin shape_mod.shapeIn(p.layout, box, so, which, edges, edges) orelse return null;
+    } else shape_mod.shapeOf(p.layout, box, so, which, x - box.margin[left], y - box.margin[top]) orelse return null;
     // From the group's corner, in pixels.
     const gx = corner[0];
     const gy = corner[1];
@@ -1235,6 +1241,26 @@ fn clipPathAt(p: *Painter, store: *fx_mod.Store, box: *const Box, x: i32, y: i32
         .rect => {
             var radii: fx_mod.Corners = undefined;
             for (&radii, s.radii) |*r, given| r.* = .{ toPx(given[0]), toPx(given[1]) };
+            // The margin box's: its border radii spread by its margins as
+            // a shadow's are (CSS Backgrounds 3's 5.2: a radius less than
+            // its margin grows by m * (1 + (r / m - 1)^3)), as Chrome 159
+            // clips to it (since 1.76).
+            if (which == .margin_box) {
+                const mg = cssMargins(box);
+                const across = [4]usize{ left, right, right, left };
+                const down = [4]usize{ top, top, bottom, bottom };
+                for (&radii, 0..) |*r, i| {
+                    const m = [2]f32{ toPx(mg[across[i]]), toPx(mg[down[i]]) };
+                    for (r, m) |*v, grow| {
+                        if (v.* <= 0 or !(grow > 0)) continue;
+                        const own = v.* - grow;
+                        if (own < grow) {
+                            const t = own / grow - 1;
+                            v.* = own + grow * (1 + t * t * t);
+                        }
+                    }
+                }
+            }
             var round = (fx_mod.Round{ .x = px(s.rect[0], gx), .y = px(s.rect[1], gy), .width = @max(0, toPx(s.rect[2] - s.rect[0])), .height = @max(0, toPx(s.rect[3] - s.rect[1])), .radii = radii }).fitted();
             // A box's own border, padding or content box with its
             // corners' shapes (`corner-shape`; since 1.73), as its
@@ -1452,9 +1478,22 @@ fn svgMaskOf(p: *Painter, box: *const Box, id: []const u8, luminance: ?bool, reg
     if (!(w > 0) or !(h > 0)) return null;
     region.* = inline_svg.maskRegion(found, w, h);
     if (!(region[2] > 0) or !(region[3] > 0)) return null;
-    const address = try inline_svg.maskFile(p.memory, p.svg_ids, found, id, region.*, luminance);
+    // `match-source`: the mask's `mask-type` as the page styles it,
+    // which the file written alone has not (since 1.76).
+    const typed = luminance orelse if (p.mask_types) |m| (if (m.get(found)) |l| l.* else null) else null;
+    const address = try inline_svg.maskFile(p.memory, p.svg_ids, found, id, region.*, typed);
     defer p.memory.free(u8, address);
     return try pictures.find(address, null);
+}
+
+/// A box's margins (64ths) for its margin box as a shape's reference
+/// box: each its style's where that is a length, else as laid out.
+fn cssMargins(box: *const Box) [4]i32 {
+    var mg: [4]i32 = box.margin;
+    for (&mg, box.style.edges.margin) |*m, given| {
+        if (given.kind == .length_percentage and given.value.kind == .length) m.* = seam.fromPx(given.value.px);
+    }
+    return mg;
 }
 
 /// A drawn `<foreignObject>`'s `view-box` (CSS Masking 1's
@@ -1512,12 +1551,14 @@ pub fn filtersOf(p: *Painter, store: *fx_mod.Store, given: ?[*]const css.Filter,
 /// The box round the parts of the inline box `box` on the lines of the
 /// block that holds them, its border box at (`x`, `y`): Blink's
 /// `PhysicalLinesBoundingBox` - its first part's alone with `first`.
-/// Null for one with none, or set down columns.
+/// Null for one with none. Set down columns, a fragment is across at
+/// its `x` and down at its `y` from the content box's corner, as
+/// `columnLines` paints it (since 1.76).
 fn linesBoundsOf(box: *const Box, x: i32, y: i32, first: bool) ?Area {
     var block = box.parent orelse return null;
     while (block.kind == .@"inline") block = block.parent orelse return null;
     const ls = block.lines orelse return null;
-    if (ls.frame.vertical()) return null;
+    const down = ls.frame.vertical();
     const cx = x +| block.border[left] +| block.padding[left];
     const cy = y +| block.border[top] +| block.padding[top];
     var lo = [2]i32{ std.math.maxInt(i32), std.math.maxInt(i32) };
@@ -1526,7 +1567,7 @@ fn linesBoundsOf(box: *const Box, x: i32, y: i32, first: bool) ?Area {
         for (ls.fragments[ln.first..][0..ln.count]) |f| {
             if (f.kind != .box or ls.items[f.item].box != box) continue;
             const fx0 = cx +| f.x;
-            const fy0 = cy +| ln.top +| f.y;
+            const fy0 = if (down) cy +| f.y else cy +| ln.top +| f.y;
             lo = .{ @min(lo[0], fx0), @min(lo[1], fy0) };
             hi = .{ @max(hi[0], fx0 +| f.width), @max(hi[1], fy0 +| f.height) };
             if (first) break;

@@ -1647,7 +1647,9 @@ pub fn layoutWrapper(l: *Layout, wrapper: *Box, cb: flow.Containing) Error!flow.
     // captions.
     var grid_cb = cb;
     grid_cb.align_blocks = inner.align_blocks;
-    if (cb.item) {
+    // An orthogonal one positioned absolutely as high as it is given
+    // (`frame.layoutCrossing`, since 1.76).
+    if (cb.item or wrapper.out.absolutely()) {
         if (cb.forced_height) |forced| {
             var captions: i32 = 0;
             c = wrapper.first;

@@ -452,7 +452,10 @@ pub const LIBRARY_VERSION = 1;
 /// `css.Layout.frame_sizing`); `-webkit-cross-fade()` keeps both
 /// pictures and the amount, clamped to 0..1
 /// (`css.ImageKind.cross_fade`, `Image.crossFade`, `css.CrossFade`).
-pub const LIBRARY_REVISION = 45;
+/// 46: calc percentages in conic gradients; percentages inside
+/// min/max/clamp in lengths wait for their basis, which may be
+/// negative.
+pub const LIBRARY_REVISION = 46;
 const BUILD_DATE = "25.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

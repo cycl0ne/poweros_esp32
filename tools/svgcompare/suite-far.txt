@@ -31,6 +31,11 @@ filters/filter/with-subregion-1.svg
 # from 162, resvg's from 161 to 167: the region's last column, 168, is
 # Chrome's and ours.
 filters/feConvolveMatrix/edgeMode=wrap-with-matrix-larger-than-target.svg
+# A divisor of 0 taken as the default - the kernel's sum -, as Filter
+# Effects 1 has it and Chrome 159 draws it (svg.datatype 1.27; WPT's
+# css/filter-effects/feconvolve-divisor.html, which Chrome passes):
+# resvg, after SVG 1.1, leaves the filter's region clear.
+filters/feConvolveMatrix/divisor=0.svg
 # A text's box by its font's ascent and descent rounded to whole pixels
 # at the size it is drawn, as Chrome 159 rounds them (svg.datatype 1.20;
 # checked 2026-12-13 at the suite's size): Noto Sans at 64 units drawn

@@ -409,6 +409,9 @@ pub const Page = struct {
     /// styled and since by `setState` (`restyle.zig`), and the marks
     /// for `:has()` of that walk, `mark_words` for each element.
     records: restyle.Records = .{},
+    /// The inline `<svg>`s' `<mask>`s, whether each is styled
+    /// `mask-type: luminance` (`Builder.mask_types`, since 1.76).
+    mask_types: memory_mod.PointerMap(bool) = .{},
     /// The size containers as the last layout laid them out (CSS
     /// Conditional 5's container queries): each one's content box in
     /// pixels, which what it holds is styled with (`queryContainers`).
@@ -557,6 +560,7 @@ pub const Page = struct {
         page.kept.deinit(page.memory);
         page.motions.deinit(page.memory, s, page.cascade);
         page.records.deinit(page.memory);
+        page.mask_types.deinit(page.memory);
         page.containers.deinit(page.memory);
         page.near.deinit(page.memory);
         page.themed.deinit(page.memory);
@@ -840,6 +844,8 @@ pub const Page = struct {
         // The ids as the tree has them now (since 1.62).
         page.svg_ids.forget(page.memory);
         b.svg_ids = &page.svg_ids;
+        page.mask_types.clear();
+        b.mask_types = &page.mask_types;
         // The elements' records as they were, for their transitions.
         var old_records = page.records;
         page.records = .{};
@@ -1618,6 +1624,7 @@ pub const Page = struct {
             .dark = page.options.settings.dark,
             .pictures = &page.pictures,
             .svg_ids = &page.svg_ids,
+            .mask_types = &page.mask_types,
             .media = &page.media,
             .cues = &page.cues,
             .time = page.time,
@@ -1687,6 +1694,7 @@ pub const Page = struct {
             .dark = page.options.settings.dark,
             .pictures = &page.pictures,
             .svg_ids = &page.svg_ids,
+            .mask_types = &page.mask_types,
             .media = &page.media,
             .cues = &page.cues,
             .time = page.time,

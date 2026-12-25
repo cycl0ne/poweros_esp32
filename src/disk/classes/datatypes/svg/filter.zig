@@ -37,7 +37,7 @@
 //! says sRGB; their `flood-color`, `flood-opacity` and `lighting-color`
 //! as their styles have them. A lighting with no light, a shine whose exponent is not 1
 //! to 128, and a convolution whose kernel is not `order` by `order`
-//! numbers, whose divisor is 0 or whose target is outside it, make the
+//! numbers, or whose target is outside it, make the
 //! region clear. `feImage` draws its picture, or the element it names,
 //! through the painter (`ext.Aside`).
 //!
@@ -235,7 +235,20 @@ pub fn buildFunction(function: Function, setup: *const Setup, built: *Built) boo
     const wide = function.kind == .blur or function.kind == .drop_shadow;
     // The region round the box, in parts of it.
     const around = if (wide) Rect{ .x = -0.5, .y = -0.5, .width = 2, .height = 2 } else Rect{ .x = -0.1, .y = -0.1, .width = 1.2, .height = 1.2 };
-    const region = Rect{ .x = box.x + around.x * box.width, .y = box.y + around.y * box.height, .width = around.width * box.width, .height = around.height * box.height };
+    var region = Rect{ .x = box.x + around.x * box.width, .y = box.y + around.y * box.height, .width = around.width * box.width, .height = around.height * box.height };
+    if (wide) {
+        // As far as the blur and the shadow reach too, as Chrome 159
+        // takes a function's region from what it draws (since 1.27).
+        const reach = 3 * @max(function.deviation, 0);
+        const dx = if (function.kind == .drop_shadow) function.dx else 0;
+        const dy = if (function.kind == .drop_shadow) function.dy else 0;
+        const left = @min(region.x, box.x + dx - reach);
+        const top = @min(region.y, box.y + dy - reach);
+        const right = @max(region.x + region.width, box.x + box.width + dx + reach);
+        const bottom = @max(region.y + region.height, box.y + box.height + dy + reach);
+        if (std.math.isFinite(left) and std.math.isFinite(top) and std.math.isFinite(right) and std.math.isFinite(bottom))
+            region = .{ .x = left, .y = top, .width = right - left, .height = bottom - top };
+    }
     built.region = region;
     built.pixels = boxThrough(setup.space, region);
     const stretch = stretchOf(setup.space);
@@ -861,8 +874,10 @@ const Builder = struct {
         for (kernel) |weight| sum += weight;
         sum = @round(sum * 1_000_000) / 1_000_000;
         if (sum == 0) sum = 1;
-        const divisor = builder.numberOf(node, .divisor, sum);
-        if (divisor == 0) return false;
+        // A divisor of 0 is the default, as Filter Effects 1 has it and
+        // Chrome 159 takes it (since 1.27).
+        var divisor = builder.numberOf(node, .divisor, sum);
+        if (divisor == 0) divisor = sum;
         var target: [2]i32 = undefined;
         for ([2]Name{ .targetX, .targetY }, 0..) |name, axis| {
             const default: f32 = @floor(@as(f32, @floatFromInt(order[axis])) / 2);

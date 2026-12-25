@@ -1271,6 +1271,9 @@ pub const Lines = struct {
     /// The characters `text-transform` made other than one character of
     /// their own length, in the order of the text.
     anchors: []const Anchor = &.{},
+    /// Where in `text` its `text-overflow` string is, its line breaks
+    /// spaces (`line.overflowString`); empty for none such (since 1.76).
+    mark: [2]u32 = .{ 0, 0 },
     /// The frame its lines were laid out in, once they are put back
     /// (`frame.zig`): a vertical one for lines set down columns (row
     /// 17's part C2, since 1.29).
@@ -1351,6 +1354,10 @@ pub const Line = struct {
     /// past what else is on it: what Blink leaves out of a line box's
     /// size, as a cue's step is measured (`cues.zig`). Since 1.61.
     annotation_room: i32 = 0,
+    /// How far floats beside it keep its room from the content box's
+    /// right, across: where `text-overflow` and `block-ellipsis` cut it
+    /// (`paint.cutIn`, since 1.76).
+    end_inset: i32 = 0,
 };
 
 /// The zero width joiner a piece of text whose letters join the text

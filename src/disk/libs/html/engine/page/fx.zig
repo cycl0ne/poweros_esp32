@@ -86,6 +86,7 @@ const vector = sdk.vector;
 const space_mod = @import("space.zig");
 const memory_mod = @import("../memory.zig");
 const seam = @import("seam.zig");
+const stopcolour = @import("stopcolour.zig");
 const Memory = memory_mod.Memory;
 const List = memory_mod.List;
 const Error = memory_mod.Error;
@@ -250,6 +251,10 @@ pub const Gradient = struct {
     /// up.
     start: f32 = 0,
     end: f32 = 360,
+    /// Conic: where its angles are measured from, the `from` angle - a
+    /// pixel's angle 0 to 360 from it, its stops' offsets past 0 or 1
+    /// never reached.
+    from: f32 = 0,
     /// Its stops, from `stops[0]`, `stops[1]` of them, in the store.
     stops: [2]u32 = .{ 0, 0 },
     space: u32 = vector.SPACE_SRGB,
@@ -1614,8 +1619,9 @@ pub fn resolveGradient(memory: Memory, store: *Store, g: *const css.Gradient, wi
             out.ry = hi * ratio;
         },
         .conic => {
-            out.start = g.angle + lo;
-            out.end = g.angle + hi;
+            out.from = @mod(finiteDegrees(g.angle), 360);
+            out.start = out.from + lo;
+            out.end = out.from + hi;
         },
     }
     // The stops, the hints made stops along their curves.
@@ -1633,21 +1639,30 @@ pub fn resolveGradient(memory: Memory, store: *Store, g: *const css.Gradient, wi
             for (1..10) |k| {
                 const t = @as(f32, @floatFromInt(k)) / 10;
                 const mix = std.math.pow(f32, t, power);
-                try store.stops.append(memory, .{ .offset = (a.at + span * t - lo) / (hi - lo), .colour = mixed(a.pen, b.pen, mix) });
+                try store.stops.append(memory, .{ .offset = (a.at + span * t - lo) / (hi - lo), .colour = mixed(stopcolour.of(&list[i - 1].colour, null, g.space), stopcolour.of(&list[i + 1].colour, null, g.space), mix) });
             }
             continue;
         }
         if (s.hint) continue;
-        try store.stops.append(memory, .{ .offset = (s.at - lo) / (hi - lo), .colour = colourOf(s.pen) });
+        const offset = (s.at - lo) / (hi - lo);
+        // A stop's colour as written, past sRGB's gamut too; one that
+        // leaves a component out two stops in one place, each taking it
+        // from the neighbour on its side. `placed[i]` is `list[i]`
+        // placed: its colour as written is the list's.
+        const own = &list[i].colour;
+        const before: ?*const css.Colour = if (i > 0) &list[i - 1].colour else null;
+        const after: ?*const css.Colour = if (i + 1 < n) &list[i + 1].colour else null;
+        if (own.none != 0 and before != null and after != null) {
+            try store.stops.append(memory, .{ .offset = offset, .colour = stopcolour.of(own, before, g.space) });
+            try store.stops.append(memory, .{ .offset = offset, .colour = stopcolour.of(own, after, g.space) });
+        } else try store.stops.append(memory, .{ .offset = offset, .colour = stopcolour.of(own, before orelse after, g.space) });
     }
     out.stops = .{ @intCast(start), @intCast(store.stops.len - start) };
     return out;
 }
 
 /// `a` and `b` mixed, `t` of `b`, premultiplied as CSS mixes them.
-fn mixed(a: Pen, b: Pen, t: f32) vector.Colour {
-    const ca = colourOf(a);
-    const cb = colourOf(b);
+fn mixed(ca: vector.Colour, cb: vector.Colour, t: f32) vector.Colour {
     const alpha = ca.a + (cb.a - ca.a) * t;
     if (alpha <= 0) return .{ .r = 0, .g = 0, .b = 0, .a = 0 };
     return .{
@@ -1658,8 +1673,16 @@ fn mixed(a: Pen, b: Pen, t: f32) vector.Colour {
     };
 }
 
+/// A conic gradient's stop's place in degrees, an angle's or a
+/// percentage of the turn: an infinite one (`calc(infinity * 1%)`) as far
+/// as a float goes, as Chrome 159 clamps it, a NaN nothing (since 1.76).
 fn conicDegrees(lp: css.LengthPercentage) f32 {
-    return lp.px + lp.percent * 3.6;
+    return finiteDegrees(lp.px + lp.percent * 3.6);
+}
+
+fn finiteDegrees(v: f32) f32 {
+    if (std.math.isNan(v)) return 0;
+    return std.math.clamp(v, -1e9, 1e9);
 }
 
 /// A linear gradient's angle: the one written, or to a corner the one
@@ -1755,13 +1778,45 @@ fn drawGradientPart(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, sto
             // From up, clockwise: the sweep's angles from across.
             paint.cx = 0;
             paint.cy = 0;
+            // Round from the `from` angle, 0 to 360: a stop before 0 or
+            // past 360 colours the ones between, nothing more.
             const turn = g.end - g.start;
-            paint.start_angle = 0;
-            paint.end_angle = if (turn > 0) turn else 360;
-            paint.matrix = vector.Matrix.translate(g.cx, g.cy).then(vector.Matrix.rotate(g.start - 90));
+            paint.start_angle = g.start - g.from;
+            paint.end_angle = paint.start_angle + (if (turn > 0) turn else 360);
+            paint.matrix = vector.Matrix.translate(g.cx, g.cy).then(vector.Matrix.rotate(g.from - 90));
         },
     }
     _ = vb.FillPath(canvas, path, &to_canvas, &paint, vector.RULE_NONZERO);
+}
+
+/// A gradient's colours averaged along it, premultiplied: each stretch
+/// between two stops their mean as long as it is, the ends' colours as
+/// far as the line goes past the first and last.
+fn meanColour(store: *const Store, g: Gradient) ?vector.Colour {
+    if (g.flat) |pen| return colourOf(pen);
+    const stops = store.stopsOf(g);
+    if (stops.len == 0) return null;
+    var sum = [4]f32{ 0, 0, 0, 0 };
+    var at: f32 = 0;
+    var before = stops[0];
+    const add = struct {
+        fn of(total: *[4]f32, c: vector.Colour, weight: f32) void {
+            total[0] += c.r * c.a * weight;
+            total[1] += c.g * c.a * weight;
+            total[2] += c.b * c.a * weight;
+            total[3] += c.a * weight;
+        }
+    }.of;
+    for (stops) |stop| {
+        const to = std.math.clamp(stop.offset, at, 1);
+        add(&sum, before.colour, (to - at) / 2);
+        add(&sum, stop.colour, (to - at) / 2);
+        at = to;
+        before = stop;
+    }
+    add(&sum, before.colour, 1 - at);
+    if (sum[3] <= 0) return .{ .a = 0 };
+    return .{ .r = sum[0] / sum[3], .g = sum[1] / sum[3], .b = sum[2] / sum[3], .a = @min(sum[3], 1) };
 }
 
 /// The most copies of a gradient drawn for one item.
@@ -1797,6 +1852,50 @@ fn tilesThrough(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, store: 
     defer if (clipped) vb.PopClip(canvas);
     const across = copies(t.x, t.step_x, size[0], seen[0], seen[2]);
     const down = copies(t.y, t.step_y, size[1], seen[1], seen[3]);
+    // A gradient's copies too many to draw, each under a pixel and none
+    // apart: what they come to, the gradient's mean colour all over
+    // (since 1.76), as Chrome 159's copies of a fraction of a pixel are.
+    const count = (@as(i64, across[1]) - across[0] + 1) * (@as(i64, down[1]) - down[0] + 1);
+    const small_x = size[0] < 1 and t.step_x <= size[0];
+    const small_y = size[1] < 1 and t.step_y <= size[1];
+    if (image == null and t.source == null and count > most_copies and small_x and small_y) {
+        const mean = meanColour(store, t.gradient) orelse return;
+        vb.ClearPath(path);
+        vb.AddRect(path, &.{ .x = seen[0], .y = seen[1], .width = seen[2], .height = seen[3] }, 0, 0);
+        _ = vb.FillPath(canvas, path, &to_canvas, &.{ .colour = mean }, vector.RULE_NONZERO);
+        return;
+    }
+    // Copies under a pixel one way, none apart, of a gradient that does
+    // not change that way (`to bottom` in copies 0.2px wide): each row
+    // of them drawn as one copy stretched over the row - the gradient
+    // the same, with no seams between copies' edges - as Chrome 159
+    // shows them, the gradient running down each (since 1.76).
+    if (image == null and t.source == null) {
+        const g = t.gradient;
+        if (mergedAxis(t)) |axis| {
+            const along_x = axis == 0;
+            const first = if (along_x) across[0] else down[0];
+            const last = if (along_x) across[1] else down[1];
+            const step = if (along_x) t.step_x else t.step_y;
+            const extent = @as(f32, @floatFromInt(@as(i64, last) - first)) * step + size[if (along_x) 0 else 1];
+            const stretch = extent / size[if (along_x) 0 else 1];
+            const start = (if (along_x) t.x else t.y) + @as(f32, @floatFromInt(first)) * step;
+            const other = if (along_x) down else across;
+            var drawn: u32 = 0;
+            var k = other[0];
+            while (k <= other[1]) : (k += 1) {
+                if (drawn == most_copies) return;
+                drawn += 1;
+                const m = if (along_x)
+                    to_canvas.then(vector.Matrix.translate(start, t.y + @as(f32, @floatFromInt(k)) * t.step_y)).then(vector.Matrix.scale(stretch, 1))
+                else
+                    to_canvas.then(vector.Matrix.translate(t.x + @as(f32, @floatFromInt(k)) * t.step_x, start)).then(vector.Matrix.scale(1, stretch));
+                const e = if (snap) snapped(m, .{ 0, 0, size[0], size[1] }) else [4]f32{ 0, 0, size[0], size[1] };
+                drawGradientPart(vb, canvas, path, store, g, m, e);
+            }
+            return;
+        }
+    }
     var drawn: u32 = 0;
     var j = down[0];
     while (j <= down[1]) : (j += 1) {
@@ -1851,6 +1950,23 @@ fn tilesThrough(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, store: 
             } else drawGradient(vb, canvas, path, store, t.gradient, m);
         }
     }
+}
+
+/// The way - 0 across, 1 down - `t`'s copies of a gradient are drawn
+/// as one stretched over each row or column (`tilesThrough`): each under
+/// a pixel that way and none apart, the gradient the same all along it
+/// - flat, or linear with its line across the copies to a ten-
+/// thousandth (`to bottom`'s angle's sine is not 0 in a float). Null
+/// for copies drawn each (pictures and slices too).
+pub fn mergedAxis(t: Tiles) ?u1 {
+    if (t.picture != null or t.source != null) return null;
+    const g = t.gradient;
+    const size = t.size();
+    const small_x = size[0] < 1 and t.step_x <= size[0];
+    const small_y = size[1] < 1 and t.step_y <= size[1];
+    if (small_x and (g.flat != null or (g.kind == .linear and @abs(g.x2 - g.x1) <= @abs(g.y2 - g.y1) * 1e-4))) return 0;
+    if (small_y and (g.flat != null or (g.kind == .linear and @abs(g.y2 - g.y1) <= @abs(g.x2 - g.x1) * 1e-4))) return 1;
+    return null;
 }
 
 /// A rectangle - left, top, right, bottom - of the units `m` takes onto
@@ -5698,7 +5814,10 @@ pub fn groupSource(g: Group, clip: Span, reach: Span, filtered: i32) ?Span {
     }
     // What its filter draws in from around it.
     out = .{ out[0] -| filtered, out[1] -| filtered, out[2] +| filtered, out[3] +| filtered };
-    out = .{ @max(out[0], reach[0]), @max(out[1], reach[1]), @min(out[2], reach[2]), @min(out[3], reach[3]) };
+    // What may be held reaches as far again as the filter draws from:
+    // a shadow moved in from further off than the page is wide shows
+    // (since 1.76).
+    out = .{ @max(out[0], reach[0] -| filtered), @max(out[1], reach[1] -| filtered), @min(out[2], reach[2] +| filtered), @min(out[3], reach[3] +| filtered) };
     // Nothing past what it holds draws.
     if (g.ink) |k| out = .{ @max(out[0], k[0]), @max(out[1], k[1]), @min(out[2], k[2]), @min(out[3], k[3]) };
     // Nothing past its rounded box, or its clip path, shows.

@@ -36,6 +36,7 @@ const unite = paint.unite;
 const toPx = paint.toPx;
 const Placed = paint.Placed;
 const Painter = paint.Painter;
+const depthRole = paint.depthRole;
 const snapped = paint.snapped;
 const snappedSat = paint.snappedSat;
 const paint_widgets = @import("widgets.zig");
@@ -82,14 +83,20 @@ pub fn page(p: *Painter, root: *const Box, width: i32, height: i32, ground: u32)
         try p.add(.{ .kind = .group, .box = root, .x = 0, .y = 0, .width = width, .height = height, .effect = index });
     }
     const own = Area{ .x = root.x, .y = root.y, .width = root.width, .height = root.height };
+    const around = p.context_links.len;
+    defer p.context_links.len = around;
+    // A filter or a clip path of a root that does not move: over the
+    // canvas's background too, in the root element group, as Chrome
+    // 159 draws it (since 1.76).
+    const st = root.style;
+    const early = p.fx != null and (st.box.filter_count > 0 or st.effects.clip_path.kind != .none) and p.placedOf(root).matrix == null and depthRole(root) == .none;
+    const before: ?u32 = if (early) try p.openGroup(root, root.x, root.y, false, null) else null;
     try p.background(root, from.style, own, all_sides, own, .{ .x = 0, .y = 0, .width = width, .height = height });
     p.canvas_items = .{ canvas_start, p.list.len };
     // Its transform and filter over what is on the canvas, not the
     // canvas's background; it and what is in it found through its
     // transform.
-    const around = p.context_links.len;
-    defer p.context_links.len = around;
-    const group = try p.openGroup(root, root.x, root.y, false, null);
+    const group = if (early) before else try p.openGroup(root, root.x, root.y, false, null);
     const grouped = group != null;
     if (group) |index| try p.turnLink(root, root.x, root.y, index);
     try p.unit(root, root.x, root.y, null, &.{});
@@ -205,6 +212,13 @@ pub fn background(p: *Painter, box: *const Box, style: *const css.Style, own: Ar
                 if (chosen.image.gradient) |g| try p.gradient(box, style, g, at, own, sides, whole, canvas, if (local) null else rounded, in);
             } else if (chosen.image.kind == .url) {
                 if (p.pictures) |pictures| try p.picture(box, style, pictures, at, chosen, own, sides, whole, canvas, if (local) null else rounded, in);
+            } else if (chosen.image.kind == .colour) {
+                // `image()` of a colour (since 1.76): a picture of no
+                // natural size all of it, drawn as a gradient of that
+                // colour alone is - sized, placed and repeated so.
+                const stop = [1]css.ColourStop{.{ .colour = chosen.image.colour }};
+                const g = css.Gradient{ .stops = &stop, .stop_count = 1 };
+                try p.gradient(box, style, &g, at, own, sides, whole, canvas, if (local) null else rounded, in);
             }
             try p.closeLinks(opened);
         }
@@ -672,7 +686,10 @@ pub fn replacedContent(p: *Painter, box: *const Box, x: i32, y: i32) Error!void 
     // An `<svg>` that holds drawn `<foreignObject>`s: those whether
     // it is hidden or not, each as its own `visibility` says.
     if (box.svg_items.len > 0) return p.svgItems(box, x, y);
-    if (box.flags.hidden) return;
+    // A hidden inline `<svg>` drawn all the same: its elements are as
+    // their own `visibility` says, a filter of a hidden one run (since
+    // 1.76), as Chrome 159 paints them.
+    if (box.flags.hidden and box.svg_hit == null) return;
     if (box.node) |node| if (media_mod.isMedia(node)) if (p.media) |ms| if (ms.of(node)) |player| {
         return p.mediaContent(box, node, player, x, y);
     };
@@ -733,7 +750,7 @@ pub const most_svg_groups = 32;
 /// border box at (`x`, `y`), one after the other in SVG's order
 /// (`Box.svg_items`, since 1.59), as Chrome 158 paints them: each
 /// stretch of its graphics where and as its picture is drawn
-/// (`pictureIn`) - not where the svg is hidden -, each
+/// (`pictureIn`) - its elements as their own `visibility` says -, each
 /// foreignObject over what is before it (`foreignOf`), and around
 /// them the group effects of the elements that hold them -
 /// `opacity`, `mix-blend-mode`, `isolation` -, each a group as a
@@ -746,7 +763,7 @@ pub fn svgItems(p: *Painter, box: *const Box, x: i32, y: i32) Error!void {
     var depth: usize = 0;
     var past: usize = 0;
     for (box.svg_items) |item| switch (item) {
-        .slice => |shown| if (!box.flags.hidden) try p.pictureIn(box, shown, x, y),
+        .slice => |shown| try p.pictureIn(box, shown, x, y),
         .foreign => |fo| try p.foreignOf(box, fo, x, y),
         .open => |g| {
             if (depth == most_svg_groups) {

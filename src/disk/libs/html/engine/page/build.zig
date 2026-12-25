@@ -342,6 +342,10 @@ pub const Builder = struct {
     /// (`Page.themed`), given back with its boxes. None, and each is
     /// made again (since 1.57).
     themed: ?*PointerMap(*const css.Style) = null,
+    /// Each inline `<svg>`'s `<mask>` met, whether it is styled
+    /// `mask-type: luminance` (`Page.mask_types`, since 1.76): what an
+    /// HTML box's `mask-image: url(#id)` takes. None, and none is kept.
+    mask_types: ?*PointerMap(bool) = null,
     /// The scripts of the elements' languages (`Page.lang_fonts`), which
     /// an inline `<svg>`'s text and units of a font are in (`svgUnits`,
     /// since 1.65). None, and they are in the cascade's families.
@@ -1811,6 +1815,12 @@ pub const Builder = struct {
                     };
                     if (started) b.motion_started = true;
                 }
+                if (b.mask_types) |types| if (tree.isNamed(e.node, tree.NS_SVG, "mask")) {
+                    types.put(b.memory, e.node, st.style.box.mask_type == .luminance) catch |err| {
+                        b.drop(st);
+                        return err;
+                    };
+                };
                 styles.append(b.memory, st) catch |err| {
                     b.drop(st);
                     return err;

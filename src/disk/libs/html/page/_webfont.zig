@@ -286,6 +286,21 @@ fn composite(h: *Held, font: *const css.Font, size: f32, rest: []const css.Famil
     metrics.space = _page.measure(h, face, " ", .{}, false);
     metrics.zero = _page.measure(h, face, "0", .{}, false);
     metrics.ideograph = _page.measure(h, face, "\u{6C34}", .{}, false);
+    // Under `font-size-adjust` the rest of the list at the size that
+    // gives its first font the aspect its first available face has
+    // here, as Blink adjusts each font of a list by its own aspect
+    // (since 1.76): `from-font`'s is that face's own.
+    if (font.size_adjust.kind != .none and face.font != rest_face.font) {
+        const want = seam.aspect(font.size_adjust.metric, metrics, size);
+        const own = seam.aspect(font.size_adjust.metric, &rest_metrics, size);
+        if (want > 0 and own > 0 and want != own) {
+            var again: seam.Metrics = undefined;
+            if (_page.openFace(h, &rest_font, seam.snapped(size * want / own), &again)) |scaled| {
+                _page.closeFace(h, rest_face);
+                c.rest = scaled;
+            }
+        }
+    }
     return face;
 }
 

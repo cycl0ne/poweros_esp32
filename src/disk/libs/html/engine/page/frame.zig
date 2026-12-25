@@ -610,12 +610,25 @@ fn layoutCrossing(l: *Layout, b: *Box, cb: flow.Containing) Error!void {
         in.exact = true;
         in.shrink = false;
     }
+    // `justify-self: stretch` in a block: its height, its block size, as
+    // wide as its parent's lines less its margins, as Chrome 159
+    // stretches an orthogonal block (justify-self-htb-ltr-vlr; since
+    // html.library 1.76) - not where a margin is `auto`.
+    const margins = b.style.edges.margin;
+    if (!cb.exact and cb.forced_height == null and b.style.box.height.kind == .auto and margins[top].kind != .auto and margins[bottom].kind != .auto and flow.justifyStretches(b, cb)) {
+        in.forced_height = @max(0, cb.width -| b.margin[top] -| b.margin[bottom] -| bp_down);
+    }
     if (cb.exact) {
-        if (b.part == .wrapper and cb.item and in.exact) {
+        if (b.part == .wrapper and ((cb.item and in.exact) or b.out.absolutely())) {
             // A grid or flex item's table given its size both ways: as
             // high as it is given less its table box's edges down, which
-            // its wrapper has not (since html.library 1.75).
-            in.item = true;
+            // its wrapper has not (since html.library 1.75). A table
+            // positioned absolutely given its width - stretched by its
+            // `justify-self` - so high too, as wide as its content asks
+            // where its length along its lines is not given, as Chrome
+            // 159 stretches it (css-align's table-justify-self-stretch;
+            // since html.library 1.76).
+            in.item = cb.item and in.exact;
             in.forced_height = @max(0, cb.width -| (try table.edgesOf(l, b, in.width))[1]);
         } else in.forced_height = @max(0, cb.width -| bp_down);
     }
@@ -698,7 +711,9 @@ fn crossingLaid(l: *Layout, b: *Box, known: ?i32, basis: i32) Error!Laid {
     // laid out or measured: as it was then (`Layout.crossed`, since
     // 1.70) - not a subgrid in its grid's tracks, nor a MathML box
     // stretched, nor in a block `-webkit-line-clamp` counts the lines of.
-    const memo = l.crossed_depth > 0 and l.subgrid == null and l.math_target.box == null and l.webkit_clamp.container == null;
+    // As wide as its room, stretched there (`Layout.Crossing.exact`).
+    const stretched = l.crossing.box == b and l.crossing.exact and known != null and known.? == l.crossing.room;
+    const memo = l.crossed_depth > 0 and l.subgrid == null and l.math_target.box == null and l.webkit_clamp.container == null and !stretched;
     if (memo) {
         if (l.crossed.get(b)) |last| {
             for (last) |e| {
@@ -717,7 +732,7 @@ fn crossingLaid(l: *Layout, b: *Box, known: ?i32, basis: i32) Error!Laid {
         .width = room.width,
         .unknown_width = !room.known,
         .percent_basis = basis,
-        .shrink = true,
+        .shrink = !stretched,
         .rtl = b.style.text.direction == .rtl,
     });
     const edges = b.border[top] +| b.border[bottom] +| b.padding[top] +| b.padding[bottom];

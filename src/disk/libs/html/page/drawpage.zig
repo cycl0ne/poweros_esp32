@@ -1046,7 +1046,7 @@ fn layKept(e: *Effects, h: *_page.Held, index: usize, effect: u32, g: *const fx.
     const k = keptAt(h, index) orelse return false;
     if (!sameSpan(keptSource(h, g.*, left, top), k.source)) return false;
     const kept = Open{ .rp = w.to, .surface = w.surface, .x = w.ox, .y = w.oy, .current = w.current, .cull = w.cull, .layer = .{ .surface = k.surface.?, .canvas = k.canvas.? }, .layer_rp = undefined, .left = left, .top = top, .source = k.source, .effect = effect };
-    if (e.pathOf()) |path| layGroup(e, h, kept, g.*, path, w.to, w.surface, w.ox, w.oy, w.current);
+    if (e.pathOf()) |path| layGroup(e, h, kept, g.*, path, w.to, w.surface, w.ox, w.oy, w.current, &.{});
     return true;
 }
 
@@ -1107,7 +1107,7 @@ fn closeGroup(h: *_page.Held, gb: *GraphicsBase, effects: *?Effects, groups: *Gr
         if (planes3d.close(o.layer, o.source, o.effect, inked)) |first| @call(.never_inline, layDepth, .{ planes3d, first, e, h, o, path, w.to, w.ox, w.oy, w.current });
         return;
     }
-    layGroup(e, h, o, group, path, w.to, w.surface, w.ox, w.oy, w.current);
+    layGroup(e, h, o, group, path, w.to, w.surface, w.ox, w.oy, w.current, groups.room.?.open[0..groups.count]);
     if (o.kept) |at| @call(.never_inline, keepLayer, .{ h, e, at, o.layer, o.source }) else o.layer.free(e);
 }
 
@@ -1533,11 +1533,50 @@ fn backdropUnder(e: *Effects, h: *_page.Held, g: fx.Group, layer: Layer, under: 
     fx.drawBackdrop(e.vb, copy.canvas, layer.canvas, path, &h.page.fx, g_seen, pens, copy.surface.width, copy.surface.height, copy.surface.pitch, @floatFromInt(b.min_x - spread - (ox + left)), @floatFromInt(b.min_y - spread - (oy + top)), @floatFromInt(source[0]), @floatFromInt(source[1]));
 }
 
-/// What is under a backdrop past the groups open (`opens`) that pass it
-/// (`fx.passesBackdrop`) laid onto `copy`, whose pen (0, 0) is at
-/// `corner` of the layer drawn on now: what the outermost is laid on,
-/// each one's layer over it. False, nothing laid, where none passes it.
-fn passedUnder(e: *Effects, h: *_page.Held, copy: Layer, path: *vector.Path, opens: []const Open, corner: [2]i32) bool {
+/// A group that blends (`mix-blend-mode`) blended again past the groups
+/// open round it that only cut what they hold to a rounded box (`fx.
+/// passesBackdrop`), as Chrome blends it - such a group is a clip there,
+/// no layer, so what is under it shows through to what blends (since
+/// 1.76): what the outermost is laid on with each one's layer over it,
+/// the group blended onto that, to be put on the layer it is in at each
+/// pixel that is opaque (`layOpaque`) - at `r` of it, `dest` of the
+/// group -; null where no group open passes it.
+fn blendPassed(e: *Effects, h: *_page.Held, o: Open, group: fx.Group, path: *vector.Path, r: graphics.Rect, dest: fx.Span, opens: []const Open) ?Layer {
+    const width: u32 = @intCast(r.max_x - r.min_x);
+    const height: u32 = @intCast(r.max_y - r.min_y);
+    // No layer made where no group open passes it: most blended groups.
+    const low = lowestPassed(h, opens);
+    if (low == opens.len or opens[low].surface == null) return null;
+    const copy = Layer.make(e, width, height) orelse return null;
+    if (!passedUnder(e, h, copy, path, opens, .{ r.min_x, r.min_y })) {
+        copy.free(e);
+        return null;
+    }
+    const pens: [*]const graphics.Pen = @ptrCast(@alignCast(o.layer.surface.pixels.?));
+    const pen_at = o.pensAt();
+    fx.drawGroup(e.vb, copy.canvas, path, &h.page.fx, Images{ .h = h }, pens, o.layer.surface.width, o.layer.surface.height, o.layer.surface.pitch, pen_at[0], pen_at[1], asDrawn(e, group), @floatFromInt(dest[0]), @floatFromInt(dest[1]));
+    return copy;
+}
+
+/// `copy`, made by `blendPassed`, put on `under` at `r` where it is
+/// opaque.
+fn layOpaque(copy: Layer, under: *rtg.Surface, r: graphics.Rect) void {
+    const width: u32 = @intCast(r.max_x - r.min_x);
+    const height: u32 = @intCast(r.max_y - r.min_y);
+    var y: u32 = 0;
+    while (y < height) : (y += 1) {
+        const from = copy.surface.pixels.? + @as(usize, y) * copy.surface.pitch;
+        const to = under.pixels.? + @as(usize, @intCast(r.min_y + @as(i32, @intCast(y)))) * under.pitch + @as(usize, @intCast(r.min_x)) * 4;
+        var x: usize = 0;
+        while (x < width) : (x += 1) {
+            if (from[x * 4 + 3] == 255) @memcpy(to[x * 4 ..][0..4], from[x * 4 ..][0..4]);
+        }
+    }
+}
+
+/// The first of `opens` from which on each passes a backdrop through
+/// (`passedUnder`); `opens.len` where the innermost does not.
+fn lowestPassed(h: *_page.Held, opens: []const Open) usize {
     const effects = h.page.fx.effects.items();
     var low = opens.len;
     while (low > 0) : (low -= 1) {
@@ -1549,6 +1588,15 @@ fn passedUnder(e: *Effects, h: *_page.Held, copy: Layer, path: *vector.Path, ope
         }
         if (o.zoom != null or o.pre != null or o.at != null or o.raster != 1 or o.kept != null or !fx.passesBackdrop(og)) break;
     }
+    return low;
+}
+
+/// What is under a backdrop past the groups open (`opens`) that pass it
+/// (`fx.passesBackdrop`) laid onto `copy`, whose pen (0, 0) is at
+/// `corner` of the layer drawn on now: what the outermost is laid on,
+/// each one's layer over it. False, nothing laid, where none passes it.
+fn passedUnder(e: *Effects, h: *_page.Held, copy: Layer, path: *vector.Path, opens: []const Open, corner: [2]i32) bool {
+    const low = lowestPassed(h, opens);
     if (low == opens.len) return false;
     const base = opens[low].surface orelse return false;
     // Where a pixel of the layer drawn on now is on each one down to
@@ -2389,7 +2437,8 @@ const Effects = struct {
 /// `surface`, where it is the library's own -, its corner at the page's
 /// (`o.left`, `o.top`) and the page's corner at (`ox`, `oy`), within
 /// `current`: cut, moved and faded as `group` says, its filter run.
-fn layGroup(e: *Effects, h: *_page.Held, o: Open, group: fx.Group, path: *vector.Path, to: *graphics.RastPort, surface: ?*rtg.Surface, ox: i32, oy: i32, current: graphics.Rect) void {
+/// `opens`: the groups open around it.
+fn layGroup(e: *Effects, h: *_page.Held, o: Open, group: fx.Group, path: *vector.Path, to: *graphics.RastPort, surface: ?*rtg.Surface, ox: i32, oy: i32, current: graphics.Rect, opens: []const Open) void {
     // Where its pixels land within the clip.
     const within_clip = fx.Span{ current.min_x - (ox + o.left), current.min_y - (oy + o.top), current.max_x - (ox + o.left), current.max_y - (oy + o.top) };
     const dest = fx.groupDestination(group, o.source, within_clip) orelse return;
@@ -2410,7 +2459,10 @@ fn layGroup(e: *Effects, h: *_page.Held, o: Open, group: fx.Group, path: *vector
             }) orelse return;
             defer e.vb.DisposeCanvas(canvas);
             const pen_at = o.pensAt();
+            const passed: ?Layer = if (opens.len > 0) @call(.never_inline, blendPassed, .{ e, h, o, group, path, r, dest, opens }) else null;
+            defer if (passed) |l| l.free(e);
             fx.drawGroup(e.vb, canvas, path, &h.page.fx, Images{ .h = h }, pens, o.layer.surface.width, o.layer.surface.height, o.layer.surface.pitch, pen_at[0], pen_at[1], asDrawn(e, group), @floatFromInt(dest[0]), @floatFromInt(dest[1]));
+            if (passed) |l| layOpaque(l, under, r);
             return;
         }
     }

@@ -575,7 +575,7 @@ pub fn layout(l: *Layout, box: *Box, inner: Containing, height_in: ?i32, least: 
     defer l.leaveMeasured();
     const mark = l.waiting.len;
     // A height given, held in by the least and greatest.
-    const height: ?i32 = if (height_in) |h| @max(least, if (most) |m| @min(h, m) else h) else null;
+    var height: ?i32 = if (height_in) |h| @max(least, if (most) |m| @min(h, m) else h) else null;
     var g = Grid{ .l = l, .box = box, .st = box.style, .rtl = inner.rtl, .frame = frameFor(l, box) };
     defer g.deinit();
     // Its items' frames are its own to give.
@@ -599,17 +599,33 @@ pub fn layout(l: *Layout, box: *Box, inner: Containing, height_in: ?i32, least: 
     try buildTracks(&g, row, height);
     g.row_spread = rowSpread(&g, height);
 
+    // Size containment: the grid's own size as if it held no items
+    // (`intrinsic`, and its rows here where its height is not known),
+    // its tracks then sized in it with them, as Blink lays it out
+    // (contain-size-grid-003; since html.library 1.76).
     try columnContributions(&g);
-    containedSizes(&g, column);
     try sizeTracks(&g, column, inner.width, .layout, 0, null);
     // The items' widths with the room `justify-content` puts between the
     // columns.
     alignTracks(&g, column, inner.width);
     try rowContributions(&g);
-    containedSizes(&g, row);
+    var contained_height: ?i32 = null;
+    if (height == null and box_mod.heightContained(box)) {
+        containedSizes(&g, row);
+        try sizeTracks(&g, row, null, .layout, least, most);
+        var h = g.axes[row].total();
+        if (most) |m| h = @min(h, m);
+        h = @max(h, least);
+        contained_height = h;
+        height = h;
+        for (g.items.items()) |*it| it.contained_min[row] = 0;
+        try rowContributions(&g);
+        try buildTracks(&g, row, h);
+        g.row_spread = rowSpread(&g, h);
+    }
     try sizeTracks(&g, row, height, .layout, least, most);
 
-    const rows_total = g.axes[row].total();
+    const rows_total = contained_height orelse g.axes[row].total();
     var content_height = height orelse rows_total;
     if (height == null) {
         if (most) |m| content_height = @min(content_height, m);
@@ -626,11 +642,9 @@ pub fn layout(l: *Layout, box: *Box, inner: Containing, height_in: ?i32, least: 
     // Columns sized once more where an item's widths hang on the rows'
     // heights (§12.1's third step), the rows then again (its fourth).
     if (try remeasure(&g)) {
-        containedSizes(&g, column);
         try sizeTracks(&g, column, inner.width, .layout, 0, null);
         alignTracks(&g, column, inner.width);
         try rowContributions(&g);
-        containedSizes(&g, row);
         try sizeTracks(&g, row, if (height == null) null else content_height, .layout, least, most);
         if (height == null) {
             content_height = g.axes[row].total();
@@ -1609,10 +1623,14 @@ fn buildTracks(g: *Grid, a: usize, basis: ?i32) Error!void {
             if (e < ax.fit_first or e >= ax.fit_first +| ax.fit_count) continue;
             t.collapsed = true;
         }
-        for (g.items.items()) |it| {
+        // A grid whose size along the axis is contained, of none known
+        // there: sized as if it held no items, its `auto-fit` tracks all
+        // collapsed (contain-size-grid-003; since html.library 1.76).
+        const contained = if (a == column) box_mod.widthContained(g.box) else box_mod.heightContained(g.box);
+        if (!(contained and basis == null)) for (g.items.items()) |it| {
             var i = it.start[a];
             while (i < it.end(a)) : (i +|= 1) tracks[@intCast(i)].collapsed = false;
-        }
+        };
         for (tracks) |*t| {
             if (!t.collapsed) continue;
             t.min = .{ .fixed = 0 };

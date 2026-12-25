@@ -78,6 +78,7 @@ test {
     _ = @import("page/counters.zig");
     _ = @import("page/wrap.zig");
     _ = @import("page/fx.zig");
+    _ = @import("page/stopcolour.zig");
     _ = @import("page/inline_svg.zig");
     _ = @import("page/svg_space.zig");
     _ = @import("page/space.zig");
@@ -178,6 +179,7 @@ test {
     _ = @import("tests/review35h.zig");
     _ = @import("tests/margin_quirk.zig");
     _ = @import("tests/textfx_r36.zig");
+    _ = @import("tests/text_r38.zig");
     _ = @import("tests/review36a.zig");
     _ = @import("tests/review36b.zig");
     _ = @import("tests/review36d.zig");
@@ -192,5 +194,9 @@ test {
     _ = @import("tests/review32b.zig");
     _ = @import("tests/frames_r37.zig");
     _ = @import("tests/review_r37.zig");
+    _ = @import("tests/sizing_r38.zig");
+    _ = @import("tests/paint_r38.zig");
+    _ = @import("tests/review38a.zig");
+    _ = @import("tests/review38b.zig");
     _ = @import("tests/page.zig");
 }

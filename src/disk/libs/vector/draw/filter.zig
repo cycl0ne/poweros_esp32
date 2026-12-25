@@ -324,7 +324,12 @@ const Filter = struct {
             vector.FILTER_TILE => {
                 const in = try filter.input(primitive.in, linear);
                 defer filter.done(in);
-                tile(out, in.image, area, box);
+                // The source's subregion is the filter's region, not
+                // where it was drawn (since 1.10).
+                var image = in.image;
+                if (primitive.in == vector.FILTERIN_SOURCE or primitive.in == vector.FILTERIN_SOURCEALPHA)
+                    image.box = area.whole();
+                tile(out, image, area, box);
             },
             vector.FILTER_IMAGE => placeImage(out, area, box, &primitive.as.image, linear),
             vector.FILTER_MORPHOLOGY => {

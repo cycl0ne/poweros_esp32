@@ -312,6 +312,20 @@ pub fn of(node: *const Node, h: *Hints) void {
         .pre => {
             if (tree.attribute(node, "wrap") != null) h.add("white-space", "pre-wrap", .{});
         },
+        // A text area's `wrap` (HTML's 4.10.11), as Blink's
+        // `HTMLTextAreaElement` hints it: `off` keeps each line whole,
+        // any other value wraps them (since 1.76).
+        .textarea => if (tree.attributeValue(node, "wrap")) |v| {
+            if (ascii.eqlIgnoreCase(v, "off")) {
+                h.add("white-space-collapse", "preserve", .{});
+                h.add("text-wrap-mode", "nowrap", .{});
+                h.add("overflow-wrap", "normal", .{});
+            } else {
+                h.add("white-space-collapse", "preserve", .{});
+                h.add("text-wrap-mode", "wrap", .{});
+                h.add("overflow-wrap", "break-word", .{});
+            }
+        },
         // A line break that clears the floats (HTML's 15.3.3): the line
         // after it below them, the block past them where it ends its
         // last (since 1.39).

@@ -807,8 +807,8 @@ test "text-transform: the full case, words across inline boxes, full width, full
     // A word goes on across an inline box; an apostrophe between letters
     // is inside one; a digit is the first letter of its word; a low line
     // joins; ǆ has a title case of its own, and ß is Ss; a small Roman
-    // numeral is a letter, a capital Ǆ stays, circled letters are none.
-    try testing.expectEqualStrings("Hello Wor'ld Don't 3rd _X ǅemal (Ok) Ss Ⅰⅰ Ǆa ⓐⓐ", linesOf(&laid, 1).text);
+    // numeral is a letter, a capital Ǆ is ǅ (Chrome 159), circled letters are none.
+    try testing.expectEqualStrings("Hello Wor'ld Don't 3rd _X ǅemal (Ok) Ss Ⅰⅰ ǅa ⓐⓐ", linesOf(&laid, 1).text);
     // A sigma at a word's end is final, whichever box ends the word; one
     // the next box's text goes on from, past an apostrophe, is not.
     try testing.expectEqualStrings("οδος σας σ. οδος οδοσx οδοσ'α οδοςα", linesOf(&laid, 2).text);

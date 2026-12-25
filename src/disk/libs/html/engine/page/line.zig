@@ -658,25 +658,7 @@ pub fn layout(l: *Layout, block: *Box, width: i32, inner: flow.Containing) Error
     if (styled_first and spans.len > 1) {
         // All of it was put in in the first line's styles, for where
         // that line ends: put in again, the rest in the boxes' own.
-        const next = units.items()[spans.items()[1].first];
-        // Broken inside a word with a hyphen (`hyphenationOf`).
-        const hyphenated = next.inside and units.items()[spans.items()[1].first - 1].hyphen > 0;
-        c.deinit();
-        c = .{ .l = l, .block = block, .inner = inner, .first = true, .switch_item = next.item, .switch_at = next.start };
-        l.bfc.reset(floats_mark);
-        try c.begin();
-        units.len = 0;
-        try unitsOf(&c, &units);
-        for (units.items(), 0..) |u, k| {
-            if (u.item >= c.switched_item) {
-                c.first_end = @intCast(k);
-                break;
-            }
-        }
-        // It ends with its hyphen again, in its own style there.
-        if (hyphenated and c.first_end != none) endFirstHyphenated(&c, units.items());
-        spans.len = 0;
-        try breakLines(&c, &units, width, indent, &spans);
+        try restyleFirst(&c, &units, &spans, width, indent, floats_mark);
     }
     for (c.items.items()) |item| {
         if (item.kind == .text and item.style.text.text_emphasis_style.shape != .none) c.marked = true;
@@ -768,9 +750,12 @@ pub fn layout(l: *Layout, block: *Box, width: i32, inner: flow.Containing) Error
     @memcpy(out.lines, lines.items());
     out.fragments = l.pool.alloc(box_mod.Fragment, fragments.len) orelse return error.OutOfMemory;
     @memcpy(out.fragments, fragments.items());
-    // The text, the hyphens the lines show after it.
-    const length = c.text.len + c.after.len;
+    // The text, the hyphens the lines show after it, and the
+    // `text-overflow` string they may end with where its line breaks
+    // are spaces.
     try c.text.appendSlice(l.memory, c.after.items());
+    if (overflowString(block)) |mark| out.mark = try spacedMark(l, &c.text, mark);
+    const length = c.text.len;
     out.text = (l.pool.dupeZ(c.text.items()) orelse return error.OutOfMemory)[0..length];
     if (c.anchors.len > 0) {
         const anchors = l.pool.alloc(box_mod.Anchor, c.anchors.len) orelse return error.OutOfMemory;
@@ -1146,6 +1131,7 @@ fn layoutAround(c: *Content, units: *List(Unit), width: i32, indent: Indent, lin
             try alignLine(l, c, block, fragments, ln.first, available, used, last_line or forced, ln.rtl);
             ln.count = @as(u32, @intCast(fragments.len)) - ln.first;
             const shift = room.left - inner.bfc_x;
+            if (room.intruded) ln.end_inset = @max(0, (inner.bfc_x +| width) -| room.right);
             for (fragments.items()[ln.first..]) |*f| {
                 f.x += shift;
                 if (on_first) f.first_line = true;
@@ -1506,12 +1492,28 @@ pub fn intrinsic(l: *Layout, block: *Box) Error!flow.Sizes {
             // and a ruby column beside tabs as they make it.
             const least = (if (u.tab != null or u.hang_of != none) at else u.least) +| if (run_soft) 0 else c.startDelta(units.items(), run_first, k, false);
             run +|= least;
-            run_hang = hangAfter(u, least, run_hang);
+            // What hangs before a forced break hangs at its line's end
+            // (since 1.76): `X <span style="white-space: pre-line">`
+            // and its line feed is as wide as the `X`.
+            if (!u.forced) run_hang = hangAfter(u, least, run_hang);
+        }
+        // The end of a text that does not wrap, where the block's words
+        // break anywhere: a soft wrap for the least width, as Blink has
+        // the boundaries of such boxes (since 1.76).
+        if (wordBreakingOf(block.style) == .anywhere and line_breaking.nowrapBoundary(&c, units.items(), index)) {
+            s.min = @max(s.min, run -| run_hang);
+            run = 0;
+            run_hang = 0;
+            run_pen = .{};
+            run_first = k + 1;
+            run_soft = true;
         }
         const w = line_pen.width(&c, units.items(), k, line_width) +| c.startDelta(units.items(), line_first, k, false);
         line_width +|= w;
-        line_hang = hangAfter(u, w, line_hang);
-        line_gone = if (u.kept and !u.edge) 0 else if (u.edge) line_gone else line_hang;
+        if (!u.forced) {
+            line_hang = hangAfter(u, w, line_hang);
+            line_gone = if (u.kept and !u.edge) 0 else if (u.edge) line_gone else line_hang;
+        }
         if (u.forced) {
             line_first = k + 1;
             run_first = k + 1;
@@ -1679,4 +1681,88 @@ pub fn placeMarker(l: *Layout, item: *Box) Error!void {
     const baseline = item.first_baseline orelse (item.border[top] + item.padding[top] + before);
     marker.y = baseline - before;
     marker.first_baseline = before;
+}
+
+/// The string `block`'s `text-overflow` may end its lines with - its own,
+/// or its parent's for an anonymous block - where it is one (as
+/// `paint/text.textOverflowOf` takes it); null otherwise.
+pub fn overflowString(block: *const Box) ?[]const u8 {
+    const owner = if (block.flags.anonymous) (block.parent orelse return null) else block;
+    const lay = owner.style.layout;
+    const end = if (lay.text_overflow_pair) lay.text_overflow[if (owner.style.text.direction == .rtl) 0 else 1] else lay.text_overflow[0];
+    if (end.kind != .string) return null;
+    return mem.span(end.string orelse return null);
+}
+
+/// `c` put in again after its first line: that line in its own styles,
+/// the rest in the boxes', and broken into lines again. Not inlined,
+/// keeping `layout`'s frame small - the content made anew is as big as
+/// `c`.
+noinline fn restyleFirst(c: *Content, units: *List(Unit), spans: *List(Span), width: i32, indent: Indent, floats_mark: @import("float.zig").Mark) Error!void {
+    const l = c.l;
+    const next = units.items()[spans.items()[1].first];
+    // Broken inside a word with a hyphen (`hyphenationOf`).
+    const hyphenated = next.inside and units.items()[spans.items()[1].first - 1].hyphen > 0;
+    const block = c.block;
+    const inner = c.inner;
+    c.deinit();
+    c.* = .{ .l = l, .block = block, .inner = inner, .first = true, .switch_item = next.item, .switch_at = next.start };
+    l.bfc.reset(floats_mark);
+    try c.begin();
+    units.len = 0;
+    try unitsOf(c, units);
+    for (units.items(), 0..) |u, k| {
+        if (u.item >= c.switched_item) {
+            c.first_end = @intCast(k);
+            break;
+        }
+    }
+    // It ends with its hyphen again, in its own style there.
+    if (hyphenated and c.first_end != none) endFirstHyphenated(c, units.items());
+    spans.len = 0;
+    try breakLines(c, units, width, indent, spans);
+}
+
+/// `mark`, a `text-overflow` string, put after `text` with each run of
+/// line breaks a space, and where it is there - zeros where `mark` has
+/// none and is shown as it is. Not inlined, keeping `layout`'s frame
+/// small.
+noinline fn spacedMark(l: *Layout, text: *List(u8), mark: []const u8) Error![2]u32 {
+    if (mem.indexOfAny(u8, mark, "\n\r\x0B\x0C\xC2\xE2") == null) return .{ 0, 0 };
+    const start: u32 = @intCast(text.len);
+    var i: usize = 0;
+    var changed = false;
+    while (i < mark.len) {
+        var n = lineBreakAt(mark, i);
+        if (n == 0) {
+            try text.append(l.memory, mark[i]);
+            i += 1;
+            continue;
+        }
+        while (n != 0) {
+            i += n;
+            n = lineBreakAt(mark, i);
+        }
+        try text.append(l.memory, ' ');
+        changed = true;
+    }
+    if (!changed) {
+        text.len = start;
+        return .{ 0, 0 };
+    }
+    return .{ start, @intCast(text.len) };
+}
+
+/// The length of the line break `text` has at `i`, or 0: a line feed,
+/// carriage return, form feed, line tabulation, next line (U+0085), or
+/// line or paragraph separator (U+2028, U+2029) - what a `text-overflow`
+/// string shows as one space for each run of them, as Chrome does.
+pub fn lineBreakAt(text: []const u8, i: usize) usize {
+    if (i >= text.len) return 0;
+    return switch (text[i]) {
+        '\n', '\r', 0x0B, 0x0C => 1,
+        0xC2 => if (i + 1 < text.len and text[i + 1] == 0x85) 2 else 0,
+        0xE2 => if (i + 2 < text.len and text[i + 1] == 0x80 and (text[i + 2] == 0xA8 or text[i + 2] == 0xA9)) 3 else 0,
+        else => 0,
+    };
 }

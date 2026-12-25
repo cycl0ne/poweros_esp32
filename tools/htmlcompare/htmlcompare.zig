@@ -1955,6 +1955,9 @@ const Fonts = struct {
         hash.update(mem.asBytes(&font.style.kind));
         // What it may make bold (`openPart`).
         hash.update(mem.asBytes(&font.synthesis_weight));
+        // What `font-size-adjust` sizes the rest at.
+        hash.update(&.{ @intFromEnum(font.size_adjust.kind), @intFromEnum(font.size_adjust.metric) });
+        hash.update(mem.asBytes(&font.size_adjust.value));
         const look_key = look.key();
         hash.update(mem.asBytes(&look_key));
         const rest_at = @intFromPtr(rest_face);
@@ -1986,9 +1989,11 @@ const Fonts = struct {
         face.shaping = null;
         face.colour = false;
         face.bolder = 0;
+        var first = false;
         for (c.parts[0..c.count]) |*part| {
             if (!holds(part.rule, ' ')) continue;
             const opened = f.openPart(c, part) orelse continue;
+            first = true;
             face.file = opened.file;
             face.font = opened.font;
             face.metrics = opened.metrics;
@@ -2000,6 +2005,16 @@ const Fonts = struct {
         face.metrics.space = measure(face, " ", .{});
         face.metrics.zero = measure(face, "0", .{});
         face.metrics.ideograph = measure(face, "\u{6C34}", .{});
+        // Under `font-size-adjust` the rest of the list at the size that
+        // gives its first font the aspect its first available face has
+        // here, as html.library 1.76 opens it.
+        if (font.size_adjust.kind != .none and first) {
+            const want = seam.aspect(font.size_adjust.metric, &face.metrics, size);
+            const own = seam.aspect(font.size_adjust.metric, &rest_face.metrics, size);
+            if (want > 0 and own > 0 and want != own) {
+                if (f.faceAt(&rest_font, html.page_seam.snapped(size * want / own))) |scaled| c.rest = scaled;
+            }
+        }
         f.made.append(gpa, .{ .key = key, .face = face }) catch {};
         return face;
     }
@@ -2190,6 +2205,17 @@ const Fonts = struct {
                 out.script_scale_down = @as(f32, @floatFromInt(mem.readInt(i16, math[at..][0..2], .big))) / 100;
                 out.script_script_scale_down = @as(f32, @floatFromInt(mem.readInt(i16, math[at + 2 ..][0..2], .big))) / 100;
             }
+        }
+        // Of the font at the size its `font-size-adjust` draws it at, as
+        // html.library 1.76 scales them.
+        if (font.size_adjust.kind == .number and size > 0) {
+            const scale = html.page_seam.adjustedSize(&sized, &face.metrics) / size;
+            out.x_height *= scale;
+            out.cap_height *= scale;
+            out.zero_advance *= scale;
+            out.ideograph_advance *= scale;
+            out.zero_upright *= scale;
+            out.line_spacing *= scale;
         }
         return true;
     }
@@ -4324,9 +4350,12 @@ fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *con
                 }
                 // Blended: drawn onto what is under it, in its place.
                 if (g.group.blend != vector.BLEND_NORMAL) {
+                    var passed = blendPassed(groups[0..group_depth], r, g, store, &images, dest);
+                    defer if (passed) |*l| l.deinit();
                     var over = Over.init(r, .{ dest[0] + g.left, dest[1] + g.top, dest[2] + g.left, dest[3] + g.top }) orelse continue;
                     defer over.deinit();
                     effects.drawGroup(&direct, over.canvas(), over.path(), store, &images, g.raster.pens.ptr, g.raster.width, g.raster.height, g.raster.width * 4, pen_at[0], pen_at[1], g.group, @floatFromInt(dest[0]), @floatFromInt(dest[1]));
+                    if (passed) |*l| layOpaque(r, l);
                     continue;
                 }
                 // Drawn at its scale, or a fraction along, and moved by
@@ -4503,6 +4532,57 @@ fn keptSourceOf(store: *const effects.Store, g: effects.Group, page_left: i32, p
     const h: i32 = @intCast(page.height);
     const room = effects.Span{ -w - page_left, -h - page_top, 2 * w - page_left, 2 * h - page_top };
     return effects.groupSource(g, .{ -(1 << 24), -(1 << 24), 1 << 24, 1 << 24 }, room, effects.filterReach(store, g));
+}
+
+/// A group that blends blended again past the groups open round it
+/// (`open`) that only cut what they hold to a rounded box, as
+/// drawpage.zig's `blendPassed` (html.library 1.76): what the outermost
+/// is laid on with each one's raster over it, the group blended onto
+/// that, to be put on `r` at each pixel that is opaque (`layOpaque`);
+/// null where no group open passes it.
+fn blendPassed(open: []Group, r: *Raster, g: *const Group, store: *const effects.Store, images: *Images, dest: effects.Span) ?Layer {
+    var low = open.len;
+    while (low > 0) : (low -= 1) {
+        const o = &open[low - 1];
+        if (o.straight != null) {
+            if (o.group.backdrop_root) break;
+            continue;
+        }
+        if (o.zoom != null or o.pre != null or o.at != null or o.scale != 1 or !effects.passesBackdrop(o.group)) break;
+    }
+    if (low == open.len) return null;
+    const span = effects.Span{ dest[0] + g.left, dest[1] + g.top, dest[2] + g.left, dest[3] + g.top };
+    if (span[0] < 0 or span[1] < 0 or span[2] > @as(i32, @intCast(r.width)) or span[3] > @as(i32, @intCast(r.height))) return null;
+    var copy = Layer.init(span) orelse return null;
+    var direct: Direct = .{};
+    var off = [2]i32{ 0, 0 };
+    for (open[low..]) |*o| {
+        if (o.straight != null) continue;
+        off[0] += o.left + o.source[0];
+        off[1] += o.top + o.source[1];
+    }
+    const base_raster = open[low].under;
+    effects.layUnder(&direct, copy.canvas(), copy.path(), base_raster.pens.ptr, base_raster.width, base_raster.height, base_raster.width * 4, @floatFromInt(-off[0] - span[0]), @floatFromInt(-off[1] - span[1]));
+    for (open[low..]) |*o| {
+        if (o.straight != null) continue;
+        off[0] -= o.left + o.source[0];
+        off[1] -= o.top + o.source[1];
+        effects.layUnder(&direct, copy.canvas(), copy.path(), o.raster.pens.ptr, o.raster.width, o.raster.height, o.raster.width * 4, @floatFromInt(-off[0] - span[0]), @floatFromInt(-off[1] - span[1]));
+    }
+    const pen_at = g.pensAt();
+    effects.drawGroup(&direct, copy.canvas(), copy.path(), store, images, g.raster.pens.ptr, g.raster.width, g.raster.height, g.raster.width * 4, pen_at[0], pen_at[1], g.group, @floatFromInt(dest[0]), @floatFromInt(dest[1]));
+    return copy;
+}
+
+/// `copy`, made by `blendPassed`, put on `r` where it is opaque.
+fn layOpaque(r: *Raster, copy: *const Layer) void {
+    for (0..copy.height) |y| {
+        const row = (@as(usize, @intCast(copy.span[1])) + y) * r.width + @as(usize, @intCast(copy.span[0]));
+        for (0..copy.width) |x| {
+            const pen = copy.pens[y * copy.width + x];
+            if (pen >> 24 == 0xFF) r.pens[row + x] = pen;
+        }
+    }
 }
 
 /// A group being drawn: on `raster`, laid onto `under` when it ends,

@@ -937,7 +937,7 @@ pub const Placer = struct {
         const oy: f64 = toPx(by + p.layout.length(b.transform_origin.y, h));
         const oz: f64 = b.transform_origin.z;
         var m = space.Mat4.translate(ox, oy, oz);
-        if (!e.translate.none) m = m.then(space.Mat4.translate(toPx(p.layout.length(e.translate.x, w)), toPx(p.layout.length(e.translate.y, h)), e.translate.z));
+        if (!e.translate.none) m = m.then(space.Mat4.translate(p.shift(e.translate.x, w), p.shift(e.translate.y, h), e.translate.z));
         if (!e.rotate.none) m = m.then(space.Mat4.rotate(e.rotate.axis[0], e.rotate.axis[1], e.rotate.axis[2], e.rotate.angle));
         if (!e.scale.none) m = m.then(space.Mat4.scale(e.scale.factors[0], e.scale.factors[1], e.scale.factors[2]));
         if (motion.offsetOf(p.layout, p.paths, box, .{ @floatCast(ox), @floatCast(oy) }, .{ p.viewport_width, p.viewport_height })) |offset| {
@@ -967,18 +967,27 @@ pub const Placer = struct {
         return space.Mat4.translate(px, py, 0).then(space.Mat4.perspective(pe.perspective.length)).then(space.Mat4.translate(-px, -py, 0)).then(m);
     }
 
+    /// A translation's length-percentage in pixels, its percentage of
+    /// `basis` (64ths): a length alone as it is, not to a 64th, as
+    /// Blink keeps a transform's lengths in floating point (since 1.76:
+    /// `scale(100000) translate(0.001px) scale(0.00001)` moves 100px).
+    fn shift(p: Placer, value: css.LengthPercentage, basis: i32) f32 {
+        if (value.kind == .length) return value.px;
+        return toPx(p.layout.length(value, basis));
+    }
+
     /// One of a `transform`'s functions as a 4 by 4 matrix, its lengths
     /// of a box `w` by `h` (64ths).
     fn depthFunction(p: Placer, t: *const css.Transform, w: i32, h: i32) space.Mat4 {
         const v = t.values;
         return switch (t.kind) {
             .matrix => space.Mat4.fromAffine(.{ .a = v[0], .b = v[1], .c = v[2], .d = v[3], .e = v[4], .f = v[5] }),
-            .translate => space.Mat4.translate(toPx(p.layout.length(t.x, w)), toPx(p.layout.length(t.y, h)), 0),
+            .translate => space.Mat4.translate(p.shift(t.x, w), p.shift(t.y, h), 0),
             .scale => space.Mat4.scale(v[0], v[1], 1),
             .rotate => space.Mat4.rotate(0, 0, 1, v[0]),
             .skew => space.Mat4.skew(v[0], v[1]),
             .matrix3d => space.Mat4.fromColumns(v),
-            .translate3d => space.Mat4.translate(toPx(p.layout.length(t.x, w)), toPx(p.layout.length(t.y, h)), v[0]),
+            .translate3d => space.Mat4.translate(p.shift(t.x, w), p.shift(t.y, h), v[0]),
             .scale3d => space.Mat4.scale(v[0], v[1], v[2]),
             .rotate3d => space.Mat4.rotate(v[0], v[1], v[2], v[3]),
             .perspective => space.Mat4.perspective(v[0]),
@@ -1014,7 +1023,7 @@ pub const Placer = struct {
         const ox = toPx(bx + p.layout.length(b.transform_origin.x, w));
         const oy = toPx(by + p.layout.length(b.transform_origin.y, h));
         var m = vector.Matrix.translate(ox, oy);
-        if (!e.translate.none) m = m.then(vector.Matrix.translate(toPx(p.layout.length(e.translate.x, w)), toPx(p.layout.length(e.translate.y, h))));
+        if (!e.translate.none) m = m.then(vector.Matrix.translate(p.shift(e.translate.x, w), p.shift(e.translate.y, h)));
         if (!e.rotate.none and e.rotate.axis[0] == 0 and e.rotate.axis[1] == 0 and e.rotate.axis[2] != 0) {
             m = m.then(vector.Matrix.rotate(if (e.rotate.axis[2] < 0) -e.rotate.angle else e.rotate.angle));
         }
@@ -1027,7 +1036,7 @@ pub const Placer = struct {
                 const v = t.values;
                 const f: vector.Matrix = switch (t.kind) {
                     .matrix => .{ .a = v[0], .b = v[1], .c = v[2], .d = v[3], .e = v[4], .f = v[5] },
-                    .translate => vector.Matrix.translate(toPx(p.layout.length(t.x, w)), toPx(p.layout.length(t.y, h))),
+                    .translate => vector.Matrix.translate(p.shift(t.x, w), p.shift(t.y, h)),
                     .scale => vector.Matrix.scale(v[0], v[1]),
                     .rotate => vector.Matrix.rotate(v[0]),
                     .skew => .{ .c = @tan(v[0] * std.math.pi / 180), .b = @tan(v[1] * std.math.pi / 180) },
@@ -1148,6 +1157,11 @@ pub const Painter = struct {
     /// The page's index of ids, an svg's filters found by (since 1.62);
     /// none, and the tree is walked for each.
     svg_ids: ?*svg_filter.Ids = null,
+    /// The inline `<svg>`s' `<mask>`s, whether each is styled
+    /// `mask-type: luminance` (`Page.mask_types`, since 1.76): what an
+    /// HTML box's `mask-image: url(#id)` takes; none, and the mask's
+    /// attribute alone says.
+    mask_types: ?*const memory_mod.PointerMap(bool) = null,
     /// The viewport, in 64ths: what a background `fixed` to it is placed
     /// in.
     viewport_width: i32 = 0,

@@ -159,6 +159,15 @@ pub fn fillRamp(ramp: *Ramp, stops: []const vector.Stop, mixing: Mixing) void {
             .a = channel(colour.a),
         };
     }
+    // The last entry, where the line ends and past it, the last stop's
+    // colour, of those at its offset too (since 1.10).
+    const last = stops[stops.len - 1].colour;
+    if (offsetOf(stops[stops.len - 1], 0) >= 1 and stops.len > 1) ramp[255] = .{
+        .r = channel(last.r) * 255,
+        .g = channel(last.g) * 255,
+        .b = channel(last.b) * 255,
+        .a = channel(last.a),
+    };
 }
 
 fn offsetOf(stop: vector.Stop, before: f32) f32 {
@@ -244,9 +253,29 @@ pub const Sampler = struct {
     // A sweep: its centre is the focus; its start, and how far it goes.
     start: f32 = 0,
     turn: f32 = 0,
+    /// The offsets where the colour jumps - two stops at one offset, or
+    /// a stretch narrower than an entry of the ramp - (since 1.10): a
+    /// pixel on one side of one takes its colour from that side's
+    /// entries, as Skia, which mixes each pixel's colour exactly, has it
+    /// - the ramp's nearest entry may be the other side's.
+    jumps: [most_jumps]f32 = undefined,
+    jump_count: u8 = 0,
+
+    const most_jumps = 8;
 
     fn of(paint: *const vector.Paint, inverse: Matrix) Sampler {
         var s = Sampler{ .radial = paint.kind == vector.PAINT_RADIAL, .sweep = paint.kind == vector.PAINT_SWEEP, .spread = paint.spread, .inverse = inverse };
+        if (paint.stops) |stops| {
+            var before = offsetOf(stops[0], 0);
+            for (1..paint.stop_count) |i| {
+                const at = offsetOf(stops[i], before);
+                if (at - before < 1.0 / 255.0 and at > 0 and s.jump_count < most_jumps) {
+                    s.jumps[s.jump_count] = (at + before) / 2;
+                    s.jump_count += 1;
+                }
+                before = at;
+            }
+        }
         if (s.sweep) {
             s.fx = paint.cx;
             s.fy = paint.cy;
@@ -286,7 +315,23 @@ pub const Sampler = struct {
             },
             else => @min(@max(t, 0), 1),
         };
-        return @intFromFloat(@min(@max(spread * 255 + 0.5, 0), 255));
+        var entry: u8 = @intFromFloat(@min(@max(spread * 255 + 0.5, 0), 255));
+        // An entry across a jump from the pixel: the nearest on its side.
+        // A padded line's end is the side before a jump there, past it
+        // the side after: a pixel a float's rounding puts on the end
+        // keeps the colour it comes to (a radius of `calc(infinity *
+        // 1px)`, as Chrome 159 draws it).
+        const pad = s.spread != vector.SPREAD_REPEAT and s.spread != vector.SPREAD_REFLECT;
+        for (s.jumps[0..s.jump_count]) |jump| {
+            const at = @as(f32, @floatFromInt(entry)) / 255;
+            const before = spread < jump or (pad and jump >= 1 and t <= 1);
+            if (!before and at < jump) {
+                entry = @intFromFloat(@min(@floor(jump * 255) + 1, 255));
+            } else if (before and at >= jump) {
+                entry = @intFromFloat(@max(@ceil(jump * 255) - 1, 0));
+            }
+        }
+        return entry;
     }
 
     /// How far round from the start to the end (x, y) is.
@@ -343,6 +388,24 @@ test "a ramp holds its ends past the first and last stops, and mixes between" {
     fillRamp(&ramp, &step, .{});
     try testing.expectEqual(@as(f32, 255), ramp[127].r);
     try testing.expectEqual(@as(f32, 255), ramp[128].b);
+}
+
+test "two stops at the end: the line's end and past it the last one's colour; a pixel short of a jump the colour before it" {
+    var ramp: Ramp = undefined;
+    const stops = [_]vector.Stop{ .{ .offset = 0, .colour = blue }, .{ .offset = 1, .colour = blue }, .{ .offset = 1, .colour = red } };
+    fillRamp(&ramp, &stops, .{});
+    try testing.expectEqual(@as(f32, 255), ramp[254].b);
+    try testing.expectEqual(@as(f32, 255), ramp[255].r);
+    try testing.expectEqual(@as(f32, 0), ramp[255].b);
+    // Pixel 99's centre is at 0.995 of the line: before the jump, an
+    // entry short of the last; pixel 100 past it.
+    const paint = vector.Paint{ .kind = vector.PAINT_LINEAR, .x1 = 0, .y1 = 0, .x2 = 100, .y2 = 0, .stops = &stops, .stop_count = stops.len };
+    const sampler = kindOf(&paint, .{}).gradient;
+    try testing.expectEqual(@as(u8, 254), sampler.index(99, 0).?);
+    try testing.expectEqual(@as(u8, 255), sampler.index(100, 0).?);
+    // On the end itself: before the jump there.
+    const ends = vector.Paint{ .kind = vector.PAINT_LINEAR, .x1 = 0, .y1 = 0, .x2 = 99.5, .y2 = 0, .stops = &stops, .stop_count = stops.len };
+    try testing.expectEqual(@as(u8, 254), kindOf(&ends, .{}).gradient.index(99, 0).?);
 }
 
 test "a sweep: round from its start angle to its end, padded past them, none of no angle that does not pad" {

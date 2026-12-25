@@ -1792,7 +1792,7 @@ pub fn keepLength(b: *Builder, scratch: *const calc.Tree, root: u32) Error!css.L
     if (linear(scratch, root)) |sum| return sum;
     const memory = b.context.memory;
     var copy: calc.Tree = .{};
-    const top = calc.simplify(scratch, root, &copy, memory, .{}) catch |err| {
+    const top = calc.simplify(scratch, root, &copy, memory, .{ .hint = .length }) catch |err| {
         copy.deinit(memory);
         switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -2868,7 +2868,7 @@ pub fn fromFarEdge(b: *Builder, lp: css.LengthPercentage) Error!css.LengthPercen
             var tree: calc.Tree = .{};
             const top = made: {
                 errdefer tree.deinit(memory);
-                const copied = calc.simplify(&e.tree, e.root, &tree, memory, .{}) catch |err| switch (err) {
+                const copied = calc.simplify(&e.tree, e.root, &tree, memory, .{ .hint = .length }) catch |err| switch (err) {
                     error.OutOfMemory => return error.OutOfMemory,
                     error.Complex => {
                         tree.deinit(memory);

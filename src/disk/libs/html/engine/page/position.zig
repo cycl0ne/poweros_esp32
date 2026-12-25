@@ -838,7 +838,14 @@ fn layOutIn(l: *Layout, w: Waiting, frame_given: Frame, mid: [2]?i32) Error!Plac
                 room = @max(0, span[1] -| span[0]);
             }
         }
-        l.crossing = .{ .box = box, .room = room };
+        // Stretched down between its insets - `normal` or `stretch`
+        // there, its height `auto` and its greatest none -: as wide along
+        // its lines as that room, measured so, as Chrome 159 measures it
+        // (css-align's stretch-intrinsic-size-htb-vrl; since 1.76).
+        const down: ?css.Alignment = if (t_in != null and b_in != null) alignOf(st.layout.align_self) else null;
+        const exact = t_in != null and b_in != null and st.box.height.kind == .auto and st.box.max_height.kind == .none and
+            (if (down) |a| a.kind == .stretch else true);
+        l.crossing = .{ .box = box, .room = room, .exact = exact };
     }
 
     // --- across (10.3.7, 10.3.8) ---
@@ -892,6 +899,16 @@ fn layOutIn(l: *Layout, w: Waiting, frame_given: Frame, mid: [2]?i32) Error!Plac
         const ml: i32 = if (ml_auto) 0 else box.margin[left];
         const mr: i32 = if (mr_auto) 0 else box.margin[right];
         given_w = @max(0, stretchRoom(W, l_in, r_in, static_x, static_rtl) -| ml -| mr -| bp_x);
+    } else if (replaced_size == null and area != null and l_in == null and r_in == null and st.box.width.kind == .stretch) {
+        // Its static position an area, no inset across: the room that
+        // area leaves as it aligns it (`Area.span`), as Chrome 159
+        // stretches a box of `justify-self: center` 300 wide about a
+        // parent 100 wide 100 from its containing block's start
+        // (css-align's justify-self-static-position-auto-width; since
+        // html.library 1.76).
+        const ml: i32 = if (ml_auto) 0 else box.margin[left];
+        const mr: i32 = if (mr_auto) 0 else box.margin[right];
+        given_w = @max(0, fit_frame.width -| fit_x -| ml -| mr -| bp_x);
     }
     if (replaced_size == null and given_w == null) {
         // A width of what it holds, and a table's: as wide as that, its
@@ -912,6 +929,12 @@ fn layOutIn(l: *Layout, w: Waiting, frame_given: Frame, mid: [2]?i32) Error!Plac
             const held = @min(W -| from -| to, W) -| ml -| mr -| bp_x;
             const sizes = try flow.intrinsic(l, box);
             given_w = @min(@max(sizes.min, held), sizes.max);
+        } else if (box.part == .wrapper and area == null) {
+            // A table stretched by its `justify-self`: as wide as the
+            // room its insets leave, no narrower than its content can be
+            // (below), as Chrome 159 stretches it (css-align's
+            // table-justify-self-stretch; since html.library 1.76).
+            given_w = @max(0, room);
         }
     }
     // A table no narrower than its content can be, whatever width it is
@@ -950,14 +973,6 @@ fn layOutIn(l: *Layout, w: Waiting, frame_given: Frame, mid: [2]?i32) Error!Plac
             }
         }
     }
-    // An `auto` width its `justify-self` puts somewhere: as wide as its
-    // content asks within the room its insets leave (fit-content).
-    if (justify != null and !stretches and given_w == null and st.box.width.kind == .auto) {
-        const sizes = try flow.intrinsic(l, box);
-        const ml: i32 = if (ml_auto) 0 else box.margin[left];
-        const mr: i32 = if (mr_auto) 0 else box.margin[right];
-        given_w = @min(@max(sizes.min, W -| l_in.? -| r_in.? -| ml -| mr -| bp_x), sizes.max);
-    }
     // Shrunk to fit, its content measured within its height where that
     // is known (`flow.intrinsicIn`): the one it is given, or the one its
     // insets stretch it to, as Blink measures it.
@@ -965,10 +980,31 @@ fn layOutIn(l: *Layout, w: Waiting, frame_given: Frame, mid: [2]?i32) Error!Plac
         @max(0, H -| t_in.? -| b_in.? -| (if (mt_auto) 0 else box.margin[top]) -| (if (mb_auto) 0 else box.margin[bottom]))
     else
         null };
+    // An `auto` width its `justify-self` puts somewhere: as wide as its
+    // content asks within the room its insets leave (fit-content) -
+    // measured within the height its insets stretch it to, as Chrome 159
+    // measures it (css-align's stretch-intrinsic-size-*; since
+    // html.library 1.76).
+    if (justify != null and !stretches and given_w == null and st.box.width.kind == .auto) {
+        const sizes = try flow.intrinsicIn(l, box, measure_in[0], measure_in[1]);
+        const ml: i32 = if (ml_auto) 0 else box.margin[left];
+        const mr: i32 = if (mr_auto) 0 else box.margin[right];
+        given_w = @min(@max(sizes.min, W -| l_in.? -| r_in.? -| ml -| mr -| bp_x), sizes.max);
+    }
     var across = try solveAcross(l, box, fit_frame, given_w, l_in, r_in, ml_auto, mr_auto, fit_x, fit_rtl, bp_x, measure_in);
     if (replaced_size == null) {
-        var most: ?i32 = if (st.box.max_width.kind != .none) flow.specifiedSize(l, box, st.box.max_width, W, bp_x) else null;
-        var least = flow.specifiedSize(l, box, st.box.min_width, W, bp_x);
+        // A least or greatest width of a keyword: what its content asks,
+        // fit-content's in the room its insets leave, `stretch`'s that
+        // room, as Chrome 159 holds it in (keyword-sizes-on-abspos;
+        // since html.library 1.76).
+        var limit_sizes: ?flow.Sizes = null;
+        if (flow.needsSizes(st.box.min_width) or flow.needsSizes(st.box.max_width)) limit_sizes = try flow.intrinsicIn(l, box, measure_in[0], measure_in[1]);
+        const limit_ml: i32 = if (ml_auto) 0 else box.margin[left];
+        const limit_mr: i32 = if (mr_auto) 0 else box.margin[right];
+        const limit_room = stretchRoom(W, l_in, r_in, static_x, static_rtl) -| limit_ml -| limit_mr;
+        const fill_w: i32 = @max(0, limit_room -| bp_x);
+        var most: ?i32 = if (st.box.max_width.kind == .stretch) fill_w else if (st.box.max_width.kind != .none) flow.specified(l, box, st.box.max_width, W, bp_x, limit_sizes, limit_room) else null;
+        var least = if (st.box.min_width.kind == .stretch) fill_w else flow.specified(l, box, st.box.min_width, W, bp_x, limit_sizes, limit_room);
         if (flow.transferredWidths(l, box, H)) |t| flow.withTransferred(&least, &most, t);
         if (most) |m| {
             if (across.width > m) {
@@ -1033,6 +1069,33 @@ fn layOutIn(l: *Layout, w: Waiting, frame_given: Frame, mid: [2]?i32) Error!Plac
     }
     if (stretched_picture) forced = given_h;
     const saved_margin = box.margin;
+    // A least or greatest height of `stretch`: the room its insets leave,
+    // its static position for an `auto` one (`stretchRoom`), less its
+    // margins - its height held in by that, laid out first where what it
+    // holds makes it (`flow.layoutBlock` leaves them to this), as Chrome
+    // 159 holds it in (keyword-sizes-on-abspos; since html.library 1.76).
+    if (replaced_size == null and area == null and (st.box.min_height.kind == .stretch or st.box.max_height.kind == .stretch)) {
+        const fill_mt: i32 = if (mt_auto) 0 else box.margin[top];
+        const fill_mb: i32 = if (mb_auto) 0 else box.margin[bottom];
+        const fill_h: i32 = @max(0, stretchRoom(H, t_in, b_in, static_y, false) -| fill_mt -| fill_mb -| bp_y);
+        var held = forced orelse given_h;
+        if (held == null) {
+            const waiting_mark = l.waiting.len;
+            _ = try flow.layoutBlock(l, box, .{ .width = across.width +| bp_x, .exact = true, .percent_basis = W, .height = H, .rtl = st.text.direction == .rtl });
+            l.waiting.len = waiting_mark;
+            box.margin = saved_margin;
+            held = box.height -| bp_y;
+        }
+        // Held in by both, the least winning (CSS 2's 10.7): a length
+        // beside a `stretch` too, which `flow.layoutBlock` then leaves
+        // as it is - Chrome 159 makes a box of `min-height: stretch` 100
+        // and `max-height: 50px` 100 high.
+        const lo: i32 = if (st.box.min_height.kind == .stretch) fill_h else flow.specified(l, box, st.box.min_height, H, bp_y, null, 0) orelse 0;
+        const hi: ?i32 = if (st.box.max_height.kind == .stretch) fill_h else if (st.box.max_height.kind == .none) null else flow.specified(l, box, st.box.max_height, H, bp_y, null, 0);
+        var h = held.?;
+        if (hi) |m| h = @min(h, m);
+        forced = @max(h, lo);
+    }
     if (forced != null and flow.needsSizes(st.box.max_height)) {
         // At most as high as what it holds.
         const waiting_mark = l.waiting.len;

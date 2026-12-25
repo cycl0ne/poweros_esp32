@@ -641,6 +641,14 @@ pub fn addText(c: *Content, b: *Box) Error!void {
         switch (collapse) {
             .collapse => {
                 if (c.after_space) continue;
+                // A segment break beside a zero width space goes, its
+                // spaces with it, as Blink's `ShouldRemoveNewline`
+                // removes it (since 1.76).
+                if (zeroSpaceBreak(c.text.items(), text, i - 1, collapse)) |end| {
+                    i = end;
+                    c.after_space = true;
+                    continue;
+                }
                 try c.text.append(m, ' ');
                 c.after_space = true;
             },
@@ -702,6 +710,22 @@ pub fn addText(c: *Content, b: *Box) Error!void {
     // What follows a text combined collapses on its own.
     if (combining) c.after_space = false;
     try c.endRun(b, st, face, v, start, run);
+}
+
+/// Where the white space at `from` in `text` ends, if it holds a line
+/// feed and a zero width space is just before it (the end of `before`,
+/// the text laid out so far) or just after it: the segment break CSS
+/// Text removes there; null otherwise.
+fn zeroSpaceBreak(before: []const u8, text: []const u8, from: usize, collapse: css.WhiteSpaceCollapse) ?usize {
+    const zwsp = "\u{200B}";
+    var end = from;
+    var feed = false;
+    while (end < text.len and spaceIn(collapse, text[end])) : (end += 1) {
+        if (text[end] == '\n') feed = true;
+    }
+    if (!feed) return null;
+    if (std.mem.endsWith(u8, before, zwsp) or std.mem.startsWith(u8, text[end..], zwsp)) return end;
+    return null;
 }
 
 /// A line feed kept in a text combined, at `source` in its box's

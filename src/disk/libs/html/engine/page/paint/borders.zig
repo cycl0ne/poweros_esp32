@@ -1114,7 +1114,10 @@ pub fn boxShadows(p: *Painter, box: *const Box, st: *const css.Style, own: Area,
         const colour = colourOf(st, s.colour);
         if (colour >> 24 == 0) continue;
         const shape = if (inset) r.of(.padding_box) else r.outer;
-        if (shape.width <= 0 or shape.height <= 0) continue;
+        // An empty box's outer shadow drawn as far as it spreads (since
+        // 1.76), as Chrome 159 draws it.
+        const swell: f32 = if (inset) 0 else 2 * @max(0, s.spread);
+        if (shape.width < 0 or shape.height < 0 or shape.width + swell <= 0 or shape.height + swell <= 0) continue;
         // Where it may draw, from the border box's corner: inside
         // the padding box, or as far as the shadow's blur reaches.
         var ink = [4]f32{ shape.x, shape.y, shape.x + shape.width, shape.y + shape.height };

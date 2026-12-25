@@ -89,7 +89,7 @@ pub fn breaksOf(c: *Content, breaks: *List(u32)) Error!void {
     try unicodeBreaks(c, breaks);
     // `break-spaces`: one after every space too, between two as well
     // (CSS Text 3's 5.1) - and after every ideographic space, as Blink
-    // breaks there (since 1.67).
+    // breaks there (since 1.67), and every tab (since 1.76).
     const m = c.l.memory;
     const text = c.text.items();
     var spaces: List(u32) = .{};
@@ -101,14 +101,17 @@ pub fn breaksOf(c: *Content, breaks: *List(u32)) Error!void {
         // the line breaking rules run spaces together, Blink ends the
         // run at the box (`X <span style="white-space: pre">\t</span>`).
         if (!wraps(item.style) and item.start > 0 and item.start < item.end and vanishes(text[item.start]) and vanishes(text[item.start - 1])) try spaces.append(m, item.start);
+        try southeastAsianBreaks(c, item, &spaces);
         if (item.style.text.white_space_collapse != .break_spaces) continue;
         var at = item.start;
         while (at < item.end) : (at += 1) {
-            if (text[at] == ' ' and at + 1 < text.len) try spaces.append(m, at + 1);
+            if ((text[at] == ' ' or text[at] == '\t') and at + 1 < text.len) try spaces.append(m, at + 1);
             if (at + 3 <= item.end and at + 3 < text.len and mem.eql(u8, text[at .. at + 3], ideographic_space)) try spaces.append(m, at + 3);
         }
     }
     if (spaces.len == 0) return;
+    // An item's breaks between clusters before its spaces'.
+    std.mem.sort(u32, spaces.items(), {}, std.sort.asc(u32));
     var merged: List(u32) = .{};
     defer merged.deinit(m);
     const found = breaks.items();
@@ -123,6 +126,69 @@ pub fn breaksOf(c: *Content, breaks: *List(u32)) Error!void {
     }
     breaks.len = 0;
     for (merged.items()) |at| try breaks.append(m, at);
+}
+
+/// Where text of Thai, Lao, Khmer, Myanmar and the Tai scripts may break
+/// besides (since 1.76): UAX 14 leaves their words (class SA) to a
+/// dictionary, which Chrome has and this has not, so they break between
+/// their syllables' clusters instead - not after a leading vowel, a
+/// virama or a coeng, nor before a vowel set after its consonant -,
+/// as a line of them wraps in Chrome where it is too long rather than
+/// running out of its box. Not where the item keeps its words whole
+/// (`word-break: keep-all`), breaks anywhere already, or does not wrap.
+fn southeastAsianBreaks(c: *Content, item: Item, into: *List(u32)) Error!void {
+    if (item.kind != .text or !wraps(item.style)) return;
+    const t = item.style.text;
+    if (t.word_break == .keep_all or t.line_break == .anywhere) return;
+    const text = c.text.items()[0..item.end];
+    // Their UTF-8 begins E0 B8 to E0 BB, or E1 80 to E1 82, E1 9E, E1
+    // 9F, E1 A6 to E1 AA, or EA A7 to EA A9: none else to look at.
+    if (mem.indexOfAny(u8, text[item.start..], "\xE0\xE1\xEA") == null) return;
+    const unicode_base = c.l.unicode_base;
+    var at: usize = item.start;
+    var before: u32 = 0;
+    while (at < text.len) {
+        const end = @max(at + 1, @min(text.len, unicode_base.ClusterEnd(text.ptr, text.len, at)));
+        const first = utf8.read(text[at..end]).char;
+        if (before != 0 and southeastAsian(before) and southeastAsian(first) and !keepsAfter(before) and !keepsBefore(first)) try into.append(c.l.memory, @intCast(at));
+        before = utf8.readLast(text[at..end]).char;
+        at = end;
+    }
+}
+
+/// A letter or sign of the scripts `southeastAsianBreaks` breaks: not
+/// their digits and punctuation.
+fn southeastAsian(char: u32) bool {
+    return switch (char) {
+        0x0E01...0x0E2E, 0x0E30...0x0E3A, 0x0E40...0x0E45, 0x0E47...0x0E4E => true,
+        0x0E81...0x0EBF, 0x0EC0...0x0EC6, 0x0EC8...0x0ECE, 0x0EDC...0x0EDF => true,
+        0x1000...0x103F, 0x1050...0x108F, 0x109A...0x109D, 0xA9E0...0xA9EF, 0xA9FA...0xA9FE, 0xAA60...0xAA7F => true,
+        0x1780...0x17D3, 0x17D7, 0x17DC, 0x17DD => true,
+        0x1950...0x1974, 0x1980...0x19AB, 0x19B0...0x19C9, 0x1A20...0x1A5E, 0x1A60...0x1A7C => true,
+        else => false,
+    };
+}
+
+/// What the next cluster keeps with: a vowel written before its
+/// consonant, a virama, a coeng (Khmer's sign for a consonant set
+/// below), Myanmar's killer before a stacked consonant.
+fn keepsAfter(char: u32) bool {
+    return switch (char) {
+        0x0E40...0x0E44, 0x0EC0...0x0EC4, 0x19B5...0x19B7, 0x19BA, 0xAAB5, 0xAAB6, 0xAAB9, 0xAABB, 0xAABC => true,
+        0x1039, 0x17D2, 0x1A60 => true,
+        else => false,
+    };
+}
+
+/// A vowel or sign of a cluster of its own that is set after the
+/// consonant before it: kept with it.
+fn keepsBefore(char: u32) bool {
+    return switch (char) {
+        0x0E30, 0x0E32, 0x0E33, 0x0E45, 0x0EB0, 0x0EB2, 0x0EB3 => true,
+        0x102B...0x103E, 0x1056...0x1059, 0x105E...0x1060, 0x1062...0x1064, 0x1067...0x106D, 0x1071...0x1074, 0x1082...0x108D, 0x108F, 0x109A...0x109D => true,
+        0x17B4...0x17D3, 0x17DD => true,
+        else => false,
+    };
 }
 
 /// The soft wrap opportunities UAX 14 finds, each character's by its
@@ -234,6 +300,37 @@ pub fn tailoringOf(l: *Layout, b: *const Box, style: *const css.Style) unicode.L
 /// Whether text in `style` may wrap.
 pub fn wraps(style: *const css.Style) bool {
     return style.text.text_wrap_mode == .wrap;
+}
+
+/// Whether a line may break after unit `j` - the end of a text that does
+/// not wrap, or the last of the boxes closed and the boxes out of the
+/// flow after it - when the block's words break (`overflow-wrap`), as
+/// Blink breaks between such boxes (since 1.76): not after a space, nor
+/// where the nearest box holding both the text and what follows does
+/// not wrap (`wrapsBetween`).
+pub fn nowrapBoundary(c: *const Content, units: []const Unit, j: usize) bool {
+    const items = c.items.items();
+    if (j + 1 >= units.len) return false;
+    switch (items[units[j + 1].item].kind) {
+        .close, .out => return false,
+        else => {},
+    }
+    var p = j;
+    while (p > 0) : (p -= 1) switch (items[units[p].item].kind) {
+        .close, .out => {},
+        else => break,
+    };
+    const u = units[p];
+    const item = items[u.item];
+    if (item.kind != .text or wraps(item.style) or u.end != item.end) return false;
+    if (u.end == 0 or c.text.items()[u.end - 1] == ' ') return false;
+    var q = j + 1;
+    while (q < units.len and items[units[q].item].kind == .open) q += 1;
+    if (q == units.len) return false;
+    return switch (items[units[q].item].kind) {
+        .text, .atomic => c.wrapsBetween(u.item, units[q].item),
+        else => false,
+    };
 }
 
 /// How text in `style` lets a word break where a line has nowhere else
@@ -1004,6 +1101,15 @@ pub fn wordBreakOf(c: *Content, units: []const Unit, line_start: u32, line_inden
         const start_x = x;
         x +|= w;
         const item = items[u.item];
+        // The end of a text that does not wrap, where the block breaks
+        // words: a place to break at, as Blink breaks between such boxes
+        // (overflow-wrap-break-word-nowrap-span-001, since 1.76).
+        // One too wide breaks after it (its second test).
+        if (wordBreakingOf(c.block.style) != .no and nowrapBoundary(c, units, j)) {
+            const at = WordBreak{ .unit = j, .at = u.end, .width = w };
+            if (start_x + w - u.hang <= available) last = at else if (first == null) first = at;
+            continue;
+        }
         if (item.kind != .text or u.tab != null or wordBreakingOf(item.style) == .no or c.combined(item)) continue;
         // Its clusters, up to the spaces at its end.
         var word_end = u.end;
@@ -1076,7 +1182,9 @@ pub fn cutUnit(c: *Content, units: *List(Unit), unit: u32, at: u32, width: i32) 
     const u = units.items()[unit];
     const item = c.items.items()[u.item];
     var word_end = u.end;
-    word_end = hangStart(text, item, at, word_end);
+    // Its spaces part of its word where they do not hang, as the unit
+    // was measured (`break-spaces`, since 1.76).
+    if (spacesHang(item.style) and !c.combined(item)) word_end = hangStart(text, item, at, word_end);
     var rest = u;
     rest.start = at;
     rest.break_before = true;
@@ -1267,6 +1375,13 @@ pub fn bisect(c: *Content, units: *List(Unit), spans: *List(Span), width: i32, i
         sum += x - line.indent - hang;
     }
     var lower: i32 = @divTrunc(@divTrunc(sum, @as(i32, @intCast(count))) * 8 + 5, 10);
+    // No narrower than its widest piece: in less room a word overflows,
+    // or `overflow-wrap` breaks it, which Blink's balancing takes as too
+    // narrow (`ParagraphLineBreaker`, since 1.76).
+    for (units.items()) |u| {
+        if (u.tab != null or u.forced) continue;
+        lower = @max(lower, u.width -| u.hang -| 1);
+    }
     var upper: i32 = width;
     var trial: List(Span) = .{};
     defer trial.deinit(m);

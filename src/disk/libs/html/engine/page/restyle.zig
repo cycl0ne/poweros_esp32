@@ -401,6 +401,7 @@ pub fn builderFor(page: *Page, cascade: *css.Cascade) build_mod.Builder {
     // The ids as the tree has them now (since 1.62).
     page.svg_ids.forget(page.memory);
     b.svg_ids = &page.svg_ids;
+    b.mask_types = &page.mask_types;
     b.themed = &page.themed;
     b.media = &page.media;
     b.describer.media = &page.media;

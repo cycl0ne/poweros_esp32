@@ -892,6 +892,9 @@ const Style = struct {
     /// `paint-order` puts the stroke under the fill (SVG 2; since 1.3),
     /// and the markers - since 1.7 - under both, or between them.
     stroke_first: bool = false,
+    /// `vector-effect: non-scaling-stroke` (since 1.27): its stroke as
+    /// wide as it says on the screen, whatever its transform.
+    non_scaling: bool = false,
     markers_at: MarkersAt = .last,
     /// The markers, their addresses (`#id`); empty for none (since 1.7).
     marker_start: []const u8 = "",
@@ -1878,7 +1881,16 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
             if (!p.buildShape(node, viewport)) return;
             const filled = p.doc.nodes[node].tag != .line and style.fill != .none;
             const stroked = style.stroke != .none and style.stroke_width.resolveAt(.other, viewport, style.font_size) > 0;
-            if (!style.visible) return;
+            if (!style.visible) {
+                // Hidden, its filter run all the same, on nothing drawn,
+                // as Chrome 159 runs it (since 1.27): a flood shows.
+                if (t.filtered) {
+                    p.pushLayer(&style);
+                    p.runFilters(node, matrix, &style, viewport);
+                    vb.PopLayer(p.canvas);
+                }
+                return;
+            }
             const marked = p.hasMarkers(node, &style);
             // More than one way at once, the opacity - and a mask - on a
             // layer over them all; one way, in the paint.
@@ -1920,7 +1932,18 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
             const mark = p.picture_count;
             defer p.freePictures(mark);
             if (p.paintOf(style.stroke, style.stroke_opacity * opacity, style, matrix, viewport)) |paint| {
-                const stroke = p.strokeOf(style, viewport);
+                var stroke = p.strokeOf(style, viewport);
+                // Not scaled by its transform: its widths that much
+                // larger in its units, as the transform's mean scale is.
+                if (style.non_scaling) {
+                    const m = matrix.*;
+                    const k = @sqrt(@abs(m.a * m.d - m.b * m.c));
+                    if (k > 1e-6) {
+                        stroke.width /= k;
+                        stroke.dash_offset /= k;
+                        for (p.work.dashes[0..stroke.dash_count]) |*d| d.* /= k;
+                    }
+                }
                 _ = p.vb.StrokePath(p.canvas, p.path, matrix, &paint, &stroke);
             }
         }
@@ -1934,6 +1957,10 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
             switch (p.doc.nodes[node].tag) {
                 .path => {
                     const d = p.doc.get(node, .d) orelse return false;
+                    // An empty `d` or `none` draws nothing, a filter of it
+                    // neither (since 1.27).
+                    const trimmed = std.mem.trim(u8, d, " \t\r\n\x0c");
+                    if (trimmed.len == 0 or std.mem.eql(u8, trimmed, "none")) return false;
                     _ = vb.AddPathData(path, d.ptr, @intCast(d.len));
                 },
                 .rect => {
@@ -1949,6 +1976,7 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
                 },
                 .circle => {
                     const r = p.lengthOf(node, .r, .other, viewport, 0);
+                    if (!(r > 0)) return false;
                     vb.AddEllipse(path, p.lengthOf(node, .cx, .x, viewport, 0), p.lengthOf(node, .cy, .y, viewport, 0), r, r);
                 },
                 .ellipse => {
@@ -1956,6 +1984,7 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
                     var ry = p.optionalLength(node, .ry, .y, viewport);
                     if (rx == null) rx = ry;
                     if (ry == null) ry = rx;
+                    if (!((rx orelse 0) > 0) or !((ry orelse 0) > 0)) return false;
                     vb.AddEllipse(path, p.lengthOf(node, .cx, .x, viewport, 0), p.lengthOf(node, .cy, .y, viewport, 0), rx orelse 0, ry orelse 0);
                 },
                 .line => {
@@ -4922,7 +4951,10 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
             const e = computed.effects;
             if (box.transform_count == 0 and e.translate.none and e.rotate.none and e.scale.none and isIdentity(m)) return m;
             const stroke = if (computed.painting.stroke.kind != .none) @max(0, computed.painting.stroke_width.of(diagonalOf(viewport))) else 0;
-            const reference = p.referenceBox(node, e.transform_box, stroke, viewport);
+            // `stroke-box` and `border-box` are `fill-box` for one whose
+            // stroke does not scale (csswg-drafts 9640, as Chrome 159).
+            const unscaled = computed.shape.vector_effect == .non_scaling_stroke and (e.transform_box == .stroke_box or e.transform_box == .border_box);
+            const reference = p.referenceBox(node, if (unscaled) .fill_box else e.transform_box, stroke, viewport);
             const size = [2]f32{ reference.width, reference.height };
             if (box.transform_count != 0) m = transformFrom(box.transforms.?[0..box.transform_count], size);
             var before = Matrix{};
@@ -5187,6 +5219,7 @@ fn styleFrom(s: *Style, c: *const css.Style, parent: *const Style) void {
     var at = [3]u8{ 0, 1, 2 };
     for (painting.paint_order, 0..) |part, place| at[@intFromEnum(part)] = @intCast(place);
     s.stroke_first = at[@intFromEnum(css.PaintOrderPart.stroke)] < at[@intFromEnum(css.PaintOrderPart.fill)];
+    s.non_scaling = c.shape.vector_effect == .non_scaling_stroke;
     s.markers_at = switch (at[@intFromEnum(css.PaintOrderPart.markers)]) {
         0 => .first,
         1 => .between,

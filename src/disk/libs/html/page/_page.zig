@@ -2616,6 +2616,22 @@ fn fontHook(hook: *const css.FontHook, font: *const css.Font, size: f32, out: *c
     // `line-height` is `normal` (since 1.65; css.library 1.36,
     // `LINE_SPACING_REVISION`, has room for it).
     if (!(cb.version == css.CSS_VERSION and cb.revision < LINE_SPACING_REVISION)) out.line_spacing = px(metrics.normalLineHeight());
+    // Of the font at the size its `font-size-adjust` draws it at
+    // (`seam.adjustedSize`), as Chrome 159 takes `ex` and `ch` of it
+    // (since 1.76): scaled, not measured again.
+    if (font.size_adjust.kind == .number and size > 0) {
+        var at = font.*;
+        at.size = size;
+        const scale = seam.adjustedSize(&at, &metrics) / size;
+        if (scale != 1) {
+            out.x_height *= scale;
+            out.cap_height *= scale;
+            out.zero_advance *= scale;
+            out.ideograph_advance *= scale;
+            out.zero_upright *= scale;
+            if (!(cb.version == css.CSS_VERSION and cb.revision < LINE_SPACING_REVISION)) out.line_spacing *= scale;
+        }
+    }
     return true;
 }
 

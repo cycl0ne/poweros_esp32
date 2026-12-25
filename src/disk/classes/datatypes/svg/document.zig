@@ -272,6 +272,7 @@ pub const Name = enum(u8) {
     @"image-rendering",
     @"shape-rendering",
     @"transform-origin",
+    @"vector-effect",
     // Markers.
     marker,
     @"marker-start",
