@@ -868,7 +868,8 @@ fn layOutFrameAt(owner: *Page, f: *Frame, inner: *Page) Error!void {
 
 fn layOutAt(inner: *Page, size: [2]u32) Error!void {
     const same = if (inner.viewport) |v| v[0] == size[0] and v[1] == size[1] else false;
-    if (!same or !inner.laid) {
+    // A link of it visited since (`Page.visitedAgain`, 1.78) too.
+    if (!same or !inner.laid or inner.visited_changed) {
         try inner.layOut(size[0], size[1]);
         widen(inner);
     }

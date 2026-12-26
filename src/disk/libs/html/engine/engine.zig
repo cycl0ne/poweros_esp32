@@ -131,6 +131,8 @@ test {
     _ = @import("tests/fragmentation_r36c.zig");
     _ = @import("tests/fragmentation_r37.zig");
     _ = @import("tests/fragmentation_r37c.zig");
+    _ = @import("tests/fragmentation_r40.zig");
+    _ = @import("tests/review40a.zig");
     _ = @import("tests/review33a.zig");
     _ = @import("tests/review33b.zig");
     _ = @import("tests/review33c.zig");
@@ -180,6 +182,8 @@ test {
     _ = @import("tests/margin_quirk.zig");
     _ = @import("tests/textfx_r36.zig");
     _ = @import("tests/text_r38.zig");
+    _ = @import("tests/text_r40.zig");
+    _ = @import("tests/review40c.zig");
     _ = @import("tests/review36a.zig");
     _ = @import("tests/review36b.zig");
     _ = @import("tests/review36d.zig");
@@ -203,5 +207,12 @@ test {
     _ = @import("tests/scroll_r39.zig");
     _ = @import("tests/review39a.zig");
     _ = @import("tests/review39c.zig");
+    _ = @import("tests/pos_r40.zig");
+    _ = @import("tests/review40b.zig");
+    _ = @import("tests/hit_r40.zig");
+    _ = @import("tests/extent_r40.zig");
+    _ = @import("tests/review40d.zig");
+    _ = @import("page/visited.zig");
+    _ = @import("tests/api_r40.zig");
     _ = @import("tests/page.zig");
 }

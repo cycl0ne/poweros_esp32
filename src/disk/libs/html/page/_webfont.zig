@@ -86,6 +86,9 @@ const Part = struct {
     /// The bold and italic drawn over its font (1.7), where the face the
     /// rule describes is lighter or more upright than asked (`softOf`).
     soft: graphics.FontStyle = 0,
+    /// The em it is drawn at, in 64ths, where its own aspect sets it
+    /// (`aspectEm`); 0 for the group's times its `size-adjust` (`emOf`).
+    em: u32 = 0,
 };
 
 /// A page's own font: the faces of its family taken for a font group,
@@ -103,6 +106,14 @@ pub const Composite = struct {
     italic: bool,
     /// The family's name, for diskfont's records.
     name: [*:0]const u8,
+    /// Under `font-size-adjust`, the aspect of the first available font
+    /// that each part takes at its own size (`aspectEm`); 0 for none.
+    aspect: f32 = 0,
+    /// Whether every printable character of ASCII is drawn in its first
+    /// available font (`Face.font`), told the first time a text of
+    /// ASCII asks (`_page.fallbacksIn`): its parts' states, which it
+    /// depends on, are kept as long as it is.
+    ascii_own: enum(u8) { unknown, yes, no } = .unknown,
     /// The font group, for its features, language and palette
     /// (`_look.zig`), which a part is opened with.
     font: css.Font,
@@ -150,6 +161,13 @@ fn pick(h: *Held, cascade: *css.Cascade, family: []const u8, font: *const css.Fo
         n += 1;
     }
     if (n == 0) return 0;
+    // The family's slants from the most backwards to the most forwards,
+    // which Chrome measures a slant's distance against.
+    var bounds: [2]f32 = slopeOf(all[0]);
+    for (all[1..n]) |face| {
+        const r = slopeOf(face);
+        bounds = .{ @min(bounds[0], r[0]), @max(bounds[1], r[1]) };
+    }
     // The width.
     const width = nearest(all[0..n], font.width, 100, .width);
     n = keep(all[0..n], width, .width);
@@ -171,6 +189,23 @@ fn pick(h: *Held, cascade: *css.Cascade, family: []const u8, font: *const css.Fo
             break;
         }
     }
+    // Oblique faces, those of the nearest angle (since 1.78).
+    if (n > 1 and styleOf(all[0]) == .oblique) {
+        const wanted: f32 = switch (font.style.kind) {
+            .oblique => font.style.angle,
+            .italic => italic_slope,
+            .normal => 0,
+        };
+        var best: f32 = std.math.inf(f32);
+        for (all[0..n]) |face| best = @min(best, slopeDistance(slopeOf(face), wanted, bounds));
+        var m: usize = 0;
+        for (all[0..n]) |face| {
+            if (slopeDistance(slopeOf(face), wanted, bounds) != best) continue;
+            all[m] = face;
+            m += 1;
+        }
+        n = m;
+    }
     // The weight.
     const weight = nearest(all[0..n], font.weight, 0, .weight);
     n = keep(all[0..n], weight, .weight);
@@ -181,6 +216,46 @@ fn pick(h: *Held, cascade: *css.Cascade, family: []const u8, font: *const css.Fo
 }
 
 const Axis = enum { width, weight };
+
+/// The slant Chrome takes an italic for, and from which on it looks for
+/// a more forward slant first (its `ItalicThreshold`).
+const italic_slope: f32 = 20;
+
+/// A face's range of slants in degrees: an oblique's angles, an
+/// italic's `italic_slope`, none for an upright face.
+fn slopeOf(face: *const css.FontFace) [2]f32 {
+    return switch (styleOf(face)) {
+        .oblique => face.angle,
+        .italic => .{ italic_slope, italic_slope },
+        .normal => .{ 0, 0 },
+    };
+}
+
+/// How far a face of slants `r` is from the slant `wanted`, as Chrome's
+/// font selection measures it (CSS Fonts 4 §5.2, its threshold at
+/// `italic_slope`): from 20 degrees on, more forward slants nearer
+/// first, then less forward; from 0, less forward down to upright, then
+/// more forward, then backwards; below 0 the same mirrored. `bounds`
+/// are the family's slants.
+fn slopeDistance(r: [2]f32, wanted: f32, bounds: [2]f32) f32 {
+    if (wanted >= r[0] and wanted <= r[1]) return 0;
+    if (wanted >= italic_slope) {
+        if (r[0] > wanted) return r[0] - wanted;
+        return @max(wanted, bounds[1]) - r[1];
+    }
+    if (wanted >= 0) {
+        if (r[1] >= 0 and r[1] < wanted) return wanted - r[1];
+        if (r[0] > wanted) return r[0];
+        return @max(wanted, bounds[1]) - r[1];
+    }
+    if (wanted > -italic_slope) {
+        if (r[0] > wanted and r[0] <= 0) return r[0] - wanted;
+        if (r[1] < wanted) return -r[1];
+        return r[0] - @min(wanted, bounds[0]);
+    }
+    if (r[1] < wanted) return wanted - r[1];
+    return r[0] - @min(wanted, bounds[0]);
+}
 
 fn rangeOf(face: *const css.FontFace, axis: Axis) [2]f32 {
     return switch (axis) {
@@ -290,6 +365,7 @@ fn composite(h: *Held, font: *const css.Font, size: f32, rest: []const css.Famil
     // gives its first font the aspect its first available face has
     // here, as Blink adjusts each font of a list by its own aspect
     // (since 1.76): `from-font`'s is that face's own.
+    if (font.size_adjust.kind != .none) c.aspect = seam.aspect(font.size_adjust.metric, metrics, size);
     if (font.size_adjust.kind != .none and face.font != rest_face.font) {
         const want = seam.aspect(font.size_adjust.metric, metrics, size);
         const own = seam.aspect(font.size_adjust.metric, &rest_metrics, size);
@@ -325,7 +401,7 @@ pub fn close(h: *Held, c: *Composite) void {
 fn measuresOf(h: *Held, c: *const Composite, part: *const Part, metrics: *seam.Metrics, scales: *[2]f32) void {
     const tf = part.font.?;
     const image = tf.image;
-    const em: i32 = @intCast(emOf(c, part.face));
+    const em: i32 = @intCast(partEm(c, part));
     metrics.* = .{
         .ascent = @as(i32, image.baseline) * seam.unit,
         .descent = (@as(i32, image.height) - @as(i32, image.baseline)) * seam.unit,
@@ -356,6 +432,37 @@ fn measuresOf(h: *Held, c: *const Composite, part: *const Part, metrics: *seam.M
 
 fn wholePixels(px: f32) i32 {
     return @as(i32, @intFromFloat(@round(@max(px, 0)))) * seam.unit;
+}
+
+/// The em a part is drawn at: the one its aspect sets, else `emOf`.
+fn partEm(c: *const Composite, part: *const Part) u32 {
+    return if (part.em != 0) part.em else emOf(c, part.face);
+}
+
+/// Under `font-size-adjust`, the em that gives the font of `list` the
+/// aspect of the group's first available font (`Composite.aspect`):
+/// each font of a list at the size its own aspect asks, its rule's
+/// `size-adjust` overridden, as Blink sizes them (since 1.78). Null
+/// where there is none, the metric is not one of the outline's heights,
+/// or the font cannot say.
+fn aspectEm(h: *Held, c: *const Composite, name: [*:0]const u8, list: []const utility.TagItem) ?u32 {
+    if (!(c.aspect > 0)) return null;
+    switch (c.font.size_adjust.metric) {
+        .ex_height, .cap_height => {},
+        else => return null,
+    }
+    const tb = h.tb orelse return null;
+    const opened = h.db.OpenOutlineFontTagList(name, list.ptr) orelse return null;
+    defer h.db.CloseOutlineFont(opened);
+    var fm: truetype.FontMetrics = .{};
+    tb.FontMetrics(opened.outline, &fm);
+    _page.letterHeights(tb, opened.outline, &fm);
+    if (fm.units_per_em == 0) return null;
+    const height = if (c.font.size_adjust.metric == .ex_height) fm.x_height else fm.cap_height;
+    if (height <= 0) return null;
+    const own = @as(f32, @floatFromInt(height)) / @as(f32, @floatFromInt(fm.units_per_em));
+    const scaled = @as(f32, @floatFromInt(c.em)) * c.aspect / own;
+    return @intFromFloat(std.math.clamp(@round(scaled), @as(f32, seam.unit), @as(f32, 1 << 24)));
 }
 
 /// The em a part is drawn at: the font group's times its `size-adjust`.
@@ -408,8 +515,17 @@ fn lookOf(c: *const Composite, part: *const Part) _look.Look {
     var font = c.font;
     if (!f.auto.style) switch (f.style) {
         .normal => font.style = .{},
-        .oblique => if (font.style.kind == .oblique) {
-            font.style.angle = std.math.clamp(font.style.angle, f.angle[0], f.angle[1]);
+        // Held to the face's angles whatever slant is asked - an
+        // italic `oblique`'s 14 degrees, upright none -, as Chrome 159
+        // holds it (since 1.78).
+        .oblique => {
+            const wanted: f32 = switch (font.style.kind) {
+                .oblique => font.style.angle,
+                .italic => 14,
+                .normal => 0,
+            };
+            const angle = std.math.clamp(wanted, f.angle[0], f.angle[1]);
+            font.style = if (angle == 0) .{} else .{ .kind = .oblique, .angle = angle };
         },
         .italic => {},
     };
@@ -429,7 +545,7 @@ fn tagsOf(h: *Held, c: *const Composite, part: *const Part, out: *[Tags.most]uti
         .{ .tag = diskfont.DFA_Weight, .data = @intFromFloat(weight) },
         .{ .tag = diskfont.DFA_Stretch, .data = @intFromFloat(width * 10) },
         .{ .tag = diskfont.DFA_Italic, .data = @intFromBool(c.italic) },
-        .{ .tag = diskfont.DFA_Em, .data = emOf(c, f) },
+        .{ .tag = diskfont.DFA_Em, .data = partEm(c, part) },
     };
     return withLook(c, part, out, fallbackTags(c, weight, out, 5));
 }
@@ -457,8 +573,12 @@ fn openPart(h: *Held, c: *Composite, part: *Part) bool {
             },
         }
         var tags: [Tags.most]utility.TagItem = undefined;
-        const list: []const utility.TagItem = tagsOf(h, c, part, &tags) orelse localTags(c, part, &tags);
-        const em = emOf(c, f);
+        var list: []const utility.TagItem = tagsOf(h, c, part, &tags) orelse localTags(c, part, &tags);
+        if (aspectEm(h, c, name, list)) |at| {
+            part.em = at;
+            list = tagsOf(h, c, part, &tags) orelse localTags(c, part, &tags);
+        }
+        const em = partEm(c, part);
         const attr = graphics.TextAttr{
             .name = name,
             .y_size = @intCast(std.math.clamp((em + 32) / 64, 1, std.math.maxInt(u16))),
@@ -528,7 +648,7 @@ fn localTags(c: *const Composite, part: *const Part, out: *[Tags.most]utility.Ta
         .{ .tag = diskfont.DFA_Weight, .data = @intFromFloat(weight) },
         .{ .tag = diskfont.DFA_Stretch, .data = @intFromFloat(width * 10) },
         .{ .tag = diskfont.DFA_Italic, .data = @intFromBool(c.italic) },
-        .{ .tag = diskfont.DFA_Em, .data = emOf(c, f) },
+        .{ .tag = diskfont.DFA_Em, .data = partEm(c, part) },
     };
     return withLook(c, part, out, fallbackTags(c, weight, out, 4));
 }

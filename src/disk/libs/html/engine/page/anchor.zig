@@ -61,6 +61,7 @@ const flow = @import("flow.zig");
 const position = @import("position.zig");
 const seam = @import("seam.zig");
 const paint = @import("paint.zig");
+const space = @import("space.zig");
 
 const Box = box_mod.Box;
 const Layout = flow.Layout;
@@ -202,6 +203,20 @@ fn within(inner: ?*const Box, outer: ?*const Box) bool {
     while (at) |a| : (at = a.parent) {
         if (a == o) return true;
     }
+    // An inline box a block put out of it split into parts: what that
+    // block holds is in its element, though in no part of it
+    // (css-anchor-position's anchor-position-inline-007; since 1.78:
+    // in none).
+    if (o.kind == .@"inline" and (o.flags.split_start or o.flags.split_end)) if (o.node) |on| {
+        var b = inner;
+        const n = while (b) |x| : (b = x.parent) {
+            if (x.node) |xn| break xn;
+        } else return false;
+        var up: ?*const box_mod.Node = n;
+        while (up) |u| : (up = u.parent) {
+            if (u == on) return true;
+        }
+    };
     return false;
 }
 
@@ -322,6 +337,15 @@ pub fn scrollableFrame(l: *Layout, cb: *const Box, frame: position.Frame) positi
     return out;
 }
 
+/// `m` with its depth dropped: what it puts in a box that draws flat
+/// (CSS Transforms 2's flattening).
+fn flattened(m: space.Mat4) space.Mat4 {
+    var out = m;
+    for (0..4) |c| out.m[c * 4 + 2] = 0;
+    out.m[10] = 1;
+    return out;
+}
+
 /// An anchor's border box in the frame `frame` a box is positioned in:
 /// x, y, width and height from its top left, in 64ths - through its
 /// transform and those of the boxes between it and the frame's box, the
@@ -341,27 +365,30 @@ pub fn rectOf(l: *Layout, a: *const Box, frame: position.Frame) [4]i32 {
     }
     if (!turned) return r;
     // The corners, in pixels in the frame, through each transform on the
-    // way up.
-    const to_px = 1.0 / @as(f32, seam.unit);
-    var pts = [4][2]f32{
-        .{ @as(f32, @floatFromInt(r[0])) * to_px, @as(f32, @floatFromInt(r[1])) * to_px },
-        .{ @as(f32, @floatFromInt(r[0] +| r[2])) * to_px, @as(f32, @floatFromInt(r[1])) * to_px },
-        .{ @as(f32, @floatFromInt(r[0])) * to_px, @as(f32, @floatFromInt(r[1] +| r[3])) * to_px },
-        .{ @as(f32, @floatFromInt(r[0] +| r[2])) * to_px, @as(f32, @floatFromInt(r[1] +| r[3])) * to_px },
-    };
+    // way up - as 4 by 4 matrices multiplied while the boxes keep depth,
+    // flattened into the plane of one that does not, then seen as drawn
+    // (css-anchor-position's transform-004 and -005; since 1.78: flat
+    // transforms alone).
+    const to_px = 1.0 / @as(f64, seam.unit);
     const placer = paint.Placer{ .layout = l, .viewport_width = l.viewport_width, .viewport_height = l.viewport_height };
+    var all = space.Mat4{};
     at = a;
     while (at) |b| : (at = b.parent) {
         if (frame.anchor != null and b == frame.anchor.?) break;
         if (b.kind == .text or b.kind == .@"inline") continue;
-        const m = placer.transformOf(b) orelse continue;
+        if (!paint.keepsDepth(b)) all = flattened(all);
+        const m = placer.depthOf(b, false) orelse if (placer.transformOf(b)) |f| space.Mat4.fromAffine(f) else continue;
         const o = laidRectOf(l, b, frame);
-        const ox = @as(f32, @floatFromInt(o[0])) * to_px;
-        const oy = @as(f32, @floatFromInt(o[1])) * to_px;
-        for (&pts) |*p| {
-            const q = m.apply(.{ .x = p[0] - ox, .y = p[1] - oy });
-            p.* = .{ q.x + ox, q.y + oy };
-        }
+        const ox = @as(f64, @floatFromInt(o[0])) * to_px;
+        const oy = @as(f64, @floatFromInt(o[1])) * to_px;
+        all = space.Mat4.translate(ox, oy, 0).then(m).then(space.Mat4.translate(-ox, -oy, 0)).then(all);
+    }
+    var pts: [4][2]f32 = undefined;
+    for (&pts, 0..) |*p, i| {
+        const x = @as(f64, @floatFromInt(if (i & 1 == 0) r[0] else r[0] +| r[2])) * to_px;
+        const y = @as(f64, @floatFromInt(if (i < 2) r[1] else r[1] +| r[3])) * to_px;
+        const q = all.see(x, y) orelse [3]f64{ x, y, 0 };
+        p.* = .{ @floatCast(q[0]), @floatCast(q[1]) };
     }
     var x0: f32 = pts[0][0];
     var y0: f32 = pts[0][1];
@@ -395,35 +422,294 @@ fn laidRectOf(l: *Layout, a: *const Box, frame: position.Frame) [4]i32 {
             }
         }
     }
+    if (a.kind == .@"inline") if (position.splitHolder(a)) |holder| {
+        if (splitRectOf(a, holder)) |r| {
+            const at = position.shownIn(holder, frame.anchor, r[0], r[1], null);
+            var s = scrolledBetween(l, holder, frame.anchor);
+            if (frame.fixed and !inFixed(holder)) s = .{ s[0] +| l.kept_view[0], s[1] +| l.kept_view[1] };
+            return .{ at[0] -| s[0] -| frame.x, at[1] -| s[1] -| frame.y, r[2] -| r[0], r[3] -| r[1] };
+        }
+    };
     if (a.kind == .@"inline") {
         if (position.containerOf(a)) |block| if (block.lines) |ls| {
-            var x0: i32 = std.math.maxInt(i32);
-            var y0: i32 = std.math.maxInt(i32);
-            var x1: i32 = std.math.minInt(i32);
-            var y1: i32 = std.math.minInt(i32);
+            var all: ?[4]i32 = null;
             const cx = block.border[left] +| block.padding[left];
             const cy = block.border[top] +| block.padding[top];
+            // Its parts on each line, which columns may show apart - past
+            // `max_pieces`, each further line's united with the last
+            // (`unite`) -, and the line boxes they are on, which say the
+            // column each is in.
+            var parts: [max_pieces][4]i32 = undefined;
+            var on_lines: [max_pieces][4]i32 = undefined;
+            var n: usize = 0;
             for (ls.lines) |ln| {
+                var on: ?[4]i32 = null;
                 for (ls.fragments[ln.first..][0..ln.count]) |f| {
                     if (f.kind != .box or ls.items[f.item].box != a) continue;
-                    x0 = @min(x0, cx +| f.x);
-                    y0 = @min(y0, cy +| ln.top +| f.y);
-                    x1 = @max(x1, cx +| f.x +| f.width);
-                    y1 = @max(y1, cy +| ln.top +| f.y +| f.height);
+                    const r = fragmentRect(block, ls, ln, f, cx, cy);
+                    on = if (on) |w| uniteShown(w, r) else r;
+                    all = if (all) |w| uniteShown(w, r) else r;
+                }
+                if (on) |r| {
+                    // Across the block where its lines are put back from
+                    // a vertical frame (`Line`).
+                    const box_of_line: [4]i32 = if (ls.frame.vertical())
+                        .{ cx +| ln.x, r[1], cx +| ln.x +| ln.width, r[3] }
+                    else
+                        .{ r[0], cy +| ln.top, r[2], cy +| ln.top +| ln.height };
+                    n = unite(&parts, &on_lines, n, r, box_of_line);
                 }
             }
-            if (x0 <= x1) {
-                const at = position.shownIn(block, frame.anchor, x0, y0, null);
+            if (n > 1) if (brokenOf(l, block, &parts, &on_lines, n, true, frame.anchor)) |r| {
                 var s = scrolledBetween(l, block, frame.anchor);
                 if (frame.fixed and !inFixed(block)) s = .{ s[0] +| l.kept_view[0], s[1] +| l.kept_view[1] };
-                return .{ at[0] -| s[0] -| frame.x, at[1] -| s[1] -| frame.y, x1 -| x0, y1 -| y0 };
+                return .{ r[0] -| s[0] -| frame.x, r[1] -| s[1] -| frame.y, r[2], r[3] };
+            };
+            if (all) |u| {
+                const at = position.shownIn(block, frame.anchor, u[0], u[1], null);
+                var s = scrolledBetween(l, block, frame.anchor);
+                if (frame.fixed and !inFixed(block)) s = .{ s[0] +| l.kept_view[0], s[1] +| l.kept_view[1] };
+                return .{ at[0] -| s[0] -| frame.x, at[1] -| s[1] -| frame.y, u[2] -| u[0], u[3] -| u[1] };
             }
         };
     }
-    const at = position.shownIn(a, frame.anchor, 0, 0, null);
     var s = scrolledBetween(l, a, frame.anchor);
     if (frame.fixed and !inFixed(a)) s = .{ s[0] +| l.kept_view[0], s[1] +| l.kept_view[1] };
+    if (brokenRectOf(l, a, frame.anchor)) |r| return .{ r[0] -| s[0] -| frame.x, r[1] -| s[1] -| frame.y, r[2], r[3] };
+    const at = position.shownIn(a, frame.anchor, 0, 0, null);
     return .{ at[0] -| s[0] -| frame.x, at[1] -| s[1] -| frame.y, a.width, a.height };
+}
+
+/// The border box of an anchor broken across the columns of the
+/// multi-column containers its frame's box is no box in - each such
+/// container, and one above them -: the box that bounds its fragments
+/// in their columns, from the top left of `ancestor`'s border box,
+/// through the frames between, as Chrome 159 unites them
+/// (css-anchor-position's anchor-position-multicol-002, -007,
+/// -nested-001); null for one in a single column (since 1.78: its first
+/// fragment's place, its length along the flow).
+fn brokenRectOf(l: *const Layout, a: *const Box, ancestor: ?*const Box) ?[4]i32 {
+    var rects: [max_pieces][4]i32 = undefined;
+    rects[0] = .{ 0, 0, a.width, a.height };
+    return brokenOf(l, a, &rects, &rects, 1, false, ancestor);
+}
+
+/// The most fragments `brokenOf` follows an anchor in apart: more are
+/// united with the last (`unite`).
+const max_pieces = 32;
+
+/// `r` put after the `n` rectangles in `list` - left, top, right and
+/// bottom -, and `line`, the line box it is on (or `r` itself), after
+/// those in `lines`; or where they are full, united with the last of
+/// them (`uniteShown`), which a column above clips again into its
+/// pieces (`brokenOf`): an anchor in more fragments than there is room
+/// for bounded a little wider across its columns, never as one in none
+/// (since 1.78). How many there are now.
+fn unite(list: *[max_pieces][4]i32, lines: *[max_pieces][4]i32, n: usize, r: [4]i32, line: [4]i32) usize {
+    if (n < list.len) {
+        list[n] = r;
+        lines[n] = line;
+        return n + 1;
+    }
+    const w = &list[n - 1];
+    const o = &lines[n - 1];
+    if (emptyRect(w.*)) {
+        w.* = r;
+        o.* = line;
+    } else if (!emptyRect(r)) {
+        w.* = bound(w.*, r);
+        o.* = bound(o.*, line);
+    }
+    return n;
+}
+
+/// Where an inline box's fragment `f` on the line `ln` of `block`'s
+/// lines `ls` is as an anchor - left, top, right and bottom, from (`cx`,
+/// `cy`), the top left of the block's content box -: where it is laid
+/// out, but in a `vertical-lr` block, whose lines are turned over
+/// (`placing.flipLine`), turned back across its line box, as Chrome 159
+/// measures it there: its rectangle as laid out with the line's over
+/// side at the block-start side, before it paints it at the line's
+/// right (`getBoundingClientRect` says the same; what it paints and what
+/// it holds positioned do not; since 1.78).
+fn fragmentRect(block: *const Box, ls: *const box_mod.Lines, ln: box_mod.Line, f: box_mod.Fragment, cx: i32, cy: i32) [4]i32 {
+    const r = [4]i32{ cx +| f.x, cy +| ln.top +| f.y, cx +| f.x +| f.width, cy +| ln.top +| f.y +| f.height };
+    if (ls.frame == .lr) {
+        // Put back: across, along x.
+        const lo = cx +| ln.x;
+        const hi = lo +| ln.width;
+        return .{ lo +| hi -| r[2], r[1], lo +| hi -| r[0], r[3] };
+    }
+    if (block.frame != .lr or ls.frame != .horizontal) return r;
+    const lo = cy +| ln.top;
+    const hi = lo +| ln.height;
+    return .{ r[0], lo +| hi -| r[3], r[2], lo +| hi -| r[1] };
+}
+
+/// Whether a rectangle - left, top, right and bottom - is empty: no
+/// width or no height.
+fn emptyRect(r: [4]i32) bool {
+    return r[2] <= r[0] or r[3] <= r[1];
+}
+
+/// The box that bounds two rectangles - left, top, right and bottom.
+fn bound(a: [4]i32, b: [4]i32) [4]i32 {
+    return .{ @min(a[0], b[0]), @min(a[1], b[1]), @max(a[2], b[2]), @max(a[3], b[3]) };
+}
+
+/// `r` united with the fragments of an anchor bounded so far, `w`, as
+/// Blink's `PhysicalRect::Unite` unites them: an empty one adds nothing,
+/// and replaces what is empty so far - one of `font-size: 0` its last
+/// fragment alone (css-anchor-position's anchor-position-multicol;
+/// since 1.78).
+fn uniteShown(w: [4]i32, r: [4]i32) [4]i32 {
+    if (emptyRect(w)) return r;
+    if (emptyRect(r)) return w;
+    return bound(w, r);
+}
+
+/// The box that bounds the rectangles `start[0..len]` in the border
+/// box of `a` - left, top, right and bottom - shown in the columns of
+/// the multi-column containers above it, as `lines[0..len]` are: the
+/// line box each is on, whose column it is shown in whole, past the
+/// column's top or bottom as far as it reaches past its line box - as
+/// Chrome 159 shows an inline box's content area - (`start` itself for
+/// a box's border box; since 1.78), through the frames between,
+/// from the top left of `ancestor`'s border box (`brokenRectOf`); null
+/// where no column breaks any of them. `inside`: they are what `a`
+/// holds - its lines -, which its own columns and frame show too, as
+/// Chrome 159 unites an inline box's parts in the columns of the
+/// multi-column container whose lines they are on (since 1.78: in
+/// those above it alone).
+fn brokenOf(l: *const Layout, a: *const Box, start: *const [max_pieces][4]i32, lines: *const [max_pieces][4]i32, len: usize, inside: bool, ancestor: ?*const Box) ?[4]i32 {
+    // Its fragments: left, top, right and bottom, from the top left of
+    // the border box of the box last passed; and the line boxes they
+    // are on, so.
+    var rects = start.*;
+    var on = lines.*;
+    var n: usize = len;
+    var broken = false;
+    var from: *const Box = a;
+    var at: ?*const Box = a;
+    while (at) |b| : (at = b.parent) {
+        if (b.kind == .@"inline" or b.kind == .text) continue;
+        if (b != a or inside) if (b.multicol) |m| {
+            if (m.pieces.len > 1) {
+                // Along the flow: down it, or across it where it runs
+                // across.
+                const k: usize = if (m.across) 0 else 1;
+                const down = box_mod.relDown(m, b, from);
+                var next: [max_pieces][4]i32 = undefined;
+                var next_on: [max_pieces][4]i32 = undefined;
+                var count: usize = 0;
+                // The piece the first is shown in: one in another breaks
+                // them apart.
+                var seen: ?usize = null;
+                for (rects[0..n], on[0..n]) |r, e| {
+                    var q = r;
+                    q[1] -|= down;
+                    q[3] -|= down;
+                    var lq = e;
+                    lq[1] -|= down;
+                    lq[3] -|= down;
+                    var found = false;
+                    for (m.pieces, 0..) |pc, i| {
+                        if ((!m.across and pc.height == 0) or pc.bottom <= lq[k] or pc.top >= lq[k + 2]) continue;
+                        if (seen != null and seen.? != i) broken = true;
+                        seen = seen orelse i;
+                        found = true;
+                        // Clipped where its line boxes go on in another
+                        // piece alone.
+                        var c = q;
+                        var cl = lq;
+                        if (lq[k] < pc.top) {
+                            c[k] = @max(q[k], pc.top);
+                            cl[k] = pc.top;
+                        }
+                        if (lq[k + 2] > pc.bottom) {
+                            c[k + 2] = @min(q[k + 2], pc.bottom);
+                            cl[k + 2] = pc.bottom;
+                        }
+                        c[k + 2] = @max(c[k + 2], c[k]);
+                        count = unite(&next, &next_on, count, .{ c[0] +| pc.dx, c[1] +| down +| pc.dy, c[2] +| pc.dx, c[3] +| down +| pc.dy }, .{ cl[0] +| pc.dx, cl[1] +| down +| pc.dy, cl[2] +| pc.dx, cl[3] +| down +| pc.dy });
+                    }
+                    if (!found) {
+                        const d = box_mod.shiftOf(m, q[0], q[1]);
+                        count = unite(&next, &next_on, count, .{ r[0] +| d[0], r[1] +| d[1], r[2] +| d[0], r[3] +| d[1] }, .{ e[0] +| d[0], e[1] +| d[1], e[2] +| d[0], e[3] +| d[1] });
+                    }
+                }
+                rects = next;
+                on = next_on;
+                n = count;
+            }
+            from = b;
+        };
+        if (ancestor != null and b == ancestor.?) break;
+        // Its own box is as its container laid it out; what a box above
+        // holds, in the frame that box lays it out in.
+        const o = frame_mod.outerOf(l, b);
+        if ((b != a or inside) and b.frame != o) {
+            const w, const h = if (o.vertical()) .{ b.height, b.width } else .{ b.width, b.height };
+            for (rects[0..n], on[0..n]) |*r, *e| {
+                const t = frame_mod.into(o, frame_mod.back(b.frame, .{ .x = r[0], .y = r[1], .width = r[2] -| r[0], .height = r[3] -| r[1] }, w, h), w, h);
+                r.* = .{ t.x, t.y, t.x +| t.width, t.y +| t.height };
+                const te = frame_mod.into(o, frame_mod.back(b.frame, .{ .x = e[0], .y = e[1], .width = e[2] -| e[0], .height = e[3] -| e[1] }, w, h), w, h);
+                e.* = .{ te.x, te.y, te.x +| te.width, te.y +| te.height };
+            }
+        }
+        for (rects[0..n], on[0..n]) |*r, *e| {
+            r.* = .{ r[0] +| b.x, r[1] +| b.y, r[2] +| b.x, r[3] +| b.y };
+            e.* = .{ e[0] +| b.x, e[1] +| b.y, e[2] +| b.x, e[3] +| b.y };
+        }
+    }
+    if (!broken) return null;
+    var u = rects[0];
+    for (rects[1..n]) |r| u = uniteShown(u, r);
+    return .{ u[0], u[1], u[2] -| u[0], u[3] -| u[1] };
+}
+
+/// The box that bounds an inline box a block put out of it split into
+/// parts (CSS 2's 9.2.1.1) - its fragments on the lines of the blocks
+/// around, and the blocks between as wide as the content of `holder`,
+/// the block that holds them all, as Chrome 159 lays a block in an
+/// inline box out on a line of its own (css-anchor-position's
+/// anchor-position-inline-008; since 1.78: its parts in the block it
+/// ends in alone): left, top, right and bottom from the top left of
+/// `holder`'s border box; null where none of it is on a line.
+fn splitRectOf(a: *const Box, holder: *const Box) ?[4]i32 {
+    var u: ?[4]i32 = null;
+    // The blocks passed since its last part on a line.
+    var between: ?[4]i32 = null;
+    const x0 = holder.border[left] +| holder.padding[left];
+    const x1 = holder.width -| holder.border[right] -| holder.padding[right];
+    var ch = holder.first;
+    while (ch) |b| : (ch = b.next) {
+        if (b.kind == .text or b.kind == .@"inline" or b.out != .none) continue;
+        const cx = b.x +| b.border[left] +| b.padding[left];
+        const cy = b.y +| b.border[top] +| b.padding[top];
+        var found: ?[4]i32 = null;
+        if (b.lines) |ls| for (ls.lines) |ln| {
+            for (ls.fragments[ln.first..][0..ln.count]) |f| {
+                if (f.kind != .box) continue;
+                const fb = ls.items[f.item].box;
+                if (fb != a and (a.node == null or fb.node != a.node or fb.pseudo != a.pseudo or fb.kind != .@"inline")) continue;
+                const r = fragmentRect(b, ls, ln, f, cx, cy);
+                found = if (found) |w| .{ @min(w[0], r[0]), @min(w[1], r[1]), @max(w[2], r[2]), @max(w[3], r[3]) } else r;
+            }
+        };
+        const r = found orelse {
+            if (u != null) {
+                const m = [4]i32{ x0, b.y, x1, b.y +| b.height };
+                between = if (between) |w| .{ w[0], @min(w[1], m[1]), w[2], @max(w[3], m[3]) } else m;
+            }
+            continue;
+        };
+        var w = if (u) |v| [4]i32{ @min(v[0], r[0]), @min(v[1], r[1]), @max(v[2], r[2]), @max(v[3], r[3]) } else r;
+        if (between) |m| w = .{ @min(w[0], m[0]), @min(w[1], m[1]), @max(w[2], m[2]), @max(w[3], m[3]) };
+        between = null;
+        u = w;
+    }
+    return u;
 }
 
 /// Whether a box is `fixed` or in a box that is: placed in the viewport,
@@ -599,7 +885,12 @@ pub fn resolve(l: *Layout, box: *Box, given: *const css.Style, cb: ?*Box, frame:
             for (&edges.margin) |*m| if (m.kind == .auto) {
                 m.* = px(0);
             };
-            share = .{ across orelse areaAlign(spans[0]), down orelse areaAlign(spans[1]) };
+            // An area turned inside out - the anchor past the frame's
+            // edge it runs to -: from that edge to the anchor's, `normal`
+            // still toward the anchor, now on the other side, as Chrome
+            // 159 puts it (since 1.78).
+            const inverted = [2]bool{ xs[spans[0][0]] > xs[@as(usize, spans[0][1]) + 1], ys[spans[1][0]] > ys[@as(usize, spans[1][1]) + 1] };
+            share = .{ across orelse turnedArea(areaAlign(spans[0]), inverted[0]), down orelse turnedArea(areaAlign(spans[1]), inverted[1]) };
             // The axes of the frame's alignment: `normal` there put as the
             // physical one along it.
             for (0..2) |i| {
@@ -732,6 +1023,17 @@ fn worked(calc_with: anytype, l: *Layout, v: css.Size, basis: i32, query: *const
 /// Where the self-alignment `normal` puts a box in an area of the tracks
 /// `span` along a physical axis: toward the anchor, about its centre
 /// over all three.
+/// `sh` as an area turned inside out (`inverted`) has it: its low and
+/// high sides changed over.
+fn turnedArea(sh: Share, inverted: bool) Share {
+    if (!inverted) return sh;
+    return switch (sh) {
+        .low => .high,
+        .high => .low,
+        else => sh,
+    };
+}
+
 fn areaAlign(span: [2]u2) Share {
     if (span[0] == 0 and span[1] == 2) return .anchor_centre;
     if (span[0] == 1 and span[1] == 1) return .centre;
@@ -885,8 +1187,12 @@ pub fn fits(outer: [4]i32, room: [4]i32) bool {
 }
 
 /// Whether a box's default anchor is out of sight: clipped away whole
-/// by a box between it and the box's containing block that clips.
+/// by a box between it and the box's containing block that clips, or
+/// not visible (`visibility`), as Chrome 159 hides the box then
+/// (css-anchor-position's position-visibility-anchor-visible-css-
+/// visibility; since 1.78: clipped alone).
 pub fn anchorHidden(l: *Layout, a: *const Box, cb: ?*const Box) bool {
+    if (a.style.text.visibility != .visible) return true;
     var at = a.parent;
     while (at) |c| : (at = c.parent) {
         if (cb != null and c == cb.?) break;

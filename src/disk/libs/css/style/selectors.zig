@@ -444,6 +444,10 @@ pub const PseudoElement = enum(u8) {
     picker_icon,
     checkmark,
     permission_icon,
+    /// `::before::marker` and `::after::marker` (css.Pseudo's of 1.48),
+    /// each read as two into one.
+    before_marker,
+    after_marker,
     /// `::column` (1.47): read, never styled alone; `::column::scroll-marker`
     /// is `column_scroll_marker`.
     column,
@@ -466,6 +470,8 @@ pub const PseudoElement = enum(u8) {
             .picker_select => "picker",
             .scroll_button_block_start, .scroll_button_inline_start, .scroll_button_inline_end, .scroll_button_block_end => "scroll-button",
             .column_scroll_marker => "column::scroll-marker",
+            .before_marker => "before::marker",
+            .after_marker => "after::marker",
             inline else => |e| comptime dashed(@tagName(e)),
         };
     }
@@ -506,11 +512,12 @@ pub const PseudoElement = enum(u8) {
 
     /// The ones no selector names yet (1.47's, until they are read),
     /// and those not found by a name of their own: the scroll buttons
-    /// but the first (`::scroll-button()` reads its name into it) and
-    /// `::column::scroll-marker`, read as two.
+    /// but the first (`::scroll-button()` reads its name into it),
+    /// `::column::scroll-marker`, `::before::marker` and
+    /// `::after::marker`, read as two.
     fn unread(element: PseudoElement) bool {
         return switch (element) {
-            .scroll_button_inline_start, .scroll_button_inline_end, .scroll_button_block_end, .column_scroll_marker => true,
+            .scroll_button_inline_start, .scroll_button_inline_end, .scroll_button_block_end, .column_scroll_marker, .before_marker, .after_marker => true,
             else => false,
         };
     }

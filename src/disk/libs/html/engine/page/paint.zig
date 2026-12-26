@@ -495,16 +495,198 @@ const Layer = struct {
     /// Its links: from where, how many, in the painter's `links`.
     chain: [2]usize,
     z: i32 = 0,
+    /// In a block put out of an inline box that makes a stacking
+    /// context (`splitZ`): its own `z-index`, among those of that one's
+    /// (`z` that one's), as it would be painted in it.
+    inner_z: i32 = 0,
+    /// The element of that inline box - or of the one it is a part of,
+    /// a part of such a box broken by a block put out of it -: the
+    /// layers of one put in the order of their `inner_z` among
+    /// themselves alone (`orderSplitRuns`), not among the context's
+    /// others, as Chrome 159 paints them in that box's stacking context,
+    /// it in its own place (since 1.78).
+    split_of: ?*const tree.Node = null,
     /// Its place in the tree's order among its context's layers.
     order: usize = 0,
     /// Not a layer: a multi-column container whose floats are painted
     /// here, in the pieces of its flow (`floatsOf`, since 1.56).
     columns: bool = false,
+    /// A fragment of a box transformed in a multi-column container's
+    /// flow (`Fragment`), or the whole box.
+    fragment: ?Fragment = null,
 
     fn before(_: void, a: Layer, b: Layer) bool {
         return a.z < b.z;
     }
+
+    fn innerBefore(_: void, a: Layer, b: Layer) bool {
+        return a.inner_z < b.inner_z;
+    }
 };
+
+/// The layers of one inline box's stacking context put out of its
+/// parts (`Layer.split_of`), together after their sort by `z`: in the
+/// order of their own `z-index` among themselves - negative before its
+/// parts, positive after what is positioned with none -, the order of
+/// the tree for those alike (since 1.78).
+fn orderSplitRuns(layers: []Layer) void {
+    var i: usize = 0;
+    while (i < layers.len) {
+        const of = layers[i].split_of orelse {
+            i += 1;
+            continue;
+        };
+        var j = i + 1;
+        while (j < layers.len and layers[j].split_of == of and layers[j].z == layers[i].z) j += 1;
+        std.sort.insertion(Layer, layers[i..j], {}, Layer.innerBefore);
+        i = j;
+    }
+}
+
+/// The inline box with effects (`box_mod.splitEffects`) a layer is seen
+/// through alone - a part of it broken by a block put out of it, such a
+/// block, or a layer painted apart from such a block
+/// (`seenThroughAround`) -, one with an element; null for none, or
+/// where it is seen through more than one.
+fn effectsOf(l: Layer) ?*const Box {
+    if (l.lines_of != null) {
+        const b = l.box;
+        if (b.flags.split_start or b.flags.split_end) return if (b.node != null and box_mod.splitEffects(b.style)) b else null;
+    }
+    const from = if (l.box.split_from != null) l.box else if (l.box.out.floats() and !l.box.flags.positioned) return null else seenThroughAround(l.box) orelse return null;
+    var found: ?*const Box = null;
+    var at = from.split_from;
+    while (at) |c| : (at = c.parent) {
+        if (c.kind != .@"inline") break;
+        if (box_mod.splitEffects(c.style)) {
+            if (found != null) return null;
+            found = c;
+        }
+    }
+    const f = found orelse return null;
+    return if (f.node != null) f else null;
+}
+
+/// Whether two layers are seen through the effects of the same inline
+/// box (`effectsOf`).
+fn sameEffects(a: ?*const Box, b: ?*const Box) bool {
+    const x = a orelse return false;
+    const y = b orelse return false;
+    return x.node == y.node;
+}
+
+/// Layers painted one after the other seen through the effects of one
+/// inline box (`effectsOf`), two or more - its parts, the blocks put out
+/// of it, what is positioned in those -: its group opened once round
+/// them all, as Blink paints that box's layer whole in its effects, what
+/// overlaps in it seen through them once (since 1.78; before, each in
+/// a group of its own).
+const Shared = struct {
+    of: ?*const Box = null,
+    end: usize = 0,
+    blending: u32 = 0,
+    /// The first of them, whose the group is; the run it is in, if any.
+    box: ?*const Box = null,
+    was: ?*const Box = null,
+};
+
+/// A fragment of a box transformed, broken across the pieces of a
+/// multi-column container's flow: what of the flow its piece holds - its
+/// band (`bandOf`) - cut off before it is turned, the box's part in it
+/// `dy` down its border box and `height` high - none past its end -
+/// what its transform's origin and percentages are of, as Blink turns
+/// each fragment on its own (css-break's transform-006; since 1.78:
+/// turned whole and cut off by the band after).
+const Fragment = struct {
+    band: Area,
+    dy: i32,
+    height: i32,
+    /// Its flow runs across: `dy` and `height` along it, across.
+    across: bool = false,
+};
+
+/// The layers of an inline box's parts after a block put out of it
+/// (`Box.split_from`) moved up to follow its first part's - and the
+/// blocks put out of it that are layers only as they are seen through
+/// the effects of the inline boxes they are put out of (`seenThrough`),
+/// which Chrome paints in the flow between those parts -: the inline
+/// box painted whole there, before what is positioned in those blocks
+/// and a block put out of it that is positioned, as Chrome 159 paints
+/// it (since 1.78: after them).
+fn keepPartsTogether(layers: []Layer) void {
+    for (layers, 0..) |l, i| {
+        if (l.lines_of == null or !l.box.flags.split_start or l.box.node == null) continue;
+        var j = i;
+        while (j > 0) : (j -= 1) {
+            const e = layers[j - 1];
+            if (e.lines_of != null and e.box.node == l.box.node) break;
+            if (e.lines_of == null and seenThrough(e.box)) if (e.box.split_from) |from| if (from.node == l.box.node) break;
+        }
+        if (j == 0 or j == i) continue;
+        std.mem.rotate(Layer, layers[j .. i + 1], i - j);
+    }
+}
+
+/// Whether `block`, put out of inline boxes (`Box.split_from`), is a
+/// layer only as it is seen through their effects (`openSplitGroups`):
+/// not positioned, with none of those effects of its own, one of them
+/// with some. Chrome paints such a block in their flow, not as a layer
+/// after them.
+pub fn seenThrough(block: *const Box) bool {
+    if (block.flags.positioned or box_mod.splitEffects(block.style)) return false;
+    var at = block.split_from;
+    while (at) |c| : (at = c.parent) {
+        if (c.kind != .@"inline") return false;
+        if (box_mod.splitEffects(c.style)) return true;
+    }
+    return false;
+}
+
+/// The block seen through the effects of the inline boxes it is put
+/// out of alone (`seenThrough`) that a layer painted apart from it is
+/// in - what is positioned in it, painted in their stacking context
+/// (`splitZ`) -: whose groups it is painted in (`openSplitGroups`,
+/// since 1.78); null for none, or where a stacking context it is in
+/// is in that block too.
+pub fn seenThroughAround(b: *const Box) ?*const Box {
+    var at = b.parent;
+    while (at) |a| : (at = a.parent) {
+        if (a.kind != .@"inline" and a.split_from != null) return if (seenThrough(a)) a else null;
+        if (a.flags.stacking) return null;
+    }
+    return null;
+}
+
+/// The `z-index` a block put out of inline boxes (`Box.split_from`) is
+/// painted at, it and the layers in it, where one of those makes a
+/// stacking context - the innermost -: that one's, as Chrome 159 paints
+/// them in that one's stacking context, after its parts (since 1.78);
+/// null where none does.
+fn splitZ(block: *const Box) ?i32 {
+    const c = splitContext(block) orelse return null;
+    return if (!c.style.layout.z_index_auto and c.flags.positioned) c.style.layout.z_index else 0;
+}
+
+/// That inline box (`splitZ`): the innermost making a stacking context
+/// that `block` is put out of; null for none.
+fn splitContext(block: *const Box) ?*const Box {
+    var at = block.split_from;
+    while (at) |c| : (at = c.parent) {
+        if (c.kind != .@"inline") return null;
+        if (c.flags.stacking) return c;
+    }
+    return null;
+}
+
+/// Where the transform of a fragment of `box` (`Fragment`) puts what it
+/// draws, from the fragment's corner: as if the box were the fragment,
+/// as long along the flow as it is. None with depth: drawn unturned.
+fn fragmentPlaced(p: *Painter, box: *const Box, fr: Fragment) Placed {
+    var part = box.*;
+    if (fr.across) part.width = fr.height else part.height = fr.height;
+    const placed = p.placer().placedOf(&part);
+    return .{ .matrix = placed.matrix, .turned_away = placed.turned_away };
+}
 
 /// A scroll container's resizer where it has no bars - all it shows
 /// over what it holds, as Blink has its "overlay overflow controls" -,
@@ -532,7 +714,61 @@ pub const Unit = struct {
     y: i32,
     lines_of: ?*const Box = null,
     chain: [2]usize = .{ 0, 0 },
+    /// A stacking context's with layers of negative `z-index` painted
+    /// over it: one past the last of their units. What it holds is found
+    /// before them, itself after them, as Blink's `HitTestLayer` finds
+    /// a layer's foreground over its negative z-order list (since 1.78);
+    /// 0 for none.
+    under_end: u32 = 0,
+    /// The last unit of such negative layers: the stacking context -
+    /// its index, one up - whose content is found before it, the
+    /// outermost; that one's `inner` the next whose layers end with it
+    /// too, in it; 0 for none.
+    content_of: u32 = 0,
+    inner: u32 = 0,
+    /// An inline box's (`lines_of`): what holds all of its parts and the
+    /// inline blocks on them, left, top, right and bottom from the
+    /// block's border box (`inlineArea`) - a point outside it not on
+    /// it, but for what is put out of it (`Box.split_from`) (since
+    /// 1.78).
+    area: [4]i32 = .{ 0, 0, 0, 0 },
 };
+
+/// What holds an inline box's parts of `block`'s lines - those shown -
+/// and the inline blocks on them, from the block's border box: the
+/// `Unit.area` a point must be in to be on it.
+pub fn inlineArea(block: *const Box, box: *const Box) [4]i32 {
+    var a: [4]i32 = .{ std.math.maxInt(i32), std.math.maxInt(i32), std.math.minInt(i32), std.math.minInt(i32) };
+    const ls = block.lines orelse return .{ 0, 0, 0, 0 };
+    const first = for (ls.items, 0..) |item, i| {
+        if (item.kind == .open and item.box == box) break i;
+    } else return .{ 0, 0, 0, 0 };
+    var last = ls.items.len - 1;
+    for (ls.items[first..], first..) |item, i| {
+        if (item.kind == .close and item.box == box) {
+            last = i;
+            break;
+        }
+    }
+    const cx = block.border[box_mod.left] +| block.padding[box_mod.left];
+    const cy = block.border[box_mod.top] +| block.padding[box_mod.top];
+    const shown = ls.lines[0..@min(ls.lines.len, @as(usize, block.clamp_lines))];
+    for (shown) |l| {
+        for (ls.fragments[l.first..][0..l.count]) |f| {
+            if (f.item < first or f.item > last) continue;
+            const r: [4]i32 = switch (f.kind) {
+                .box => .{ cx +| f.x, cy +| l.top +| f.y, cx +| f.x +| f.width, cy +| l.top +| f.y +| f.height },
+                .atomic => blk: {
+                    const b = ls.items[f.item].box;
+                    break :blk .{ b.x, b.y, b.x +| b.width, b.y +| b.height };
+                },
+                else => continue,
+            };
+            a = .{ @min(a[0], r[0]), @min(a[1], r[1]), @max(a[2], r[2]), @max(a[3], r[3]) };
+        }
+    }
+    return if (a[0] > a[2]) .{ 0, 0, 0, 0 } else a;
+}
 
 /// A flex or grid container's item, whose `z-index` counts as a
 /// positioned box's does (CSS Flexbox 1's 4.3, CSS Grid 2's 6.4).
@@ -1334,6 +1570,15 @@ pub const Painter = struct {
     /// A walk for layers came upon a box whose contents are skipped, and
     /// did not look into it: neither `floating` nor `layered` is known.
     met_skipped: bool = false,
+    /// The `z-index` the layers a walk for layers comes upon are put
+    /// at, in a block put out of an inline box that makes a stacking
+    /// context (`splitZ`); null for their own.
+    split_z: ?i32 = null,
+    /// That inline box's element (`Layer.split_of`).
+    split_owner: ?*const tree.Node = null,
+    /// The inline box whose effects a run of layers is painted in once
+    /// (`Shared`): its parts' groups without them (`openGroup`).
+    shared_effects: ?*const Box = null,
     /// The group item of the stacking context about to be painted
     /// (`context`), where its group does nothing but cut what it holds
     /// to its `clip-path` (`paint_layers.cutsAlone`): its outlines are
@@ -1578,14 +1823,26 @@ pub const Painter = struct {
         defer p.walk.len = base;
         if (lines_of == null) try p.pushLinksOf(box, x, y);
         const container = if (lines_of) |b| b else box;
-        try p.collect(&layers, box, container, x, y);
+        // Seen through the effects of the inline boxes it is put out of
+        // alone: what is positioned in it is painted in their stacking
+        // context (`splitZ`), not in it (since 1.78).
+        const was_split_z = p.split_z;
+        const was_owner = p.split_owner;
+        p.split_z = null;
+        p.split_owner = null;
+        if (lines_of != null or !seenThrough(box)) try p.collect(&layers, box, container, x, y);
+        p.split_z = was_split_z;
+        p.split_owner = was_owner;
         p.walk.len = base;
+        keepPartsTogether(layers.items());
         // In the order of their `z-index`, those alike in the order of
         // the tree.
         std.sort.insertion(Layer, layers.items(), {}, Layer.before);
+        orderSplitRuns(layers.items());
         const all = layers.items();
+        var shared: Shared = .{};
         if (lines_of) |block| {
-            for (all) |l| if (l.z < 0) try p.paintLayer(l);
+            try p.paintUnder(all, &shared);
             try p.inlineLayer(block, box, x, y);
         } else {
             if (box.part == .table) {
@@ -1596,7 +1853,9 @@ pub const Painter = struct {
             } else {
                 try p.decorate(box, box.style, x, y, box.width, box.height, all_sides, null);
             }
-            for (all) |l| if (l.z < 0) try p.paintLayer(l);
+            const own_unit: ?usize = if (p.units) |us| (if (us.len > 0 and us.items()[us.len - 1].box == box and us.items()[us.len - 1].lines_of == null) us.len - 1 else null) else null;
+            try p.paintUnder(all, &shared);
+            if (own_unit) |o| p.underEnd(o);
             if (box.part != .table and !isTablePart(box)) try p.content(box, x, y);
         }
         // Cut to its `clip-path` each on its own, as Chrome cuts each
@@ -1614,16 +1873,68 @@ pub const Painter = struct {
         // in it - painted as if it were its sibling (Blink's reordered
         // overflow controls; since 1.75).
         var barred = lines_of != null;
-        for (all) |l| {
+        for (all, 0..) |l, i| {
             if (l.z < 0) continue;
             if (!barred and escapes(l.box, box)) {
+                try p.unshare(&shared);
                 try p.bars(box, x, y);
                 barred = true;
             }
+            try p.share(all, i, &shared);
             try p.layerAndOverlays(l, overlays_from);
         }
+        try p.unshare(&shared);
         if (!barred) try p.bars(box, x, y);
         p.links.len = mark;
+    }
+
+    /// The layers of negative `z-index` of `all`, a stacking context's,
+    /// in their order (`Shared` the runs of them seen through one inline
+    /// box's effects).
+    fn paintUnder(p: *Painter, all: []const Layer, shared: *Shared) Error!void {
+        for (all, 0..) |l, i| {
+            if (l.z >= 0) continue;
+            try p.share(all, i, shared);
+            try p.paintLayer(l);
+        }
+        try p.unshare(shared);
+    }
+
+    /// Before `all[i]` is painted: the run of layers seen through one
+    /// inline box's effects before it ended there - its group closed -,
+    /// or one begun with it - opened (`Shared`).
+    fn share(p: *Painter, all: []const Layer, i: usize, s: *Shared) Error!void {
+        if (s.of != null and i >= s.end) try p.unshare(s);
+        if (s.of != null or p.fx == null or p.coverage != null) return;
+        const of = effectsOf(all[i]) orelse return;
+        var j = i + 1;
+        while (j < all.len and all[j].z == all[i].z and sameEffects(effectsOf(all[j]), of)) j += 1;
+        if (j - i < 2) return;
+        s.* = .{ .of = of, .end = j, .blending = p.blending(), .box = all[i].box, .was = p.shared_effects };
+        try paint_layers.openSplitGroup(p, of.style, all[i].box, all[i].x, all[i].y);
+        p.shared_effects = of;
+    }
+
+    /// Such a run's group closed (`share`), if one is open.
+    fn unshare(p: *Painter, s: *Shared) Error!void {
+        if (s.of == null) return;
+        try p.add(.{ .kind = .ungroup, .box = s.box.?, .x = 0, .y = 0 });
+        p.fx.?.blending = s.blending;
+        p.shared_effects = s.was;
+        s.* = .{};
+    }
+
+    /// The unit of a stacking context, `own`, with the units of its
+    /// layers of negative `z-index` just recorded after it: where they
+    /// end, for its content to be found over them (`Unit.under_end`).
+    fn underEnd(p: *Painter, own: usize) void {
+        const units = p.units orelse return;
+        const all = units.items();
+        if (all.len <= own + 1) return;
+        all[own].under_end = @intCast(all.len);
+        const last = &all[all.len - 1];
+        all[own].inner = last.content_of;
+        last.content_of = @intCast(own + 1);
     }
 
     /// Whether a box positioned absolutely or `fixed` has its containing
@@ -1929,6 +2240,34 @@ pub const Painter = struct {
         return if (last > a) .{ a, last + 1 } else null;
     }
 
+    /// What of the flow an inline box's layer, painted on the lines of
+    /// `block` - its border box at (`x`, `y`) in the flow -, reaches
+    /// over: the block and its lines. Those of a multi-column container
+    /// run on past its border box, its columns' height (`piecesOver`),
+    /// as far as its flow goes: a box positioned relatively there is
+    /// painted in every column its lines are in, as Chrome 159 paints
+    /// it (css-position's position-absolute-in-inline-011).
+    fn linesReach(block: *const Box, x: i32, y: i32) [4]i32 {
+        var r = [4]i32{ x, y, block.width, block.height };
+        const ls = block.lines orelse return r;
+        if (ls.lines.len == 0) return r;
+        if (ls.frame.vertical()) {
+            const cx = block.border[left] +| block.padding[left];
+            var lo: i32 = 0;
+            var hi: i32 = block.width;
+            for (ls.lines) |ln| {
+                lo = @min(lo, cx +| ln.x);
+                hi = @max(hi, cx +| ln.x +| ln.width);
+            }
+            r[0] = x +| lo;
+            r[2] = hi -| lo;
+        } else {
+            const last = ls.lines[ls.lines.len - 1];
+            r[3] = @max(block.height, block.border[top] +| block.padding[top] +| last.top +| last.height);
+        }
+        return r;
+    }
+
     /// The pieces a box positioned absolutely in the innermost
     /// multi-column container the walk is in is broken across, its
     /// border box `y` down the page in the flow, and what it holds
@@ -2046,17 +2385,19 @@ pub const Painter = struct {
     /// past it as far as that reaches (`columns.Spread`), as Blink lays
     /// out the fragments of the containing block of what is out of the
     /// flow (css-break's abspos-in-opacity-002/003, out-of-flow-in-
-    /// multicolumn-030; since 1.74). Into `list` and `m` as `spreadOver`
-    /// puts them; from which to which. Null where it is no wider than
-    /// its own pieces.
-    fn spreadHeld(p: *const Painter, list: *List(box_mod.Piece), m: *box_mod.Multicol, c: *const Box, y: i32) Error!?[2]usize {
+    /// multicolumn-030; since 1.74) - an inline box's too, `y` and
+    /// `height` those of the lines it is on then (`linesReach`; out-of-
+    /// flow-in-multicolumn-086; since 1.78). Into `list` and `m` as
+    /// `spreadOver` puts them; from which to which. Null where it is no
+    /// wider than its own pieces.
+    fn spreadHeld(p: *const Painter, list: *List(box_mod.Piece), m: *box_mod.Multicol, c: *const Box, y: i32, height: i32) Error!?[2]usize {
         if (p.multicol_depth == 0) return null;
         const f = p.multicols[p.multicol_depth - 1];
         const own = f.box.multicol.?;
         if (own.across or own.back or own.pieces.len == 0) return null;
         const top_ = y -| f.y;
         const held = columns_mod.positionedHeld(f.box, c, top_) orelse return null;
-        const own_end = top_ +| c.height;
+        const own_end = top_ +| height;
         if (held[0] >= top_ and held[1] <= own_end) return null;
         const from = @min(top_, held[0]);
         const end = @max(own_end, held[1]);
@@ -2375,6 +2716,18 @@ pub const Painter = struct {
             if (c.foreign != null) continue;
             if (c.out.floats() or (c.flags.clips and !c.flags.flow_root)) try p.markFloating(box);
             const inline_ = c.kind == .@"inline";
+            // Put out of an inline box that makes a stacking context: it
+            // and what is in it at that one's `z-index` (`splitZ`).
+            const was_split_z = p.split_z;
+            const was_owner = p.split_owner;
+            defer p.split_z = was_split_z;
+            defer p.split_owner = was_owner;
+            if (!inline_ and c.split_from != null) {
+                if (splitContext(c)) |sc| {
+                    p.split_z = splitZ(c);
+                    p.split_owner = sc.node;
+                }
+            }
             const cx = if (inline_) ox else ox +| c.x;
             const cy = if (inline_) oy else oy +| c.y;
             // Where it is shown, and its layers and clips: through the
@@ -2438,16 +2791,31 @@ pub const Painter = struct {
                 }
                 if (c.style.layout.position == .sticky and c.sticky != null) try p.links.append(p.memory, .{ .box = c, .kind = .sticky });
                 const chain = [2]usize{ start, p.links.len - start };
-                const z = if (c.flags.top_layer) std.math.maxInt(i32) else if (c.flags.stacking and !c.style.layout.z_index_auto and (c.flags.positioned or isItem(c))) c.style.layout.z_index else 0;
+                const own_z = if (c.flags.top_layer) std.math.maxInt(i32) else if (c.flags.stacking and !c.style.layout.z_index_auto and (c.flags.positioned or isItem(c))) c.style.layout.z_index else 0;
+                const z = if (c.flags.top_layer) own_z else p.split_z orelse own_z;
+                const inner_z = if (p.split_z != null and !c.flags.top_layer) own_z else 0;
+                // Its parts, a stacking inline box's broken by a block
+                // put out of it, or one in such a block: in that one's
+                // order (`orderSplitRuns`).
+                const split_of: ?*const tree.Node = if (c.flags.top_layer) null else if (p.split_z != null) p.split_owner else if (inline_ and c.flags.stacking and (c.flags.split_start or c.flags.split_end)) c.node else null;
                 // Broken across the pieces of the multi-column container
                 // it is in: one in each, within its band there.
-                const reach: [4]i32 = if (inline_) .{ ox, oy -| rd, container.width, container.height } else .{ cx, cy -| rd, c.width, c.height };
+                var reach: [4]i32 = if (inline_) linesReach(container, ox, oy -| rd) else .{ cx, cy -| rd, c.width, c.height };
+                // Transformed: a fragment in each piece what it holds
+                // reaches, overflowing it too (`Fragment`) - down a page
+                // yet, and not only moved: moved, its relatively placed
+                // boxes moved back stay in their piece (transform-003).
+                // Its flow across - `vertical-rl` - too, as Chrome 159
+                // turns each fragment there.
+                const turned = !inline_ and c.flags.stacking and p.multicol_depth > 0 and
+                    if (p.placedOf(c).matrix) |tm| !(tm.a == 1 and tm.b == 0 and tm.c == 0 and tm.d == 1) else false;
+                if (turned and !p.multicols[p.multicol_depth - 1].box.multicol.?.across) reach[3] = @max(reach[3], columns_mod.reachOf(c, reach[1]) -| reach[1]);
                 // One positioned absolutely by the columns' height alone
                 // (`spreadOver`, since 1.55; every one since 1.62).
                 var spread: List(box_mod.Piece) = .{};
                 defer spread.deinit(p.memory);
                 var spread_m: box_mod.Multicol = .{};
-                const spread_range = if (c.out.absolutely() and !inline_ and p.multicol_depth > 0 and columns_mod.brokenBy(p.multicols[p.multicol_depth - 1].box, c)) try p.spreadOver(&spread, &spread_m, c, reach[1]) else if (!c.out.absolutely() and !inline_ and c.flags.stacking and p.multicol_depth > 0) try p.spreadHeld(&spread, &spread_m, c, reach[1]) else null;
+                const spread_range = if (c.out.absolutely() and !inline_ and p.multicol_depth > 0 and columns_mod.brokenBy(p.multicols[p.multicol_depth - 1].box, c)) try p.spreadOver(&spread, &spread_m, c, reach[1]) else if (!c.out.absolutely() and c.flags.stacking and p.multicol_depth > 0) try p.spreadHeld(&spread, &spread_m, c, reach[1], reach[3]) else null;
                 if (spread_range orelse p.piecesOver(reach[0], reach[1], reach[2], reach[3])) |range| {
                     const f = p.multicols[p.multicol_depth - 1];
                     const m = if (spread_range != null) &spread_m else f.box.multicol.?;
@@ -2482,8 +2850,18 @@ pub const Painter = struct {
                             }
                             try p.links.append(p.memory, link);
                         }
-                        try p.links.append(p.memory, band);
+                        if (!turned) try p.links.append(p.memory, band);
                         const at_k = [2]i32{ cx +| piece.dx +| d[0], cy +| piece.dy +| d[1] };
+                        // Its part in the piece: from where it or the
+                        // piece begins to where either ends.
+                        // piece's, the first and last's running on as
+                        // their bands do (`bandOf`) - along the flow.
+                        const top_ = if (m.across) reach[0] -| f.x else reach[1] -| f.y;
+                        const long = if (m.across) c.width else c.height;
+                        const lo = if (if (m.back) k + 1 == m.pieces.len else k == 0) std.math.minInt(i32) else piece.top;
+                        const hi = if (if (m.back) k == 0 else k + 1 == m.pieces.len) std.math.maxInt(i32) else piece.bottom;
+                        const y0 = std.math.clamp(top_, lo, @max(lo, hi));
+                        const y1 = std.math.clamp(top_ +| long, y0, @max(y0, hi));
                         const lines_at = [2]i32{ ox +| piece.dx +| d[0], oy +| piece.dy +| d[1] };
                         try out.append(p.memory, .{
                             .box = c,
@@ -2492,7 +2870,10 @@ pub const Painter = struct {
                             .lines_of = if (inline_) container else null,
                             .chain = .{ s0, p.links.len - s0 },
                             .z = z,
+                            .inner_z = inner_z,
+                            .split_of = split_of,
                             .order = out.len,
+                            .fragment = if (turned) .{ .band = band.area, .dy = y0 -| top_, .height = y1 -| y0, .across = m.across } else null,
                         });
                     }
                 } else try out.append(p.memory, .{
@@ -2502,9 +2883,14 @@ pub const Painter = struct {
                     .lines_of = if (inline_) container else null,
                     .chain = chain,
                     .z = z,
+                    .inner_z = inner_z,
+                    .split_of = split_of,
                     .order = out.len,
                 });
-                if (c.flags.stacking) continue;
+                // One seen through the effects of the inline boxes it is
+                // put out of alone (`seenThrough`): what is positioned in
+                // it found here, painted after their parts (since 1.78).
+                if (c.flags.stacking and (inline_ or !seenThrough(c))) continue;
                 // What is positioned inside one that makes no stacking
                 // context: within its chain, and its clip - the walk
                 // kept, and put back for what follows it, which its chain
@@ -2553,16 +2939,25 @@ pub const Painter = struct {
         const was_chain = p.layer_chain;
         defer p.layer_chain = was_chain;
         p.layer_chain = if (l.box.flags.stacking) &.{} else kept[0..n];
+        // Put out of inline boxes with effects, or in a block that is:
+        // seen through them (`openSplitGroups`) - not a float there,
+        // painted in that block's group (`floatsOf`).
+        const split_from: ?*const Box = if (l.box.split_from != null) l.box else if (l.box.out.floats() and !l.box.flags.positioned) null else seenThroughAround(l.box);
+        // In a run painted in those effects once (`Shared`): not again.
+        const shared = if (p.shared_effects) |of| sameEffects(effectsOf(l), of) else false;
         if (l.box.flags.stacking) {
             // What is in it is found within its chain as well - and it
             // and what is in it through its transform.
             const around = p.context_links.len;
             try p.context_links.appendSlice(p.memory, kept[0..n]);
             defer p.context_links.len = around;
-            const wrapped = try p.openSplitGroups(l.box, l.x, l.y);
+            const wrapped = if (shared) 0 else if (split_from) |from| try p.openSplitGroups(l.box, from, l.x, l.y) else 0;
             const mark = p.list.len;
             const before = p.blending();
-            const group = try p.openGroup(l.box, l.x, l.y, l.lines_of != null, null);
+            // A fragment's from its own corner (`Fragment`).
+            const gx = if (l.fragment) |fr| (if (fr.across) l.x +| fr.dy else l.x) else l.x;
+            const gy = if (l.fragment) |fr| (if (fr.across) l.y else l.y +| fr.dy) else l.y;
+            const group = try p.openGroup(l.box, gx, gy, l.lines_of != null, if (l.fragment) |fr| @call(.never_inline, fragmentPlaced, .{ p, l.box, fr }) else null);
             const grouped = group != null;
             const was_cut = p.outline_cut;
             defer p.outline_cut = was_cut;
@@ -2570,29 +2965,56 @@ pub const Painter = struct {
             if (group) |index| {
                 if (paint_layers.cutsAlone(p, index)) p.outline_cut = p.list.items()[p.list.len - 1];
             }
-            if (group) |index| try p.turnLink(l.box, l.x, l.y, index);
+            if (group) |index| try p.turnLink(l.box, gx, gy, index);
+            // Its `clip-path`, within its turn: nothing found where that
+            // cuts it and what it holds off, as Blink finds nothing
+            // there (since 1.78).
+            if (group) |index| if (l.lines_of == null) try p.clipPathLink(l.box, gx, gy, index);
+            // A fragment's band, within its turn (`Fragment`).
+            const band: ?Link = if (l.fragment) |fr| .{ .box = l.box, .kind = .clip, .area = fr.band } else null;
+            if (band) |b| {
+                try p.openLink(b);
+                if (p.units != null and p.coverage == null) try p.context_links.append(p.memory, b);
+            }
             try p.clipLink(l.box, l.x, l.y);
             try p.unit(l.box, l.x, l.y, l.lines_of, &.{});
             const own = p.blending();
             try p.context(l.box, l.x, l.y, l.lines_of);
+            if (band) |b| try p.closeLink(b);
             if (grouped) try p.add(.{ .kind = .ungroup, .box = l.box, .x = 0, .y = 0 });
             // Its reflection (`-webkit-box-reflect`, since 1.74): what
             // it painted, again, mirrored, under it.
             if (l.lines_of == null) try @call(.never_inline, paint_layers.reflect, .{ p, l.box, l.x, l.y, mark });
             // Its own group bounds what blends within it, or those of
             // the inline boxes it is in.
-            if (grouped or wrapped > 0) p.fx.?.blending = own else try p.isolate(l.box, l.x, l.y, mark, before, before);
+            if (grouped or wrapped > 0 or shared) p.fx.?.blending = own else try p.isolate(l.box, l.x, l.y, mark, before, before);
             for (0..wrapped) |_| try p.add(.{ .kind = .ungroup, .box = l.box, .x = 0, .y = 0 });
-        } else if (l.lines_of) |block| {
-            try p.inlineLayer(block, l.box, l.x, l.y);
         } else {
-            try p.atomically(l.box, l.x, l.y);
+            const before = p.blending();
+            const wrapped = if (shared) 0 else if (split_from) |from| try p.openSplitGroups(l.box, from, l.x, l.y) else 0;
+            if (l.lines_of) |block| try p.inlineLayer(block, l.box, l.x, l.y) else try p.atomically(l.box, l.x, l.y);
+            for (0..wrapped) |_| try p.add(.{ .kind = .ungroup, .box = l.box, .x = 0, .y = 0 });
+            if (p.fx) |store| store.blending = before;
         }
         var i = n;
         while (i > 0) {
             i -= 1;
             try p.closeLink(kept[i]);
         }
+    }
+
+    /// The `clip-path` of a stacking context opened as the effects'
+    /// group `index`, its border box at (`x`, `y`), as a `shape` link
+    /// onto the chains of the stacking contexts being painted
+    /// (`Page.inShape`, since 1.78).
+    fn clipPathLink(p: *Painter, box: *const Box, x: i32, y: i32, index: u32) Error!void {
+        if (p.units == null or p.coverage != null) return;
+        const g = switch (p.fx.?.effects.items()[index]) {
+            .group => |it| it,
+            else => return,
+        };
+        if (g.clip_path == null) return;
+        try p.context_links.append(p.memory, .{ .box = box, .kind = .shape, .area = .{ .x = fx_mod.pixels(x) * seam.unit, .y = fx_mod.pixels(y) * seam.unit, .width = box.width, .height = box.height }, .effect = index });
     }
 
     /// A part painted as one, kept for finding what is at a point:
@@ -2603,7 +3025,7 @@ pub const Painter = struct {
         const start = links.len;
         try links.appendSlice(p.memory, p.context_links.items());
         try links.appendSlice(p.memory, chain);
-        try units.append(p.memory, .{ .box = box, .x = x, .y = y, .lines_of = lines_of, .chain = .{ start, links.len - start } });
+        try units.append(p.memory, .{ .box = box, .x = x, .y = y, .lines_of = lines_of, .chain = .{ start, links.len - start }, .area = if (lines_of) |block| inlineArea(block, box) else .{ 0, 0, 0, 0 } });
     }
 
     /// An inline box positioned or making a stacking context: its parts

@@ -416,6 +416,7 @@ pub fn matchContext(w: *const Walk, scope: ?u32, pseudo: u8, pass: Pass) selecto
         .slotted = pass.slotted,
         .part = pass.part,
         .cue = pass.cue,
+        .visited = w.visited_pass,
     };
 }
 
@@ -431,6 +432,9 @@ pub fn placeLevel(w: *Walk, given: *const css.Element, d: usize) void {
     level.host = none;
     level.shadow_tree = given.shadow_tree;
     level.slotted = false;
+    // In a visited link (1.48), as Blink's `InsideLink`: a link's own
+    // state, else the element it is in's.
+    level.visited_link = if (given.state.link) given.state.visited else d > 0 and levels[d - 1].visited_link;
     const shadow = w.shadowAt(d);
     if (given.flags.slotted and d > 0 and levels[d - 1].host != none) {
         const h = levels[d - 1].host;

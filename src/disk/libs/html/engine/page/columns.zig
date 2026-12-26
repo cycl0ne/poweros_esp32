@@ -3394,6 +3394,53 @@ fn rowBottom(c: *const Box, line: bool) i32 {
     return if (line) c.y +| c.height +| @max(0, c.margin[bottom]) else c.y +| c.height;
 }
 
+/// How many lines of the inline formatting context an anonymous block
+/// of lines is a part of come before its own and after them, where
+/// blocks were put out of inline boxes in it (`Box.split_from`): those
+/// of the anonymous blocks beside it, and each such block between them
+/// one, as Chrome 159 lays a block in an inline box out on a line of
+/// that context of its own - `orphans` and `widows` counting them all
+/// (css-position's position-absolute-in-inline-007b; since 1.78).
+fn ifcAround(box: *const Box) [2]u32 {
+    var n = [2]u32{ 0, 0 };
+    if (!box.flags.anonymous) return n;
+    const parent = box.parent orelse return n;
+    // The first box of the run of such blocks it is in: walked past, the
+    // lines of those before counted only once it is met.
+    var run: ?*const Box = null;
+    var at: ?*const Box = parent.first;
+    while (at) |s| : (at = s.next) {
+        if (s == box) break;
+        run = if (inIfcRun(s)) run orelse s else null;
+    }
+    var split = false;
+    var met = false;
+    at = run orelse box;
+    while (at) |s| : (at = s.next) {
+        if (s == box) {
+            met = true;
+            continue;
+        }
+        if (!inIfcRun(s)) break;
+        var count: u32 = 1;
+        if (s.split_from != null and s.out == .none) split = true else {
+            count = 0;
+            for (s.lines.?.lines) |ln| {
+                if (ln.height > 0) count +|= 1;
+            }
+        }
+        if (met) n[1] +|= count else n[0] +|= count;
+    }
+    // Lines beside no block put out of an inline box: its own alone.
+    return if (split) n else .{ 0, 0 };
+}
+
+/// Whether a box is one of a run `ifcAround` counts the lines of: a
+/// block put out of inline boxes, or an anonymous block of lines.
+fn inIfcRun(s: *const Box) bool {
+    return (s.split_from != null and s.out == .none) or (s.flags.anonymous and s.lines != null);
+}
+
 /// The places the flow in `box` may break, its border box `oy` down the
 /// container's: between its lines, or between its blocks in the flow -
 /// its items, its rows - and in those that are not monolithic, not next
@@ -3421,6 +3468,10 @@ fn collect(l: *Layout, list: *List(Break), box: *const Box, oy: i32, u: Under, s
         for (shown) |ln| {
             if (ln.height > 0) real +|= 1;
         }
+        // The lines of the inline formatting context it is a part of
+        // where a block was put out of inline boxes in it (`ifcAround`).
+        const ifc = ifcAround(box);
+        real +|= ifc[0] +| ifc[1];
         const c = box.style.columns;
         // A table cell's content aligned down it: the room aligning
         // leaves above its first line no room to break in, as Chrome 158
@@ -3429,7 +3480,7 @@ fn collect(l: *Layout, list: *List(Break), box: *const Box, oy: i32, u: Under, s
         // Where its lines end trimmed at a column's end (`text-box-trim`).
         const end_edge = text_box.endEdgeOf(l, box);
         var prev: ?box_mod.Line = null;
-        var index: u32 = 0;
+        var index: u32 = ifc[0];
         for (shown, 0..) |ln, k| {
             if (ln.height <= 0) continue;
             if (seen) |sn| {

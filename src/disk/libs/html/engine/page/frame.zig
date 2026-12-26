@@ -474,6 +474,16 @@ pub fn enter(l: *Layout, b: *Box, parent_frame: Frame) Error!void {
     var outer = parent_frame;
     b.flags.placed_across = b.out.absolutely() and placedAcross(l, b);
     if (b.flags.placed_across) outer = placedFrame(l, position.containingBlockOf(b));
+    // One positioned absolutely in a frame turned: of no size till it
+    // is laid out, as at first - not as wide and high as it was put
+    // back the last time the page was laid out, across the frame, which
+    // the multi-column container it is in would balance its columns by
+    // (`columns.positionedNeed`; css-position's position-absolute-in-
+    // inline-012; since 1.78).
+    if (b.out.absolutely() and outer != .horizontal) {
+        b.width = 0;
+        b.height = 0;
+    }
     b.frame = frameFor(b, outer);
     if (b.frame != outer) {
         // A writing mode of its own: a formatting context of its own

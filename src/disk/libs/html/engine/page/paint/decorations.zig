@@ -38,7 +38,7 @@ pub fn decorations(p: *Painter, text_box: *const Box, face: *const box_mod.Face,
         if (k.box == from and k.first == first) return;
     }
     var keys: [max_decorations]DecoKey = undefined;
-    const n = decorationKeys(text_box, first, &keys);
+    const n = decorationKeys(text_box, first, if (p.line_block) |lb| lb.box else null, &keys);
     if (n == 0) {
         p.bare[p.bare_next] = .{ .box = from, .first = first };
         p.bare_next = (p.bare_next + 1) % p.bare.len;
@@ -133,7 +133,7 @@ pub fn decoratingBaseline(p: *Painter, key: DecoKey, baseline: i32) ?i32 {
 /// it is with the lines of their `::first-line` rules, all in the
 /// colour of the line's own box - the innermost block's `line` -
 /// where theirs is `currentcolor`. How many.
-pub fn decorationKeys(text_box: *const Box, first: bool, out: *[max_decorations]DecoKey) usize {
+pub fn decorationKeys(text_box: *const Box, first: bool, lines_of: ?*const Box, out: *[max_decorations]DecoKey) usize {
     var n: usize = 0;
     const from = text_box.parent orelse return 0;
     var at: ?*const Box = from;
@@ -144,7 +144,7 @@ pub fn decorationKeys(text_box: *const Box, first: bool, out: *[max_decorations]
     // block's lines are drawn by, as Blink propagates them to it
     // (its font the lines' measures, 1.72).
     var root_style: ?*const css.Style = null;
-    while (at) |b| : (at = b.parent) {
+    while (at) |b| : (at = upOf(b, lines_of)) {
         if (b.kind == .@"inline") {
             if (!b.flags.anonymous) {
                 const st = if (first) b.line orelse b.style else b.style;
@@ -175,6 +175,18 @@ pub fn decorationKeys(text_box: *const Box, first: bool, out: *[max_decorations]
         }
     }
     return n;
+}
+
+/// The box a decorating box is in: its parent; an inside marker's, which
+/// has none, the block whose line it is in (`lines_of`), as Blink
+/// propagates a list item's decorations to its inside `::marker`
+/// (since 1.78). An outside marker takes none.
+fn upOf(b: *const Box, lines_of: ?*const Box) ?*const Box {
+    if (b.parent) |up| return up;
+    if (b.pseudo != .marker) return null;
+    const block = lines_of orelse return null;
+    if (block.marker != b or block.flags.marker_outside) return null;
+    return block;
 }
 
 pub fn addKey(out: *[max_decorations]DecoKey, n: *usize, key: DecoKey) void {
@@ -267,11 +279,10 @@ pub fn insetsOf(p: *Painter, key: DecoKey, outer: usize, w: i32) [2]i32 {
 /// colour, thickness, underline offset, inset and
 /// `box-decoration-break`.
 pub fn continuesRun(p: *Painter, ls: *const box_mod.Lines, k: u32, key: DecoKey, outer: usize) bool {
-    _ = p;
     const g = ls.fragments[k];
     if (g.kind != .text) return false;
     var keys: [max_decorations]DecoKey = undefined;
-    const n = decorationKeys(ls.items[g.item].box, g.first_line, &keys);
+    const n = decorationKeys(ls.items[g.item].box, g.first_line, if (p.line_block) |lb| lb.box else null, &keys);
     if (outer >= n) return false;
     const other = keys[n - 1 - outer];
     if (other.box == key.box and other.style == key.style) return true;

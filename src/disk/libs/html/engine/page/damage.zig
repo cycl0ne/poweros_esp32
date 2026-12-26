@@ -202,10 +202,13 @@ const Seen = struct {
     }
 };
 
-/// Whether `box` is a block in an inline box of the set, cut by it: the
+/// Whether `box` is a block in an inline box of the set, cut by it - or
+/// a layer painted apart from such a block, seen through the inline
+/// boxes' effects alone (`paint.seenThroughAround`, since 1.78) -: the
 /// groups it is drawn in are the inline boxes' too (`openSplitGroups`).
 fn splitFrom(box: *const Box, set: Boxes) bool {
-    var at: ?*const Box = box.split_from;
+    const from = if (box.split_from != null) box else paint.seenThroughAround(box) orelse return false;
+    var at: ?*const Box = from.split_from;
     while (at) |c| : (at = c.parent) {
         if (c.kind != .@"inline") return false;
         if (set.holds(c)) return true;

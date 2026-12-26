@@ -666,8 +666,16 @@ pub fn styleOf(w: *Walk, given: ?*const css.Element, kept: *const element.Elemen
     var share: ?ShareKey = null;
     if (w.cascade.shortcuts and mayShare(given, pseudo) and !w.cue_parts and w.position_try == null) {
         share = shareKeyOf(&context, parent_customs, pseudo, w.asked_container);
+        // In the visited pass (1.48) its custom properties are those
+        // given it, not its declarations': shared with another of that
+        // pass given the same.
+        if (w.visited_customs) |given_customs| {
+            share.?.customs = given_customs;
+            share.?.bits |= 1 << 15;
+        }
         if (w.cascade.shared.find(&share.?, w.parts.items())) |hit| {
             if (own_level) w.levels.items()[w.depth - 1].customs = hit.customs;
+            w.styled_customs = hit.customs;
             return hit.style;
         }
     }
@@ -686,12 +694,314 @@ pub fn styleOf(w: *Walk, given: ?*const css.Element, kept: *const element.Elemen
     b.begin(&context);
     var customs: *const CustomMap = parent_customs;
     const style = try w.workOut(given, parent_customs, own_level, pseudo, b, &customs);
+    w.styled_customs = customs;
     // Not one made with a custom property's name missed (`missed`,
     // 1.30): it is not answered, nor shared.
     if (share) |*key| {
         if (!w.missed and !hook.asked and !b.sibling_read and !runsAnimations(b, pseudo)) try w.cascade.shared.put(w.cascade.tables, w.cascade.lock, w.arena.memory(), key, w.parts.items(), style, customs);
     }
     return style;
+}
+
+/// The style of an element in a visited link (1.48), `unvisited` its
+/// style as the walk matched it: matched again in the visited pass, in
+/// which the link matches `:visited` and not `:link`, and of that
+/// style only the colours Blink's visited-dependent properties have
+/// taken - each the visited one's red, green and blue with the
+/// unvisited one's alpha. The rest, its custom properties too, stay
+/// the unvisited style's; its rules are matched again as they were
+/// for its pseudo-elements. What it inherits there is its parent's
+/// `inheritable`, and where it takes visited colours its level keeps
+/// its `unvisited` and `inheritable` styles for its children.
+pub fn visitedStyle(w: *Walk, given: ?*const css.Element, kept: *const element.Element, parent: ?*const Level, d: usize, unvisited: *const css.Style) Error!*const css.Style {
+    const customs = w.levels.items()[d].customs;
+    var visited_parent: Level = undefined;
+    const from: ?*const Level = if (parent) |p| blk: {
+        visited_parent = p.*;
+        visited_parent.style = p.inheritable orelse p.style;
+        break :blk &visited_parent;
+    } else null;
+    try visitedMatch(w, d);
+    const visited = blk: {
+        w.visited_pass = true;
+        w.visited_customs = customs;
+        defer {
+            w.visited_pass = false;
+            w.visited_customs = null;
+        }
+        break :blk try w.styleOf(given, kept, from, w.visited_matched.items(), 0);
+    };
+    const level = &w.levels.items()[d];
+    level.customs = customs;
+    w.styled_customs = customs;
+    const v = visited orelse return unvisited;
+    const merged = try mergedOnce(w, unvisited, v, .all);
+    if (merged != unvisited) {
+        level.unvisited = unvisited;
+        level.inheritable = try mergedOnce(w, unvisited, v, .inherited);
+    }
+    return merged;
+}
+
+/// A pseudo-element of an element in a visited link (1.48), `unvisited`
+/// its style as matched: its `:visited` rules' colours too, as Blink
+/// styles `a:visited::before` - matched again in the visited pass with
+/// `as_parent` and the unvisited style's custom properties, as
+/// `visitedStyle` does the element.
+fn visitedPseudo(w: *Walk, level: *const Level, unvisited_parent: *const Level, code: u8, unvisited: ?*const css.Style) Error!?*const css.Style {
+    const style = unvisited orelse return null;
+    if (!level.visited_link) return style;
+    const d = w.depth - 1;
+    const customs = w.styled_customs;
+    var as_parent = unvisited_parent.*;
+    if (level.unvisited != null and as_parent.style == level.unvisited) as_parent.style = level.inheritable orelse level.style;
+    if (w.visited_of != level.element) try visitedMatch(w, d);
+    const visited = blk: {
+        w.visited_pass = true;
+        w.visited_customs = customs;
+        defer {
+            w.visited_pass = false;
+            w.visited_customs = null;
+        }
+        break :blk try w.styleOf(null, level.element, &as_parent, w.visited_pseudo_matched.items(), code);
+    };
+    w.styled_customs = customs;
+    return try mergedOnce(w, style, visited orelse return style, .all);
+}
+
+/// `visitedMerged` in the walk's arena, the last one's style taken
+/// again where it is of the same two (`Walk.merges`).
+fn mergedOnce(w: *Walk, unvisited: *const css.Style, visited: *const css.Style, which: Which) Error!*const css.Style {
+    const kept = &w.merges[@intFromEnum(which)];
+    if (kept.unvisited == unvisited and kept.visited == visited) return kept.merged.?;
+    const merged = try visitedMerged(w.arena.memory(), unvisited, visited, which);
+    kept.* = .{ .unvisited = unvisited, .visited = visited, .merged = merged };
+    return merged;
+}
+
+const Which = enum { all, inherited };
+
+/// The element at depth `d` matched in the visited pass (1.48): into
+/// `visited_matched` and `visited_pseudo_matched`, which its pseudo-
+/// elements are styled from too, what it matched as unvisited kept.
+fn visitedMatch(w: *Walk, d: usize) Error!void {
+    std.mem.swap(List(Matched), &w.matched, &w.visited_matched);
+    std.mem.swap(List(Matched), &w.pseudo_matched, &w.visited_pseudo_matched);
+    defer {
+        std.mem.swap(List(Matched), &w.matched, &w.visited_matched);
+        std.mem.swap(List(Matched), &w.pseudo_matched, &w.visited_pseudo_matched);
+    }
+    w.visited_of = null;
+    w.visited_pass = true;
+    defer w.visited_pass = false;
+    try w.match(d);
+    w.visited_of = w.levels.items()[d].element;
+}
+
+/// `unvisited` with the visited-dependent colours of `visited` (1.48):
+/// itself where none differs, else a copy whose groups that differ are
+/// copies - each made in `memory`, not on the stack, where a group
+/// would make the frame deep. `.inherited`: only those of inherited
+/// properties - `color`, `text-emphasis-color`, `fill`, `stroke`,
+/// `-webkit-text-stroke-color`, `-webkit-text-fill-color` and
+/// `caret-color` -, what an element's children's visited pass inherits.
+pub fn visitedMerged(memory: Memory, unvisited: *const css.Style, visited: *const css.Style, which: Which) Error!*const css.Style {
+    const u = unvisited;
+    const v = visited;
+    const all = which == .all;
+    var m = Merge{ .memory = memory, .unvisited = u };
+    const current = v.text.color.argb;
+    if (differs(u.text.color, v.text.color) or differs(u.text.text_emphasis_colour, v.text.text_emphasis_colour)) {
+        const g = try m.own(css.Text, "text");
+        _ = mergeVisited(&g.color, v.text.color);
+        _ = mergeVisited(&g.text_emphasis_colour, v.text.text_emphasis_colour);
+    }
+    if (all and differs(u.box.text_decoration_color, v.box.text_decoration_color)) {
+        const g = try m.own(css.Box, "box");
+        _ = mergeVisited(&g.text_decoration_color, v.box.text_decoration_color);
+    }
+    // A visited `transparent` background is the unvisited one, as
+    // Blink's `VisitedDependentColor` has it - only that colour, not
+    // another with no alpha, and none of the other properties'.
+    if (all and v.background.color.argb != 0 and differs(u.background.color, v.background.color)) {
+        const g = try m.own(css.Background, "background");
+        _ = mergeVisited(&g.color, v.background.color);
+    }
+    const borders = for (u.edges.border_color, v.edges.border_color) |a, b| {
+        if (differs(a, b)) break true;
+    } else false;
+    if (all and borders) {
+        const g = try m.own(css.Edges, "edges");
+        for (&g.border_color, v.edges.border_color) |*side, b| _ = mergeVisited(side, b);
+    }
+    const p = u.painting;
+    const fill = p.fill.kind == .colour and v.painting.fill.kind == .colour and differs(p.fill.colour, v.painting.fill.colour);
+    const stroke = p.stroke.kind == .colour and v.painting.stroke.kind == .colour and differs(p.stroke.colour, v.painting.stroke.colour);
+    if (fill or stroke) {
+        const g = try m.own(css.Painting, "painting");
+        if (fill) _ = mergeVisited(&g.fill.colour, v.painting.fill.colour);
+        if (stroke) _ = mergeVisited(&g.stroke.colour, v.painting.stroke.colour);
+    }
+    const e = u.effects;
+    const outline = all and differs(e.outline_color, v.effects.outline_color);
+    // A gradient's `currentcolor` stops in the visited `color`, as
+    // Blink resolves them with its visited-dependent colour.
+    const gradients = all and differs(u.text.color, v.text.color) and currentStops(e);
+    if (outline or gradients or differs(e.text_stroke_color, v.effects.text_stroke_color) or differs(e.text_fill_color, v.effects.text_fill_color)) {
+        const g = try m.own(css.Effects, "effects");
+        if (outline) _ = mergeVisited(&g.outline_color, v.effects.outline_color);
+        _ = mergeVisited(&g.text_stroke_color, v.effects.text_stroke_color);
+        _ = mergeVisited(&g.text_fill_color, v.effects.text_fill_color);
+        if (gradients) try visitedStops(memory, g, v.text.color);
+    }
+    if (differs(u.ui.caret_color, v.ui.caret_color)) {
+        const g = try m.own(css.UI, "ui");
+        _ = mergeVisited(&g.caret_color, v.ui.caret_color);
+    }
+    if (!all) return m.out orelse unvisited;
+    const column_rule = visitedRule(v.gaps.column, v.columns.rule_color, current);
+    if (differs(u.columns.rule_color, column_rule)) {
+        const g = try m.own(css.Columns, "columns");
+        _ = mergeVisited(&g.rule_color, column_rule);
+    }
+    const row_rule = visitedRule(v.gaps.row, null, current);
+    if (rulesDiffer(u.gaps.column, column_rule) or rulesDiffer(u.gaps.row, row_rule)) {
+        const g = try m.own(css.Gaps, "gaps");
+        try mergeVisitedRules(memory, &g.column, column_rule);
+        try mergeVisitedRules(memory, &g.row, row_rule);
+    }
+    return m.out orelse unvisited;
+}
+
+/// The style `visitedMerged` makes: none until a group differs, then
+/// a copy of the unvisited one in `memory`.
+const Merge = struct {
+    memory: Memory,
+    unvisited: *const css.Style,
+    out: ?*css.Style = null,
+
+    /// The group `field` of the copy, itself a copy in `memory`.
+    fn own(m: *Merge, comptime T: type, comptime field: []const u8) Error!*T {
+        const style = m.out orelse blk: {
+            const style = m.memory.create(css.Style) orelse return error.OutOfMemory;
+            style.* = m.unvisited.*;
+            m.out = style;
+            break :blk style;
+        };
+        const group = m.memory.create(T) orelse return error.OutOfMemory;
+        group.* = @field(m.unvisited, field).*;
+        @field(style, field) = group;
+        return group;
+    }
+};
+
+/// Whether a gradient of `background-image` has a `currentcolor` stop.
+fn currentStops(effects: *const css.Effects) bool {
+    const images = effects.background_images orelse return false;
+    for (images[0..effects.background_image_count]) |image| {
+        const gradient = image.gradient orelse continue;
+        if (image.kind != .gradient) continue;
+        const stops = gradient.stops orelse continue;
+        for (stops[0..gradient.stop_count]) |stop| {
+            if (stop.colour.current) return true;
+        }
+    }
+    return false;
+}
+
+/// The `currentcolor` stops of the gradients of `background-image` the
+/// visited `color`'s red, green and blue: those gradients copies in
+/// `memory`, and the list of pictures.
+fn visitedStops(memory: Memory, effects: *css.Effects, visited: css.Colour) Error!void {
+    const n = effects.background_image_count;
+    const images = memory.alloc(css.Image, n) orelse return error.OutOfMemory;
+    @memcpy(images, effects.background_images.?[0..n]);
+    for (images) |*image| {
+        const gradient = image.gradient orelse continue;
+        if (image.kind != .gradient) continue;
+        const stops = gradient.stops orelse continue;
+        const copy = memory.create(css.Gradient) orelse return error.OutOfMemory;
+        copy.* = gradient.*;
+        const own = memory.alloc(css.ColourStop, gradient.stop_count) orelse return error.OutOfMemory;
+        @memcpy(own, stops[0..gradient.stop_count]);
+        for (own) |*stop| {
+            if (stop.colour.current) _ = mergeVisited(&stop.colour, visited);
+        }
+        copy.stops = own.ptr;
+        image.gradient = copy;
+    }
+    effects.background_images = images.ptr;
+}
+
+/// Whether `visited`'s red, green and blue are not `colour`'s, or what
+/// it is made from (`sameMaking`).
+fn differs(colour: css.Colour, visited: css.Colour) bool {
+    return colour.argb & 0x00FF_FFFF != visited.argb & 0x00FF_FFFF or !sameMaking(colour, visited);
+}
+
+/// Whether two colours are `currentcolor`, made from it, alike.
+fn sameMaking(a: css.Colour, b: css.Colour) bool {
+    return a.current == b.current and a.via_current == b.via_current and a.made == b.made;
+}
+
+/// Whether `visited`'s red, green and blue are not those of one of the
+/// rule's colours.
+fn rulesDiffer(rules: css.GapRules, visited: css.Colour) bool {
+    const items = rules.colours.items orelse return false;
+    for (items[0..rules.colours.count]) |item| {
+        if (differs(item, visited)) return true;
+    }
+    return false;
+}
+
+/// A gap rule's colour in the visited pass: Blink's visited colour of
+/// a rule is one colour, so a list of more is `currentcolor` there -
+/// the visited `color`, as the wpt's css-gaps tests have it.
+fn visitedRule(rules: css.GapRules, single: ?css.Colour, current: u32) css.Colour {
+    const list = rules.colours;
+    if (list.count == 1 and list.auto_count == 0) if (list.items) |items| return items[0];
+    if (list.count == 0) if (single) |one| return one;
+    return .{ .argb = current, .current = true };
+}
+
+/// Each of a gap rule's colours the visited one's red, green and blue
+/// with its own alpha, in a list of its own where one differs.
+fn mergeVisitedRules(memory: Memory, rules: *css.GapRules, visited: css.Colour) Error!void {
+    if (!rulesDiffer(rules.*, visited)) return;
+    const items = rules.colours.items.?;
+    const n = rules.colours.count;
+    const room = memory.alloc(css.Colour, n) orelse return error.OutOfMemory;
+    for (room, items[0..n]) |*to, item| {
+        to.* = item;
+        _ = mergeVisited(to, visited);
+    }
+    rules.colours.items = room.ptr;
+}
+
+/// `colour` the visited colour's red, green and blue with its own
+/// alpha, as Blink's `VisitedDependentColor`; whether that changed it.
+/// What it is made from is the visited colour's: a `currentcolor`
+/// (`current`, `via_current`, `made`) an element that inherits it in
+/// its visited pass works out with its own `color` again, not the
+/// link's visited one.
+fn mergeVisited(colour: *css.Colour, visited: css.Colour) bool {
+    const rgb = visited.argb & 0x00FF_FFFF;
+    if (colour.argb & 0x00FF_FFFF == rgb and sameMaking(colour.*, visited)) return false;
+    const alpha = colour.argb & 0xFF00_0000;
+    colour.argb = alpha | rgb;
+    colour.c = .{
+        @as(f32, @floatFromInt((rgb >> 16) & 0xFF)) / 255,
+        @as(f32, @floatFromInt((rgb >> 8) & 0xFF)) / 255,
+        @as(f32, @floatFromInt(rgb & 0xFF)) / 255,
+    };
+    colour.alpha = @as(f32, @floatFromInt(alpha >> 24)) / 255;
+    colour.space = .srgb;
+    colour.none = 0;
+    colour.legacy = true;
+    colour.current = visited.current;
+    colour.via_current = visited.via_current;
+    colour.made = visited.made;
+    return true;
 }
 
 /// The rest of `styleOf`: the element's declarations decided and its
@@ -702,7 +1012,9 @@ pub fn workOut(w: *Walk, given: ?*const css.Element, parent_customs: *const Cust
     // ::before and ::after make a box only with content, which no
     // rule gives them here.
     if ((pseudo == before_code or pseudo == after_code) and !w.decided.isSet(content_id)) return null;
-    customs.* = try w.customProperties(parent_customs, null);
+    // In the visited pass (1.48) the unvisited style's: Blink applies
+    // no custom property a `:visited` rule declares.
+    customs.* = w.visited_customs orelse try w.customProperties(parent_customs, null);
     if (own_level) w.levels.items()[w.depth - 1].customs = customs.*;
     // Custom properties that may read its attributes (`attr()`, 1.47):
     // its style its own, not shared.
@@ -724,7 +1036,7 @@ pub fn workOut(w: *Walk, given: ?*const css.Element, parent_customs: *const Cust
     // their syntaxes say, now that its font and colour are known, and
     // those that name them put together again: what the rest of its
     // values and its children take.
-    if (customs.* != parent_customs and w.declaresRegistered()) {
+    if (customs.* != parent_customs and w.visited_customs == null and w.declaresRegistered()) {
         customs.* = try w.customProperties(parent_customs, b);
         if (own_level) w.levels.items()[w.depth - 1].customs = customs.*;
     }
@@ -1156,15 +1468,31 @@ pub fn scrollPseudoMatched(w: *Walk, level: *const Level, pseudo: css.Pseudo, co
 
 /// `stylePseudo` worked out from the element's rules.
 pub fn pseudoMatched(w: *Walk, level: *const Level, pseudo: css.Pseudo, code: u8) Error!?*const css.Style {
+    if (pseudo == .before_marker or pseudo == .after_marker) return nestedMarkerMatched(w, level, pseudo, code);
     try w.ensureMatched();
     var any = false;
     for (w.pseudo_matched.items()) |found| {
         if (found.pseudo == code) any = true;
     }
     if (!any and (pseudo == .before or pseudo == .after)) return null;
-    // Its parent is its element.
-    const as_parent = Level{ .element = level.element, .style = level.style, .customs = level.customs, .mark = level.mark, .zoom = level.zoom };
-    return w.styleOf(null, level.element, &as_parent, w.pseudo_matched.items(), code);
+    // Its parent is its element: its unvisited style, where it took
+    // visited colours (1.48, `visitedPseudo`).
+    const as_parent = Level{ .element = level.element, .style = level.unvisited orelse level.style, .customs = level.customs, .mark = level.mark, .zoom = level.zoom };
+    return visitedPseudo(w, level, &as_parent, code, try w.styleOf(null, level.element, &as_parent, w.pseudo_matched.items(), code));
+}
+
+/// The marker of the element's `::before` or `::after` (1.48,
+/// `::before::marker`): the rules that name both pseudo-elements
+/// together - not `::marker` alone, as Chrome 159 matches them -
+/// cascaded over that pseudo-element's style, which it inherits from,
+/// custom properties too. Null where the element has no such
+/// pseudo-element.
+fn nestedMarkerMatched(w: *Walk, level: *const Level, pseudo: css.Pseudo, code: u8) Error!?*const css.Style {
+    const outer: css.Pseudo = if (pseudo == .before_marker) .before else .after;
+    const outer_style = (try w.pseudoMatched(level, outer, @as(u8, @intCast(@intFromEnum(outer))) + 1)) orelse return null;
+    const outer_customs = w.styled_customs;
+    const as_parent = Level{ .element = level.element, .style = outer_style, .customs = outer_customs, .mark = level.mark, .zoom = level.zoom * @as(f64, outer_style.box.zoom) };
+    return visitedPseudo(w, level, &as_parent, code, try w.styleOf(null, level.element, &as_parent, w.pseudo_matched.items(), code));
 }
 
 /// The element entered last styled again (`pseudo` null), its

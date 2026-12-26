@@ -252,7 +252,10 @@ pub const CSSSE_SIBLINGS: u32 = 1 << 2;
 /// and limits -: any element of the tree may be styled otherwise.
 pub const CSSSE_ANCESTORS: u32 = 1 << 3;
 
-/// The states selectors ask about. `:visited` is never matched.
+/// The states selectors ask about. `:visited` matches only a link the
+/// caller sets `visited` on (since 1.48; never before), and then only
+/// for the colours, as in Chrome: what the page sees otherwise stays
+/// as if no link were visited.
 pub const ElementState = packed struct(u64) {
     link: bool = false,
     hover: bool = false,
@@ -307,7 +310,17 @@ pub const ElementState = packed struct(u64) {
     /// that column is asked for); a link inside `scroll-target-group:
     /// auto` has it as its own. Since 1.47.
     target_current: bool = false,
-    _: u23 = 0,
+    /// A link (`link` set too) whose address was visited: it matches
+    /// `:visited` and not `:link`, but only for the colour properties -
+    /// `color`, `background-color`, the border, outline, column and
+    /// gap rule, text decoration and emphasis, caret, `fill`, `stroke`
+    /// and `-webkit-text-fill-color` / `-webkit-text-stroke-color` -,
+    /// each the visited rule's colour with the unvisited one's alpha,
+    /// as Chrome 159 has it. Elements inside the link take the visited
+    /// colours as well. Inside `:has()` and across a sibling combinator
+    /// it is not seen, as in Blink. Since 1.48.
+    visited: bool = false,
+    _: u22 = 0,
 };
 
 /// An element as `StyleElement` is told of it.
@@ -467,6 +480,15 @@ pub const Pseudo = enum(u32) {
     /// `<microphone>`); its `fill`, `stroke`, `stroke-width` and
     /// `fill-rule` paint the icon, its size and margin place it. Since 1.47.
     permission_icon,
+    /// `::before::marker` and `::after::marker`: the marker of the
+    /// element's `::before` or `::after` where that is a list item
+    /// (`display: list-item`). Its style inherits from that
+    /// pseudo-element's, and only rules that name the two
+    /// pseudo-elements together style it - `::marker` alone does not,
+    /// as Chrome 159 has it. Null where the element has no such
+    /// `::before` or `::after` (no `content`). Since 1.48.
+    before_marker,
+    after_marker,
 };
 
 pub const CSSPE_BEFORE: u32 = @intFromEnum(Pseudo.before);
@@ -499,6 +521,8 @@ pub const CSSPE_PICKER_SELECT: u32 = @intFromEnum(Pseudo.picker_select);
 pub const CSSPE_PICKER_ICON: u32 = @intFromEnum(Pseudo.picker_icon);
 pub const CSSPE_CHECKMARK: u32 = @intFromEnum(Pseudo.checkmark);
 pub const CSSPE_PERMISSION_ICON: u32 = @intFromEnum(Pseudo.permission_icon);
+pub const CSSPE_BEFORE_MARKER: u32 = @intFromEnum(Pseudo.before_marker);
+pub const CSSPE_AFTER_MARKER: u32 = @intFromEnum(Pseudo.after_marker);
 /// `StyleOver`'s: the element itself, no pseudo-element of it. Since 1.7.
 pub const CSSPE_NONE: u32 = 0xFFFF_FFFF;
 

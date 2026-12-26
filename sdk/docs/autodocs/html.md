@@ -39,7 +39,7 @@ Generated from the source by `./zig build autodoc`.
 - [NodeBox](#nodebox) - Where an element is on a page, as a browser's `getBoundingClientRect` has it.
 - [NodeScroll](#nodescroll) - Where a box that scrolls what it holds, or the viewport, is scrolled to, and how far it may be.
 - [PageKey](#pagekey) - A key given to the element of a page with the focus: what a browser does by default with no script.
-- [PagePrefsChanged](#pageprefschanged) - Reads the user's settings of captions again for a page.
+- [PagePrefsChanged](#pageprefschanged) - Reads the user's settings of captions again for a page, and asks again which of its links were visited.
 - [PageSize](#pagesize) - How large the page laid out is, in pixels.
 - [PageStale](#pagestale) - Whether parts of the page with `content-visibility: auto` came near the view since it was laid out, and wait to be laid out; or a scroll moved what an animation on a scroll or view timeline shows (since 1.14).
 - [PageText](#pagetext) - The text of a page from one place to another, as it reads.
@@ -556,6 +556,14 @@ fn CreatePageTagList(hb: *HTMLBase, document: *html.Document, tags: ?[*]const ut
     does with the page's `<meta http-equiv="refresh">`, told once the
     page is first laid out (none: the element does nothing). Since
     1.75.
+  - `HPA_ScrollParts` - `bool`: `HitPage` tells scroll markers and
+    scroll buttons by their own `Hit.part`, `HTMLHP_SCROLL_MARKER`
+    and `HTMLHP_SCROLL_BUTTON_*` (default false: `HTMLHP_CONTENT`).
+    Since 1.78.
+  - `HPA_Visited` - a `*const html.VisitedHook`: which of the page's
+    links the user visited, for `:visited`, asked once per link with
+    its address read against the page's, until the page is styled
+    anew (none: only a link whose `href` is empty is). Since 1.78.
 
 **RESULT**
 
@@ -1979,6 +1987,12 @@ Since 1.61 what a foreignObject holds is found in SVG's order, as
 Chrome 158 finds it: not where a graphic the svg draws after it is
 over it - by that graphic's alpha there -, nor past a clip by `url()`
 of an SVG element around it; the `<svg>` is found there.
+Since 1.78, on a page made with `HPA_ScrollParts`, a scroll marker
+under the point is `HTMLHP_SCROLL_MARKER` and a scroll button
+`HTMLHP_SCROLL_BUTTON_BLOCK_START`, `_INLINE_START`, `_INLINE_END`
+or `_BLOCK_END`, `hit.node` the element they are of; a press there is
+the content's still (`ActivateNode`). Without it they are
+`HTMLHP_CONTENT`.
 
 **CONTEXT**
 
@@ -3041,7 +3055,7 @@ if (what == html.HTMLACT_CHANGED) redraw(damage);
 
 ## PagePrefsChanged
 
-Reads the user's settings of captions again for a page.
+Reads the user's settings of captions again for a page, and asks again which of its links were visited.
 
 **SYNOPSIS**
 
@@ -3055,15 +3069,16 @@ fn PagePrefsChanged(hb: *HTMLBase, page: *html.Page) bool
 
 **INPUTS**
 
-- `page`: a page made with `HPA_Media`.
+- `page`: a page made with `HPA_Media` or `HPA_Visited`.
 
 **RESULT**
 
-True where the settings changed: the page's next `LayoutPage` styles
-it again with them, and its captions are drawn so from then on - the
-program lays it out again and draws it. False where they are as the
-page has them, ENV:Sys/captions.prefs is as it was, or the page was
-made without `HPA_Media`.
+True where the settings changed, or since 1.78 a link was visited or
+no more: the page's next `LayoutPage` styles it again with them, and
+its captions and links are drawn so from then on - the program lays
+it out again and draws it. False where they are as the page has
+them, ENV:Sys/captions.prefs is as it was and each link's answer is
+the same, or the page was made with neither tag.
 
 **BEHAVIOR**
 
@@ -3077,6 +3092,12 @@ in their new style - as Chrome 159 restyles the captions it shows at
 once when its caption settings change. A program calls it when the
 preferences change (`IDCMP_NEWPREFS`): Prefs' Captions page sends
 that as the settings are used or saved.
+
+Since 1.78, a page made with `HPA_Visited` asks its `VisitedHook`
+again about each link it asked about since it was last styled, its
+frames' too, on the calling task - as Chrome restyles a link its
+history changes. A program calls it when a page was visited - the
+user followed a link, another window went somewhere.
 
 **CONTEXT**
 

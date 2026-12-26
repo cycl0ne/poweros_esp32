@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! PagePrefsChanged: the user's settings of captions read again for a
-//! page that plays media, so the captions it shows change as they did.
+//! page that plays media, so the captions it shows change as they did;
+//! and, since 1.78, which of its links the user visited.
 
 const sdk = @import("sdk");
 const html = sdk.html;
@@ -8,7 +9,8 @@ const _base = @import("../html_base.zig");
 const HTMLBase = _base.HTMLBase;
 const _page = @import("_page.zig");
 
-/// Reads the user's settings of captions again for a page.
+/// Reads the user's settings of captions again for a page, and asks
+/// again which of its links were visited.
 ///
 /// SYNOPSIS:
 /// ```zig
@@ -18,14 +20,15 @@ const _page = @import("_page.zig");
 /// SINCE: 1.67. LVO -212.
 ///
 /// INPUTS:
-/// - `page`: a page made with `HPA_Media`.
+/// - `page`: a page made with `HPA_Media` or `HPA_Visited`.
 ///
 /// RESULT:
-/// True where the settings changed: the page's next `LayoutPage` styles
-/// it again with them, and its captions are drawn so from then on - the
-/// program lays it out again and draws it. False where they are as the
-/// page has them, ENV:Sys/captions.prefs is as it was, or the page was
-/// made without `HPA_Media`.
+/// True where the settings changed, or since 1.78 a link was visited or
+/// no more: the page's next `LayoutPage` styles it again with them, and
+/// its captions and links are drawn so from then on - the program lays
+/// it out again and draws it. False where they are as the page has
+/// them, ENV:Sys/captions.prefs is as it was and each link's answer is
+/// the same, or the page was made with neither tag.
 ///
 /// BEHAVIOR:
 /// ENV:Sys/captions.prefs is read again, as `CreatePageTagList` reads it
@@ -38,6 +41,12 @@ const _page = @import("_page.zig");
 /// once when its caption settings change. A program calls it when the
 /// preferences change (`IDCMP_NEWPREFS`): Prefs' Captions page sends
 /// that as the settings are used or saved.
+///
+/// Since 1.78, a page made with `HPA_Visited` asks its `VisitedHook`
+/// again about each link it asked about since it was last styled, its
+/// frames' too, on the calling task - as Chrome restyles a link its
+/// history changes. A program calls it when a page was visited - the
+/// user followed a link, another window went somewhere.
 ///
 /// CONTEXT:
 /// - Waits: yes, for ENV: to be read.
@@ -70,6 +79,8 @@ const _page = @import("_page.zig");
 pub fn PagePrefsChanged(hb: *HTMLBase, page: *html.Page) bool {
     _ = hb;
     const h = _page.heldOf(page);
-    if (!h.media) return false;
-    return h.page.prefsChanged(_page.captionSettings(h));
+    // The links the program answered for, asked again (since 1.78).
+    const visited = h.page.visitedAgain();
+    if (!h.media) return visited;
+    return h.page.prefsChanged(_page.captionSettings(h)) or visited;
 }

@@ -243,6 +243,16 @@ pub const Level = struct {
     /// Its effective zoom: its `zoom` times its parent's on up (1.33,
     /// `zoom.zig`), what its children's values are unzoomed by.
     zoom: f64 = 1,
+    /// It is a visited link or in one (1.48, `css.ElementState.visited`):
+    /// its colours are the visited pass's.
+    visited_link: bool = false,
+    /// Where `style` took visited colours (1.48): the style as it was
+    /// before, which its children's unvisited pass inherits, and that
+    /// with only the inherited properties' visited colours, which their
+    /// visited pass inherits - so that `inherit` of a property that is
+    /// not inherited takes the unvisited colour, as Blink's does.
+    unvisited: ?*const css.Style = null,
+    inheritable: ?*const css.Style = null,
 };
 
 /// A shadow tree the walk is in (`enterShadow`): the elements entered
@@ -955,6 +965,7 @@ pub const Cascade = struct {
         c.groups.clear(c.tables);
         c.walk.lasts = .{};
         c.walk.unzoomed = @splat(.{});
+        c.walk.merges = .{ .{}, .{} };
         c.kept.clear();
         c.kept_names.clear();
         // The custom properties' maps they were read with are given
@@ -965,6 +976,7 @@ pub const Cascade = struct {
             worker.arena.reset();
             worker.walk.lasts = .{};
             worker.walk.unzoomed = @splat(.{});
+            worker.walk.merges = .{ .{}, .{} };
             worker.walk.root_style = null;
         };
         c.initials.clear();
@@ -1123,6 +1135,13 @@ pub const Cascade = struct {
 /// ahead on walks of its own, one a worker (`StyleAheadTagList`), each
 /// reading the index and the sheets and keeping its styles in the tables
 /// all of them share.
+/// What `Walk.merges` keeps of one `visitedMerged` (1.48).
+pub const Merge = struct {
+    unvisited: ?*const css.Style = null,
+    visited: ?*const css.Style = null,
+    merged: ?*const css.Style = null,
+};
+
 pub const Walk = struct {
     cascade: *Cascade,
     /// What its lists and scratch are in: one task's.
@@ -1174,6 +1193,15 @@ pub const Walk = struct {
     /// What `styleCue` matches a cue's node by, kept apart from the
     /// element's own pseudo-elements' (1.31).
     cue_matched: List(Matched) = .{},
+    /// What the element `visited_of` matched in the visited pass (1.48,
+    /// `visitedMatch`), kept apart from what it matched as unvisited.
+    visited_matched: List(Matched) = .{},
+    visited_pseudo_matched: List(Matched) = .{},
+    visited_of: ?*const element.Element = null,
+    /// The last styles `visitedMerged` made, by what of (1.48): the
+    /// links of a page styled alike take one style, which their
+    /// children share theirs by.
+    merges: [2]Merge = .{ .{}, .{} },
     /// The sheets of a track attached to the cues of an open element
     /// (`attachCueSheets`, 1.33).
     cue_sheets: CueSheets = .{},
@@ -1200,6 +1228,17 @@ pub const Walk = struct {
     /// The longhands a pseudo-element being styled takes, where it takes
     /// only some (`allowedOf`).
     allowed: ?*const Allowed = null,
+    /// The custom properties of the style `styleOf` made last (1.48):
+    /// what the marker of a `::before` or `::after` inherits of them.
+    styled_customs: *const CustomMap = &cascade_custom.empty_customs,
+    /// The visited pass (1.48, `MatchContext.visited`): set while an
+    /// element in a visited link is matched again for its visited
+    /// colours.
+    visited_pass: bool = false,
+    /// The custom properties of the style the visited pass works
+    /// colours out for: its unvisited style's, as Blink applies none a
+    /// `:visited` rule declares (`workOut`).
+    visited_customs: ?*const CustomMap = null,
     // Scratch.
     parts: List(Part) = .{},
     stamps: List(u32) = .{},
@@ -1316,6 +1355,7 @@ pub const Walk = struct {
     pub const fontHook = cascade_compute.fontHook;
     pub const ensureMatched = cascade_compute.ensureMatched;
     pub const styleOf = cascade_compute.styleOf;
+    pub const visitedStyle = cascade_compute.visitedStyle;
     pub const workOut = cascade_compute.workOut;
     pub const computeOne = cascade_compute.computeOne;
     pub const applySpecified = cascade_compute.applySpecified;
@@ -1380,6 +1420,8 @@ pub const Walk = struct {
         w.matched.deinit(m);
         w.pseudo_matched.deinit(m);
         w.cue_matched.deinit(m);
+        w.visited_matched.deinit(m);
+        w.visited_pseudo_matched.deinit(m);
         w.cue_sheets.deinit(m);
         w.parts.deinit(m);
         w.stamps.deinit(m);
@@ -1524,6 +1566,9 @@ pub const Walk = struct {
         level.firsts.clear();
         level.in_bloom = false;
         level.answer = null;
+        level.unvisited = null;
+        level.inheritable = null;
+        w.visited_of = null;
         level.mark = w.stack.mark();
         level.container_size = .{ given.container_width, given.container_height };
         level.container_laid = given.flags.container_laid;
@@ -1571,11 +1616,20 @@ pub const Walk = struct {
         // document's top element its root.
         var host: Level = undefined;
         const shadow = w.shadowAt(w.depth - 1);
-        const parent: ?*const Level = if (shadow != null and shadow.?.base == w.depth - 1) blk: {
+        var parent: ?*const Level = if (shadow != null and shadow.?.base == w.depth - 1) blk: {
             host = .{ .element = &nobody, .style = shadow.?.host, .customs = shadow.?.customs, .mark = w.stack.mark(), .zoom = shadow.?.host_zoom };
             break :blk &host;
         } else if (w.depth >= 2) &w.levels.items()[w.depth - 2] else null;
         if (shadow == null and w.depth == 1) w.root_style = null;
+        // Below an element that took visited colours (1.48): its own
+        // unvisited pass inherits its unvisited style.
+        var unvisited_parent: Level = undefined;
+        const own_parent = parent;
+        if (parent) |p| if (p.unvisited) |u| {
+            unvisited_parent = p.*;
+            unvisited_parent.style = u;
+            parent = &unvisited_parent;
+        };
         var style = try w.styleOf(given, kept, parent, w.matched.items(), 0);
         if (!kept.base_select and isSelect(kept)) if (style) |s| if (s.ui.appearance == .base_select) {
             // Its own `appearance` is `base-select` (1.47): cascaded a
@@ -1590,6 +1644,9 @@ pub const Walk = struct {
                 if (!again.firsts.append(m, found)) return error.OutOfMemory;
             }
             style = try w.styleOf(given, kept, parent, w.matched.items(), 0);
+        };
+        if (w.levels.items()[d].visited_link) if (style) |unvisited| {
+            style = try w.visitedStyle(given, kept, own_parent, d, unvisited);
         };
         w.levels.items()[w.depth - 1].style = style;
         w.levels.items()[w.depth - 1].zoom = zoomOf(kept, if (parent) |p| p.element else null, if (parent) |p| p.zoom else 1, style);
@@ -1639,6 +1696,9 @@ pub const Walk = struct {
         level.firsts.clear();
         level.in_bloom = false;
         level.answer = null;
+        level.unvisited = null;
+        level.inheritable = null;
+        w.visited_of = null;
         level.mark = w.stack.mark();
         level.container_size = .{ given.container_width, given.container_height };
         level.container_laid = given.flags.container_laid;
@@ -1657,6 +1717,8 @@ pub const Walk = struct {
         level.style = answer.style;
         level.zoom = zoomOf(kept, w.parentAt(d), w.parentZoomAt(d), answer.style);
         level.customs = answer.customs;
+        level.unvisited = answer.unvisited;
+        level.inheritable = answer.inheritable;
         if (w.shadowAt(d) == null and w.depth == 1) w.root_style = answer.style;
         return level;
     }
@@ -1978,4 +2040,7 @@ test {
     _ = @import("tests/base_select.zig");
     _ = @import("tests/review39b.zig");
     _ = @import("tests/scroll_markers.zig");
+    _ = @import("tests/review40c.zig");
+    _ = @import("tests/visited_r40.zig");
+    _ = @import("tests/review40e.zig");
 }

@@ -714,6 +714,9 @@ const Composite = struct {
     name: []const u8,
     /// The font group, for its features and palette.
     font: css.Font,
+    /// Under `font-size-adjust`, the aspect of its first available font
+    /// each part is sized to, as html.library 1.78 sizes it; 0 for none.
+    aspect: f32 = 0,
 
     const most_parts = 16;
 
@@ -1653,9 +1656,30 @@ const Fonts = struct {
     /// (`page/_page.zig`'s `fallbacksIn`): each run's face that is not
     /// `face`'s own - a fallback's for the clusters its font lacks
     /// (`eachRun`) -, its measures as `measureFace` has them.
-    fn fallbacksOf(_: *anyopaque, handle: *anyopaque, text: []const u8, lines: []seam.Fonts.Line) usize {
+    fn fallbacksOf(_: *anyopaque, handle: *anyopaque, given: []const u8, lines: []seam.Fonts.Line) usize {
         const face: *const Face = @ptrCast(@alignCast(handle));
         if (face.em <= 0) return 0;
+        // ASCII a system's face draws itself, as html.library 1.78 skips
+        // it; a page's font may draw it in another part.
+        const web = if (face.split) |split| split == .web else false;
+        if (!web) {
+            for (given) |byte| {
+                if (byte >= 0x80) break;
+            } else return 0;
+        }
+        // Its controls shaped as spaces, as html.library 1.78 (Blink).
+        var room: [256]u8 = undefined;
+        var text = given;
+        var long: ?[]u8 = null;
+        defer if (long) |more| gpa.free(more);
+        if (web) {
+            const into: []u8 = if (given.len <= room.len) room[0..given.len] else blk: {
+                long = gpa.alloc(u8, given.len) catch return 0;
+                break :blk long.?;
+            };
+            for (given, 0..) |byte, i| into[i] = if (byte < 0x20 or byte == 0x7F) ' ' else byte;
+            text = into;
+        }
         var used = Using{ .own = face, .lines = lines };
         eachRun(face, text, &used);
         return used.count;
@@ -2005,6 +2029,7 @@ const Fonts = struct {
         face.metrics.space = measure(face, " ", .{});
         face.metrics.zero = measure(face, "0", .{});
         face.metrics.ideograph = measure(face, "\u{6C34}", .{});
+        if (font.size_adjust.kind != .none) c.aspect = seam.aspect(font.size_adjust.metric, &face.metrics, size);
         // Under `font-size-adjust` the rest of the list at the size that
         // gives its first font the aspect its first available face has
         // here, as html.library 1.76 opens it.
@@ -2037,8 +2062,16 @@ const Fonts = struct {
         var styled = c.font;
         if (!rule.auto.style) switch (rule.style) {
             .normal => styled.style = .{},
-            .oblique => if (styled.style.kind == .oblique) {
-                styled.style.angle = std.math.clamp(styled.style.angle, rule.angle[0], rule.angle[1]);
+            // Held to the rule's angles whatever slant is asked, as
+            // html.library 1.78 holds it.
+            .oblique => {
+                const wanted: f32 = switch (styled.style.kind) {
+                    .oblique => styled.style.angle,
+                    .italic => 14,
+                    .normal => 0,
+                };
+                const angle = std.math.clamp(wanted, rule.angle[0], rule.angle[1]);
+                styled.style = if (angle == 0) .{} else .{ .kind = .oblique, .angle = angle };
             },
             .italic => {},
         };
@@ -2078,7 +2111,7 @@ const Fonts = struct {
                 .local => f.localFile(mem.span(source.text)) orelse continue,
             };
             const face = gpa.create(Face) catch return null;
-            const em: i32 = @intFromFloat(std.math.clamp(@as(f32, @floatFromInt(c.em)) * @max(rule.size_adjust, 0), @as(f32, unit), @as(f32, 1 << 24)));
+            var em: i32 = @intFromFloat(std.math.clamp(@as(f32, @floatFromInt(c.em)) * @max(rule.size_adjust, 0), @as(f32, unit), @as(f32, 1 << 24)));
             face.* = .{ .file = file, .font = file.font, .em = em, .metrics = .{ .ascent = 0, .descent = 0 }, .fractional = f.fractional, .snapped = f.snapped, .key = look.key(), .shaping = shapingOf(&look, false) };
             // In the palette asked for, its colours replaced.
             face.font.palette = tt.colour.paletteOf(&face.font, look.palette);
@@ -2086,6 +2119,20 @@ const Fonts = struct {
             face.colour = tt.outline.findTableByTag(&face.font, truetype.tableTag("COLR")) != null and
                 tt.outline.findTableByTag(&face.font, truetype.tableTag("CPAL")) != null;
             f.measureFace(face);
+            // Each part at the size its own aspect asks under
+            // `font-size-adjust`, its `size-adjust` overridden.
+            if (c.aspect > 0 and (c.font.size_adjust.metric == .ex_height or c.font.size_adjust.metric == .cap_height)) {
+                const own_aspect = seam.aspect(c.font.size_adjust.metric, &face.metrics, @as(f32, @floatFromInt(em)) / unit);
+                if (own_aspect > 0) {
+                    const at: i32 = @intFromFloat(std.math.clamp(@round(@as(f32, @floatFromInt(c.em)) * c.aspect / own_aspect), @as(f32, unit), @as(f32, 1 << 24)));
+                    if (at != em) {
+                        em = at;
+                        face.em = em;
+                        face.metrics = .{ .ascent = 0, .descent = 0 };
+                        f.measureFace(face);
+                    }
+                }
+            }
             // Made bold as Blink makes one of a page's font, as
             // html.library 1.63 does (`page/_webfont.zig`'s `softOf`): 600
             // or more asked of a rule lighter than that - `auto` is 400 -
@@ -2467,12 +2514,13 @@ const Fonts = struct {
             if (painter.paint(@ptrCast(@constCast(font)), index, m, how.paint.colour)) return;
         }
         r.path.clear();
-        // A glyph filled on a line - or standing upright in a column -
-        // is a font image's on the machine, rendered by truetype.library
-        // with its heights on rows' edges (`render.Scale`): its points
-        // put there. One stroked, or turned with its line, is the
-        // outline as it is.
-        const fit = if (how.stroke == null and how.turn == null and m.b == 0 and m.c == 0)
+        // A glyph filled on a line - or standing upright, in a column
+        // or on a line turned with its frame - is a font image's on the
+        // machine, rendered by truetype.library with its heights on
+        // rows' edges (`render.Scale`): its points put there. One
+        // stroked, or turned with its line, is the outline as it is.
+        const upright = m.b == 0 and m.c == 0;
+        const fit = if (how.stroke == null and upright)
             tt.render.scaleOf(font, truetype.TTSIZE_EM | @as(u32, @intCast(@max(how.face.em, 0))))
         else
             null;
@@ -3274,6 +3322,11 @@ fn pickFaces(cascade: *style_.cascade.Cascade, family: []const u8, font: *const 
         n += 1;
     }
     if (n == 0) return 0;
+    var bounds: [2]f32 = faceSlopeOf(all[0]);
+    for (all[1..n]) |face| {
+        const r = faceSlopeOf(face);
+        bounds = .{ @min(bounds[0], r[0]), @max(bounds[1], r[1]) };
+    }
     const wanted_width = nearestFaces(all[0..n], font.width, 100, .width);
     n = keepFaces(all[0..n], wanted_width, .width);
     const order: [3]css.FontStyleKind = switch (font.style.kind) {
@@ -3293,6 +3346,22 @@ fn pickFaces(cascade: *style_.cascade.Cascade, family: []const u8, font: *const 
             break;
         }
     }
+    if (n > 1 and !all[0].auto.style and all[0].style == .oblique) {
+        const wanted: f32 = switch (font.style.kind) {
+            .oblique => font.style.angle,
+            .italic => face_italic_slope,
+            .normal => 0,
+        };
+        var best: f32 = std.math.inf(f32);
+        for (all[0..n]) |face| best = @min(best, faceSlopeDistance(faceSlopeOf(face), wanted, bounds));
+        var m: usize = 0;
+        for (all[0..n]) |face| {
+            if (faceSlopeDistance(faceSlopeOf(face), wanted, bounds) != best) continue;
+            all[m] = face;
+            m += 1;
+        }
+        n = m;
+    }
     const wanted_weight = nearestFaces(all[0..n], font.weight, 0, .weight);
     n = keepFaces(all[0..n], wanted_weight, .weight);
     const count = @min(n, out.len);
@@ -3301,6 +3370,39 @@ fn pickFaces(cascade: *style_.cascade.Cascade, family: []const u8, font: *const 
 }
 
 const FaceAxis = enum { width, weight };
+
+/// Oblique faces are taken by the nearest angle as html.library 1.78
+/// takes them (`page/_webfont.zig`'s `slopeDistance`).
+const face_italic_slope: f32 = 20;
+
+fn faceSlopeOf(face: *const css.FontFace) [2]f32 {
+    if (face.auto.style) return .{ 0, 0 };
+    return switch (face.style) {
+        .oblique => face.angle,
+        .italic => .{ face_italic_slope, face_italic_slope },
+        .normal => .{ 0, 0 },
+    };
+}
+
+fn faceSlopeDistance(r: [2]f32, wanted: f32, bounds: [2]f32) f32 {
+    if (wanted >= r[0] and wanted <= r[1]) return 0;
+    if (wanted >= face_italic_slope) {
+        if (r[0] > wanted) return r[0] - wanted;
+        return @max(wanted, bounds[1]) - r[1];
+    }
+    if (wanted >= 0) {
+        if (r[1] >= 0 and r[1] < wanted) return wanted - r[1];
+        if (r[0] > wanted) return r[0];
+        return @max(wanted, bounds[1]) - r[1];
+    }
+    if (wanted > -face_italic_slope) {
+        if (r[0] > wanted and r[0] <= 0) return r[0] - wanted;
+        if (r[1] < wanted) return -r[1];
+        return r[0] - @min(wanted, bounds[0]);
+    }
+    if (r[1] < wanted) return wanted - r[1];
+    return r[0] - @min(wanted, bounds[0]);
+}
 
 fn axisRangeOf(face: *const css.FontFace, axis: FaceAxis) [2]f32 {
     return switch (axis) {
@@ -3477,13 +3579,22 @@ fn featuresOf(how: ?*const Shaping, spacing: seam.Spacing, room: *[look_mod.most
 /// came to before, as `Walk` adds it.
 fn spaced(face: *const Face, glyphs: []const tts.ShapedGlyph, i: usize, text: []const u8, spacing: seam.Spacing, total: *i64) i32 {
     if (spacing.letter == 0 and spacing.word == 0) return 0;
-    const cluster = glyphs[i].cluster;
-    if (i + 1 < glyphs.len and glyphs[i + 1].cluster == cluster) return 0;
+    // A mark the shaper names by its own byte is its letter's, as
+    // graphics.library takes a glyph's cluster back to where the
+    // grapheme cluster starts.
+    const cluster = clusterOf(text, glyphs[i].cluster);
+    if (i + 1 < glyphs.len and clusterOf(text, glyphs[i + 1].cluster) == cluster) return 0;
     const before = wholePixels(total.*);
     var added: i64 = if (letterSpaced(text, cluster)) spacing.letter else 0;
     if (cluster < text.len and isWordSeparator(utf8.read(text[cluster..]).char)) added += spacing.word;
     total.* += added;
     return if (face.fractional) @intCast(added) else (wholePixels(total.*) - before) * unit;
+}
+
+/// Where the grapheme cluster with byte `at` of `text` in it starts.
+fn clusterOf(text: []const u8, at: u32) u32 {
+    if (text.len == 0) return at;
+    return @intCast(unicode.clusterStart(text, @min(at, text.len - 1)));
 }
 
 /// The whole text measured or drawn now - a run of it in one face is
@@ -6820,22 +6931,54 @@ const Seen = struct {
         return at;
     }
 
+    /// The box round the fragments of a block from (`x`, `y`) in the
+    /// flow of the innermost multi-column container the walk is in, as
+    /// `getBoundingClientRect` joins them - each column's part of it
+    /// shown where that column is, a spanner's piece none of it -; null
+    /// where it is in none, or in one piece of it.
+    fn fragments(s: *const Seen, x: i32, y: i32, width: i32, height: i32) ?page_mod.Rect {
+        const e = s.up orelse return null;
+        const m = e.box.multicol orelse return null;
+        if (m.across or m.pieces.len < 2) return null;
+        const top = y - e.y;
+        const end = top + height;
+        var r: ?page_mod.Rect = null;
+        var count: usize = 0;
+        for (m.pieces, 0..) |p, i| {
+            if (p.height == 0) continue;
+            const lo = if (i == 0) std.math.minInt(i32) else p.top;
+            const hi = if (i + 1 == m.pieces.len) std.math.maxInt(i32) else p.bottom;
+            const a = @max(top, lo);
+            const b = @min(end, hi);
+            if (b < a or (b == a and height > 0)) continue;
+            count += 1;
+            // Through the containers outside this one too.
+            var outer = s.*;
+            outer.up = e.up;
+            const at = outer.shown(x + p.dx, e.y + a + p.dy);
+            const part = page_mod.Rect{ .x = at[0], .y = at[1], .width = width, .height = b - a };
+            if (r) |g| {
+                const x0 = @min(g.x, part.x);
+                const y0 = @min(g.y, part.y);
+                r = .{ .x = x0, .y = y0, .width = @max(g.x + g.width, part.x + part.width) - x0, .height = @max(g.y + g.height, part.y + part.height) - y0 };
+            } else r = part;
+        }
+        return if (count > 1) r else null;
+    }
+
     /// Of the multi-column containers the walk is in, those a box
     /// positioned out of the flow is shown through: those its containing
-    /// block is in, as layout's paint has it.
+    /// block is in, as layout's paint has it - the containing block
+    /// layout's (`containingBlockOf`), up through the inline boxes a
+    /// block is put out of (`Box.split_from`) as it walks.
     fn upFor(s: *const Seen, c: *const Box) ?*const Up {
         if (!c.out.absolutely()) return s.up;
-        const fixed = c.style.layout.position == .fixed;
-        var cb = c.parent;
-        while (cb) |b| : (cb = b.parent) {
-            if (if (fixed) holdsFixed(b) else holdsAbsolute(b) or holdsFixed(b)) break;
-        }
-        const holder = cb orelse return null;
+        const holder: *const Box = html.page_position.containingBlockOf(c) orelse return null;
         var u = s.up;
         while (u) |e| : (u = e.up) {
             if (e.box == holder) continue;
-            var at = holder.parent;
-            while (at) |a| : (at = a.parent) {
+            var at = holder.split_from orelse holder.parent;
+            while (at) |a| : (at = a.split_from orelse a.parent) {
                 if (a == e.box) return u;
             }
         }
@@ -6876,13 +7019,20 @@ const Seen = struct {
         }
         if (box.pseudo == .none and !box.flags.anonymous and box.node == s.node and (box.kind == .block or box.kind == .inline_block)) {
             const at = s.shown(x, y);
-            s.rect = .{ .x = at[0], .y = at[1], .width = box.width, .height = box.height };
+            s.rect = s.fragments(x, y, box.width, box.height) orelse .{ .x = at[0], .y = at[1], .width = box.width, .height = box.height };
             s.first = at;
             s.box = box;
             s.done = true;
             return;
         }
         if (box.kind == .block and splits(box, s.node)) s.add(null, .{ .x = x, .y = y, .width = box.width, .height = box.height });
+        const was = s.up;
+        defer s.up = was;
+        var mine: Up = undefined;
+        if (box.multicol != null) {
+            mine = .{ .box = box, .x = x, .y = y, .up = was };
+            s.up = &mine;
+        }
         if (box.lines) |ls| {
             const cx = x + box.border[side_left] + box.padding[side_left];
             const cy = y + box.border[side_top] + box.padding[side_top];
@@ -6891,10 +7041,10 @@ const Seen = struct {
                     const b = ls.items[frag.item].box;
                     switch (frag.kind) {
                         .atomic, .out => {
-                            const was = s.up;
+                            const line_up = s.up;
                             s.up = s.upFor(b);
                             s.visit(b, x + b.x, y + b.y);
-                            s.up = was;
+                            s.up = line_up;
                         },
                         .box => if (b.node == s.node and b.pseudo == .none) s.add(b, .{ .x = cx + frag.x, .y = cy + ln.top + frag.y, .width = frag.width, .height = frag.height }),
                         .text => {},
@@ -6903,13 +7053,6 @@ const Seen = struct {
                 }
             }
             return;
-        }
-        const was = s.up;
-        defer s.up = was;
-        var mine: Up = undefined;
-        if (box.multicol != null) {
-            mine = .{ .box = box, .x = x, .y = y, .up = was };
-            s.up = &mine;
         }
         const inner = s.up;
         var child = box.first;

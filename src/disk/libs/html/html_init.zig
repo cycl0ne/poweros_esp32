@@ -927,7 +927,70 @@ pub const LIBRARY_VERSION = 1;
 /// overflowing a nested column row moved to the next row; the body
 /// found through the root's table boxes for the canvas background.
 /// Needs css.library 1.47.
-pub const LIBRARY_REVISION = 77;
+/// 78: HPA_ScrollParts: HitPage tells scroll markers and buttons by
+/// HTMLHP_SCROLL_MARKER and HTMLHP_SCROLL_BUTTON_*. HPA_Visited /
+/// VisitedHook: the program says which links were visited, asked once
+/// per link per styling with the resolved address on the task that
+/// called the page; an empty href is always visited, as Chrome;
+/// PagePrefsChanged asks the hook again, nested frames included, and
+/// restyles when an answer changed. Nested markers (::before::marker,
+/// ::after::marker) styled through css 1.48, with Chrome's UA rule.
+/// Hit testing: positioned and stacking inline boxes are hit as parts
+/// of their own in paint order, as Blink hits self-painting inline
+/// layers: their parts first to last, the gap of a block-in-inline
+/// wrapper the span's, a block painted between the parts found as
+/// itself; a stacking context's content found over its negative
+/// z-index layers, its own background and line box under them; nothing
+/// found where clip-path cuts a box off. Paint: an inline containing
+/// block holds absolute and fixed boxes in blocks split out of it, its
+/// rectangle the union of its parts on the first and last line, and
+/// another layout round runs for boxes waiting on it; the parts of an
+/// inline box after a split block painted with its first part; a block
+/// put out of a positioned inline box, or one with no effects of its
+/// own, painted after the box's parts; positioned boxes seen through
+/// an inline box's effects painted in one group with its parts,
+/// ordered by z-index then tree order, those in blocks split out of a
+/// span with a z-index in that span's stacking context, and the damage
+/// of such inline boxes covers them; a transformed inline box no
+/// longer the containing block of fixed and absolute boxes (filters
+/// still are). Multicol: each fragment of a transformed box turned on
+/// its own around its fragment box and cut to its column, vertical-rl
+/// too; relative inline boxes painted in each column their lines
+/// reach; stacking inline boxes spread; absolute boxes in turned
+/// frames sized afresh; orphans and widows counted outside inline
+/// boxes. Anchors: broken across columns and nested or vertical
+/// multicols bounded by their fragments, inline anchors shown whole in
+/// the column of their line box with empty fragments left out as Blink
+/// unites them, also past 32 fragments, turned back across their line
+/// boxes in vertical-lr; split inline anchors include the blocks
+/// between; anchors-visible hides invisible anchors; anchors seen
+/// through 3D transforms and perspective; position-area turned inside
+/// out puts the box toward the anchor on the frame's side. Text: a
+/// flow-root pseudo-element is a flow root; phantom line boxes checked
+/// per side; outside markers take their own spacing, tab-size and
+/// text-transform and are kept pre, an rtl one's tabs set from its
+/// right and a marker's tabs down a column at their stops, inside
+/// markers inherit white-space and take the item's decorations; list
+/// items' ::before/::after get markers; no break before a hanging
+/// space, closing boxes stay on a word-broken line, trailing white
+/// space hangs across items (the conditional hang only for kept
+/// spaces); floats and out-of-flow boxes don't continue the first
+/// line, ::first-line goes on past an inline-level flex, grid or table
+/// container, a floated ::first-letter is a floated block; balance
+/// works within a -webkit-line-clamp. Fonts: oblique faces matched by
+/// Blink's nearest angle, slants clamped to an oblique face's angles,
+/// italic drawn at 14 degrees there; font-size-adjust sizes each
+/// web-font part by its own aspect and overrides size-adjust; web-font
+/// parts drawing ASCII count toward line-height normal, their control
+/// characters spaced in texts of any length; a page font that draws
+/// all of ASCII asks no fallbacks for ASCII text. Layout: width:
+/// stretch flex items in wrapping columns as wide as the container;
+/// orthogonal stretch keeps Blink's margin rule; stretch boxes retried
+/// beside lower floats; percentages of nothing in least widths of
+/// blocks, replaced boxes and tables; an inline svg takes clip-path
+/// and mask from the page's sheets over its attributes. Needs
+/// css.library 1.48.
+pub const LIBRARY_REVISION = 78;
 const BUILD_DATE = "26.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

@@ -34,6 +34,7 @@ const controlsOf = line_mod.controlsOf;
 const Content = line_mod.Content;
 const line_shaping = @import("shaping.zig");
 const hangStart = line_shaping.hangStart;
+const hangingFrom = line_shaping.hangingFrom;
 const boxedAnnotation = line_shaping.boxedAnnotation;
 const line_collect = @import("collect.zig");
 const Unit = line_collect.Unit;
@@ -76,6 +77,9 @@ pub fn buildLine(l: *Layout, c: *Content, units: []const Unit, fragments: *List(
     // paragraph's last line (`conditional`).
     var hung: i32 = 0;
     var conditional = false;
+    // Of what hangs, the white space kept at the end, after anything
+    // else that hangs: what hangs conditionally.
+    var hung_kept: i32 = 0;
     // The last unit of text, whose trailing spaces go at the line's end.
     var last_text: usize = units.len;
     // The line's text, which its pieces are shaped within (`aroundIn`).
@@ -88,6 +92,29 @@ pub fn buildLine(l: *Layout, c: *Content, units: []const Unit, fragments: *List(
             line_to = @max(line_to, u.end);
         }
         if (items[u.item].kind == .atomic) last_text = units.len;
+    }
+    // Where what hangs at the end begins: the last unit of text and
+    // those before it, past the inline boxes' starts and ends, that are
+    // nothing but what hangs - spaces, tabs, ideographic spaces where
+    // spaces hang -, and the unit before them, as Blink hangs the
+    // trailing white space of each of its items (since 1.78).
+    var tail_from: usize = last_text;
+    if (last_text < units.len) {
+        var k = last_text + 1;
+        while (k > 0) {
+            k -= 1;
+            const t = units[k];
+            const it = items[t.item];
+            switch (it.kind) {
+                .open, .close, .out => continue,
+                .text => {
+                    tail_from = k;
+                    if (spacesHang(it.style) and !c.combined(it) and hangingFrom(text, t.start, t.end) == t.start) continue;
+                },
+                else => {},
+            }
+            break;
+        }
     }
     var i: usize = 0;
     while (i < units.len) {
@@ -160,7 +187,9 @@ pub fn buildLine(l: *Layout, c: *Content, units: []const Unit, fragments: *List(
                 var end = units[j].end;
                 // White space kept that hangs: drawn past the line's end.
                 var hang_end = end;
-                if (j == last_text) {
+                // Kept white space hangs conditionally: only at the end.
+                var kept_run = false;
+                if (j >= tail_from and j <= last_text) {
                     // White space at the end of the line hangs: what
                     // collapses left out, its ideographic spaces drawn.
                     const kept = item.style.text.white_space_collapse == .preserve;
@@ -170,6 +199,10 @@ pub fn buildLine(l: *Layout, c: *Content, units: []const Unit, fragments: *List(
                         end = hangStart(text, item, start, end);
                     } else if (!kept) hang_end = end;
                     conditional = kept and !hyphenate;
+                    kept_run = conditional;
+                    // What follows white space kept, and hangs, makes it
+                    // hang whatever follows (CSS Text 3's 4.1.3).
+                    if (!kept_run and end < units[j].end) hung_kept = 0;
                 }
                 const spacing = spacingOf(l, item.style);
                 // The run's units, walked by the pen as its pieces come
@@ -234,6 +267,7 @@ pub fn buildLine(l: *Layout, c: *Content, units: []const Unit, fragments: *List(
                         try fragments.append(m, .{ .kind = .text, .item = u.item, .x = x, .width = w, .start = piece, .end = tab_at, .level = level, .hangs = true });
                         x +|= w;
                         hung += w;
+                        if (kept_run) hung_kept += w;
                     }
                     if (tab_at == hang_end) break;
                     while (walked <= j and units[walked].start < tab_at) : (walked += 1) _ = pen.width(c, units, @intCast(walked), x);
@@ -241,6 +275,7 @@ pub fn buildLine(l: *Layout, c: *Content, units: []const Unit, fragments: *List(
                     try fragments.append(m, .{ .kind = .text, .item = u.item, .x = x, .width = w, .start = tab_at, .end = tab_at + 1, .tab = true, .level = c.levelAt(tab_at), .hangs = true });
                     x +|= w;
                     hung += w;
+                    if (kept_run) hung_kept += w;
                     piece = tab_at + 1;
                 }
                 // The line broken at a soft hyphen: its hyphen, in the
@@ -273,7 +308,11 @@ pub fn buildLine(l: *Layout, c: *Content, units: []const Unit, fragments: *List(
     // White space kept at the end of a paragraph's last line, or of one a
     // forced break ends, hangs only as far as it overflows (Blink's
     // conditional hang, since 1.67).
-    if (conditional and hung > 0) hung = @max(0, @min(hung, used - available));
+    // What hangs before it hangs only where all of it does (since 1.78).
+    if (conditional and hung_kept > 0) {
+        const over = @max(0, used - available);
+        if (over < hung_kept) hung = over;
+    }
     // What hangs at its end past it: at its left where it reads from
     // right to left, where it is put in order (L1).
     if (hung > 0 and c.bidi and para & 1 != 0) {
@@ -1075,9 +1114,12 @@ pub fn takesRoom(c: *const Content, units: []const Unit) bool {
                 const b = item.box;
                 // In quirks and limited-quirks mode a margin alone makes
                 // no line (Blink's `IsInlineBoxStartEmpty`, since 1.73).
+                // Each of them on its own: a padding a negative margin
+                // takes back makes one too (since 1.78).
                 const quirks = c.l.line_quirks;
-                if ((if (quirks) 0 else b.margin[left]) +| b.border[left] +| b.padding[left] != 0 or
-                    (if (quirks) 0 else b.margin[right]) +| b.border[right] +| b.padding[right] != 0) return true;
+                inline for (.{ left, right }) |side| {
+                    if ((!quirks and b.margin[side] != 0) or b.border[side] != 0 or b.padding[side] != 0) return true;
+                }
             },
         }
     }

@@ -190,13 +190,16 @@ fn holdsAbsolute(b: *const Box) bool {
 /// Effects 2's 3.1, since 1.74), `will-change` naming one, layout
 /// or paint containment (CSS Contain 2's 3.2, 3.4); a drawn
 /// `<foreignObject>`, as Chrome 158 has it (since 1.59) - of those
-/// positioned absolutely too, though it is not positioned.
+/// positioned absolutely too, though it is not positioned. An inline
+/// box, which no transform moves (CSS Transforms 1's transformable
+/// element), by none of the transform's, as Chrome 159 has it (since
+/// 1.78: by all but `perspective` and `preserve-3d`).
 pub fn holdsFixed(b: *const Box) bool {
     if (b.foreign != null) return true;
     const e = b.style.effects;
-    return b.style.box.transform_count > 0 or !e.translate.none or !e.rotate.none or !e.scale.none or
-        b.kind != .@"inline" and (!e.perspective.none or e.transform_style == .preserve_3d) or
-        e.offset_path.kind != .none or b.style.box.filter_count > 0 or e.backdrop_filter_count > 0 or willChangeHoldsFixed(b) or
+    return b.kind != .@"inline" and (b.style.box.transform_count > 0 or !e.translate.none or !e.rotate.none or !e.scale.none or
+        !e.perspective.none or e.transform_style == .preserve_3d or e.offset_path.kind != .none) or
+        b.style.box.filter_count > 0 or e.backdrop_filter_count > 0 or willChangeHoldsFixed(b) or
         box_mod.layoutContained(b);
 }
 
@@ -349,10 +352,13 @@ pub fn withinOf(cb: ?*const Box, outer: *const Box) bool {
 
 /// The box whose padding box is the containing block of a box
 /// positioned absolutely or `fixed`: null for the initial containing
-/// block, or the viewport.
+/// block, or the viewport. Past a block put out of inline boxes
+/// (`Box.split_from`), those inline boxes, then the block they are in,
+/// as Chrome 159 has it (css-break's out-of-flow-in-multicolumn-086;
+/// since 1.78: past them before).
 pub fn containingBlockOf(box: *const Box) ?*Box {
     var at = box.parent;
-    while (at) |a| : (at = a.parent) {
+    while (at) |a| : (at = a.split_from orelse a.parent) {
         if (a.kind == .text) continue;
         const holds = if (box.out == .fixed) holdsFixed(a) else holdsAbsolute(a);
         if (holds) return a;
@@ -376,7 +382,9 @@ fn inlineWaitsFor(c: *const Box, cb: *const Box, lines: bool) bool {
 /// put aside of a box laid out twice is the one taken - and those they
 /// put aside in turn for `cb`, a box `fixed` in one whose containing
 /// block is `cb` too (css-break's out-of-flow-in-multicolumn-034; since
-/// 1.74: left unlaid before), a round each as `layOutAtRoot` takes them.
+/// 1.74: left unlaid before) - or an inline box on its lines (out-of-
+/// flow-in-multicolumn-086; since 1.78) -, a round each as
+/// `layOutAtRoot` takes them.
 pub fn layOutWaiting(l: *Layout, cb: *Box, mark: usize, lines: bool) Error!void {
     var anchored = false;
     var rounds: u32 = 0;
@@ -406,7 +414,8 @@ pub fn layOutWaiting(l: *Layout, cb: *Box, mark: usize, lines: bool) Error!void 
             try layOut(l, w);
             if (l.waiting.len > before) {
                 for (l.waiting.items()[before..]) |added| {
-                    if (added.cb == cb) laid = true;
+                    const c = added.cb orelse continue;
+                    if (c == cb or inlineWaitsFor(c, cb, lines)) laid = true;
                 }
             }
         }
@@ -588,11 +597,15 @@ pub fn frameOf(l: *Layout, cb: ?*Box, box: *const Box) Frame {
         } else ends.take(c, block, 0, 0);
         const first = ends.first orelse return .{ .anchor = kept_in, .x = block.border[left] +| block.padding[left], .y = block.border[top] +| block.padding[top], .width = 0, .height = 0, .rtl = rtl };
         const last = ends.last.?;
-        const sx = if (rtl) first[2] else first[0];
-        const ex = if (rtl) last[0] else last[2];
+        // Its start and its end in the direction of the block its lines
+        // are in, not its own, as Blink takes them (css-position's
+        // multicol/vrl-ltr-rtl-in-multicols; since 1.78: its own).
+        const back = block.style.text.direction == .rtl;
+        const sx = if (back) first[2] else first[0];
+        const ex = if (back) last[0] else last[2];
         // An end before the start: none wide, at the start.
-        const x0 = if (rtl) @min(sx, ex) else sx;
-        const x1 = if (rtl) sx else @max(sx, ex);
+        const x0 = if (back) @min(sx, ex) else sx;
+        const x1 = if (back) sx else @max(sx, ex);
         const y0 = @min(first[1], last[1]);
         const y1 = @max(first[3], last[3]);
         return .{ .anchor = kept_in, .x = x0, .y = y0, .width = x1 -| x0, .height = y1 -| y0, .rtl = rtl };
@@ -631,12 +644,18 @@ const InlineEnds = struct {
     last: ?[4]i32 = null,
 
     /// Those of `c` - of the element it is the box of - on the lines of
-    /// `block`, whose border box is at (`bx`, `by`).
+    /// `block`, whose border box is at (`bx`, `by`): the union of its
+    /// parts on the first line it is on and that of those on the last,
+    /// which the text of another direction in it may part a line of it
+    /// into, as Blink's `ComputeInlineContainingBlocks` unites them
+    /// (css-position's multicol/vrl-rtl-rtl-in-multicols; since 1.78:
+    /// its first part and its last alone).
     fn take(e: *InlineEnds, c: *const Box, block: *const Box, bx: i32, by: i32) void {
         const ls = block.lines orelse return;
         const cx = bx +| block.border[left] +| block.padding[left];
         const cy = by +| block.border[top] +| block.padding[top];
         for (ls.lines) |ln| {
+            var line: ?[4]i32 = null;
             for (ls.fragments[ln.first..][0..ln.count]) |f| {
                 if (f.kind != .box) continue;
                 const fb = ls.items[f.item].box;
@@ -647,8 +666,11 @@ const InlineEnds = struct {
                     cx +| f.x +| f.width -| (if (f.right_edge) fb.border[right] else 0),
                     cy +| ln.top +| f.y +| f.height -| fb.border[bottom],
                 };
-                if (e.first == null) e.first = r;
-                e.last = r;
+                line = if (line) |u| .{ @min(u[0], r[0]), @min(u[1], r[1]), @max(u[2], r[2]), @max(u[3], r[3]) } else r;
+            }
+            if (line) |u| {
+                if (e.first == null) e.first = u;
+                e.last = u;
             }
         }
     }

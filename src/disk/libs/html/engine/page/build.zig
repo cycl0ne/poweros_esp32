@@ -136,6 +136,7 @@ const restyle = @import("restyle.zig");
 const animate = @import("animate.zig");
 const ruby = @import("ruby.zig");
 const langfont = @import("langfont.zig");
+const transform_mod = @import("transform.zig");
 
 /// A box of the top layer, kept until the root's box takes it, last:
 /// its `::backdrop` before it, those of the layer in the order shown.
@@ -206,6 +207,10 @@ const Open = struct {
     /// the first formatted line.
     after: ?*const css.Style = null,
     after_line: ?*const css.Style = null,
+    /// The marker of its `::after` where that is a list item
+    /// (`::after::marker`, css.library 1.48), asked with it: when the
+    /// `::after` is made, the cascade is past the element.
+    after_marker: ?*const css.Style = null,
     /// How deep it is among the elements, from 1.
     depth: u32,
     /// Styled in the walk though the page was styled ahead
@@ -366,6 +371,14 @@ pub const Builder = struct {
     /// Whether the styles know `::permission-icon` (`page.Options.
     /// permission_icon`, since 1.77).
     permission_icon: bool = true,
+    /// Whether the styles know `::before::marker` and `::after::marker`
+    /// (`page.Options.nested_marker`, since 1.78).
+    nested_marker: bool = true,
+    /// The `::after::marker` style of the `::after` being made, asked as
+    /// its element was entered (`Opened.after_marker`), where
+    /// `after_marker_given`; else it is asked as the `::after` is made.
+    after_marker: ?*const css.Style = null,
+    after_marker_given: bool = false,
     /// Whether the styles know the scroll markers and buttons
     /// (`page.Options.scroll_markers`, since 1.77); where the page found
     /// its buttons' ends and its markers' targets (`scroll_boxes.Marks`),
@@ -1236,7 +1249,7 @@ pub const Builder = struct {
         }
         if (made) |box| {
             b.box_depth += if (box.part == .table) 2 else 1;
-            if (box.flags.list_item) try b.makeMarker(box, node);
+            if (box.flags.list_item) try b.makeMarker(box, node, null);
             // Its fallbacks' styles, while it is the element entered last
             // (css.library 1.42's `StylePositionTry`, since 1.72).
             if (b.anchors and (box.out == .absolute or box.out == .fixed) and box.style.position.try_count > 0) try b.tryStyles(box);
@@ -1250,6 +1263,7 @@ pub const Builder = struct {
         const before = s.vtable.stylePseudo(s.context, b.cascade, .before);
         const before_line = if (before != null and opened.line != null) s.vtable.styleOver(s.context, b.cascade, .before, 0, opened.line.?) else null;
         opened.after = s.vtable.stylePseudo(s.context, b.cascade, .after);
+        opened.after_marker = b.afterMarkerOf(opened.after);
         if (b.record) |r| {
             r.pseudos = true;
             r.before = before;
@@ -1475,8 +1489,10 @@ pub const Builder = struct {
         opened.own_letter = s.vtable.styleOver(s.context, b.cascade, .first_letter, 0, opened.style) != null;
         const outer: ?usize = if (b.open.len > 0) b.containerAt(b.open.len - 1) else null;
         // A `<foreignObject>`'s first line is its own: it is in an
-        // `<svg>`, a picture on the line of the block it is in.
-        if (box.kind == .block and box.part == .none and box.foreign == null and outer != null and b.open.items()[outer.?].line_open) opened.continues = true;
+        // `<svg>`, a picture on the line of the block it is in. A float's
+        // and one placed out of the flow too: what ends their first
+        // lines ends no other (since 1.78).
+        if (box.kind == .block and box.part == .none and box.foreign == null and box.out == .none and outer != null and b.open.items()[outer.?].line_open) opened.continues = true;
         var chain: [max_depth]usize = undefined;
         var n: usize = 0;
         if (opened.continues) {
@@ -1518,10 +1534,20 @@ pub const Builder = struct {
         if (b.open.len == 0 or b.aside) return;
         if (box.out != .none) return;
         const at = b.containerAt(b.open.len - 1) orelse return;
+        // In an inline-level flex, grid or table container: that one on
+        // the line is what its block's first line knows of (since 1.78).
+        var up = b.open.len;
+        while (up > at + 1) {
+            up -= 1;
+            // A table's element: its wrapper is on the line.
+            if (b.open.items()[up].box) |ob| if ((if (ob.part == .table) ob.parent orelse ob else ob).kind == .inline_block) return;
+        }
         const c = &b.open.items()[at];
-        if (box.part != .none or box_mod.holdsItems(box)) {
+        if ((box.part != .none or box_mod.holdsItems(box)) and box.kind != .inline_block) {
             // A table, or a part of one, a flex or grid container: no first line
-            // or letter of the block it is in goes into it or past it.
+            // or letter of the block it is in goes into it or past it. An
+            // inline-level one is an inline block on the line: the text
+            // after it still the first line's, as Chrome 159 has it.
             c.first_run = false;
             b.endLetter(at);
             b.formLine(at);
@@ -1619,13 +1645,22 @@ pub const Builder = struct {
         // `line.sizeLetter` gives it once its paragraph is known -, as
         // Blink makes only a `::first-letter` one (`IsInitialLetterBox`).
         const initial = b.initial_letter and style.layout.initial_letter.size >= 1 and style.layout.float == .none;
-        const box = try b.newBox(if (initial) .inline_block else .@"inline", b.open.items()[block].node, style);
+        // A floated one a block, out of the flow, its text its line, as
+        // Blink floats it (CSS Pseudo 4's 2.3.1; since 1.78).
+        const floated = !initial and style.layout.float != .none;
+        const kind: box_mod.Kind = if (initial) .inline_block else if (floated) .block else .@"inline";
+        const box = try b.newBox(kind, b.open.items()[block].node, style);
         box.pseudo = .first_letter;
         // The initial letter's text is its one line.
-        if (initial) box.flags.lines = true;
-        // A stacking context of its own where its style makes one:
-        // less opaque, say (CSS Pseudo 4's 3.6 lets it have `opacity`).
-        layerFlags(box, style, false, false);
+        if (initial or floated) box.flags.lines = true;
+        if (floated) {
+            placeOutOfFlow(box, style, b.open.items()[block].style, true);
+        } else {
+            // A stacking context of its own where its style makes one:
+            // less opaque, say (CSS Pseudo 4's 3.6 lets it have
+            // `opacity`).
+            layerFlags(box, style, false, false);
+        }
         const letter = try b.newBox(.text, run.node, if (initial) try b.letterTextStyle(style) else style);
         letter.flags.anonymous = true;
         letter.pseudo = run.pseudo;
@@ -1673,6 +1708,9 @@ pub const Builder = struct {
             const on_first = if (b.containerAt(index)) |i| b.open.items()[i].first_run else false;
             // A details's after its content.
             const after_into = if (o.content != null) o.box.? else o.into;
+            b.after_marker = o.after_marker;
+            b.after_marker_given = true;
+            defer b.after_marker_given = false;
             try b.generate(after_into, o.node, after, if (on_first) o.after_line else null, .after, o.depth);
         }
         if (icon) |st| {
@@ -1689,8 +1727,18 @@ pub const Builder = struct {
         }
         // A block whose first line was the one of the block it is in, and
         // made it: what comes after it is past that line.
-        if (top.continues and !top.line_open and b.open.len > 0) {
-            if (b.containerAt(b.open.len - 1)) |i| b.open.items()[i].first_run = false;
+        // One that made no line - empty, or only blocks without lines -
+        // leaves the block it is in without a first formatted line, as
+        // CSS Pseudo 4 §2.2 and Chrome have it: no first line or letter
+        // of it comes after (since 1.78).
+        if (top.continues and b.open.len > 0) {
+            if (b.containerAt(b.open.len - 1)) |i| {
+                b.open.items()[i].first_run = false;
+                if (top.line_open) {
+                    b.endLetter(i);
+                    b.formLine(i);
+                }
+            }
         }
         s.vtable.leave(s.context, b.cascade);
         b.entered -= 1;
@@ -2207,6 +2255,7 @@ pub const Builder = struct {
         const before = s.vtable.stylePseudo(s.context, b.cascade, .before);
         const before_line = if (before != null and opened.line != null) s.vtable.styleOver(s.context, b.cascade, .before, 0, opened.line.?) else null;
         opened.after = s.vtable.stylePseudo(s.context, b.cascade, .after);
+        opened.after_marker = b.afterMarkerOf(opened.after);
         // What its record says of it as `enter` says it of a block's: what
         // a restyle asks again of it (since 1.61).
         if (b.records) |records| if (records.get(node)) |r| {
@@ -2747,14 +2796,17 @@ pub const Builder = struct {
 
     /// A list item's marker: its `::marker`'s content where it has one,
     /// else the counter in the item's `list-style-type`.
-    fn makeMarker(b: *Builder, item: *Box, node: *const Node) Error!void {
+    /// A `::before` or `::after` that is a list item has its marker
+    /// in `nested` (`nestedMarkerStyle`).
+    fn makeMarker(b: *Builder, item: *Box, node: *const Node, nested: ?*const css.Style) Error!void {
         const s = b.styler;
-        const own = s.vtable.stylePseudo(s.context, b.cascade, .marker);
-        if (b.record) |r| {
+        const own = nested orelse s.vtable.stylePseudo(s.context, b.cascade, .marker);
+        if (nested == null) if (b.record) |r| {
             r.marked = true;
             r.marker = own;
-        }
-        const style = own orelse item.style;
+        };
+        item.flags.marker_outside = item.style.list.list_style_position == .outside;
+        const style = if (item.flags.marker_outside) try b.outsideSpaces(own orelse item.style) else own orelse item.style;
         // A marker of any length, as Chrome writes it (since 1.71): one
         // longer than this in the builder's memory.
         var room: [128]u8 = undefined;
@@ -2762,7 +2814,6 @@ pub const Builder = struct {
         defer w.deinit();
         var view = b.counters.view();
         const quote_depth = b.quote_depth;
-        item.flags.marker_outside = item.style.list.list_style_position == .outside;
         // `list-style-image`'s picture where it can be had, in place of
         // the counter: set off from the text by 7 pixels, as Blink sets
         // it, inside by a margin.
@@ -2801,9 +2852,112 @@ pub const Builder = struct {
         const run = try b.newBox(.text, node, style);
         run.flags.anonymous = true;
         run.text = (b.pool.dupeZ(w.written()) orelse return error.OutOfMemory)[0..w.len];
+        // An outside marker's text in its `text-transform`, laid out by
+        // itself (`line.placeMarker`), as an inside one's is in its
+        // line (since 1.78).
+        if (item.flags.marker_outside and transform_mod.active(style.text.text_transform)) run.text = try b.transformed(run.text, style.text.text_transform);
         marker.append(run);
         if (view.waits) try b.wait(run, style, node, view, quote_depth, style.generated.content == .normal, 0, std.math.maxInt(usize));
         item.marker = marker;
+    }
+
+    /// `source` in text transform `t` (`transform.apply`): `capitalize`'s
+    /// title case at the start of each word - after white space -, as
+    /// it is as it was where it would be longer than a marker is.
+    fn transformed(b: *Builder, source: []const u8, t: css.TextTransform) Error![]const u8 {
+        var room: [512]u8 = undefined;
+        var n: usize = 0;
+        var at: usize = 0;
+        var word_start = true;
+        while (at < source.len) {
+            const char = utf8.next(source, &at);
+            var into: [3]u32 = undefined;
+            for (transform_mod.apply(b.unicode_base, t, char, word_start, false, &into)) |out| {
+                if (n + 4 > room.len) return source;
+                var bytes: [4]u8 = undefined;
+                const len = utf8.encode(out, &bytes);
+                @memcpy(room[n..][0..len], bytes[0..len]);
+                n += len;
+            }
+            word_start = char == ' ' or char == '\t';
+        }
+        return (b.pool.dupeZ(room[0..n]) orelse return error.OutOfMemory)[0..n];
+    }
+
+    /// The `::after::marker` style of an element's `::after` of style
+    /// `after`, while the cascade is on the element: null where it is
+    /// none, no list item, or the styles do not know it.
+    fn afterMarkerOf(b: *Builder, after: ?*const css.Style) ?*const css.Style {
+        const st = after orelse return null;
+        if (!b.nested_marker or !st.box.display.list_item) return null;
+        const s = b.styler;
+        return s.vtable.stylePseudo(s.context, b.cascade, .after_marker);
+    }
+
+    /// The marker of a `::before` or `::after` (`which`) that is a list
+    /// item (`display: list-item`), `parent` its style: as the cascade
+    /// styles `::before::marker` and `::after::marker` (css.library
+    /// 1.48: the page's rules that name them, over the system's, which
+    /// gives them `::marker`'s look - `::marker` alone does not style
+    /// them), as Chrome 159 does (since 1.78). With an older
+    /// css.library, a child's of `parent` that no rule styles, with the
+    /// system's `::marker` rule.
+    fn nestedMarkerStyle(b: *Builder, parent: *const css.Style, which: box_mod.Pseudo) Error!*const css.Style {
+        if (b.nested_marker and (which == .before or which == .after)) {
+            const s = b.styler;
+            const asked = if (which == .after and b.after_marker_given)
+                b.after_marker
+            else
+                s.vtable.stylePseudo(s.context, b.cascade, if (which == .before) .before_marker else .after_marker);
+            if (asked) |st| return st;
+        }
+        const plain = try b.plainStyle(parent, 0);
+        const marker_font = b.pool.create(css.Font) orelse return error.OutOfMemory;
+        marker_font.* = plain.font.*;
+        marker_font.variant_numeric = .{ .tabular_nums = true };
+        const marker_text = b.pool.create(css.Text) orelse return error.OutOfMemory;
+        marker_text.* = plain.text.*;
+        marker_text.text_transform = .{};
+        const own_box = b.pool.create(css.Box) orelse return error.OutOfMemory;
+        own_box.* = plain.box.*;
+        own_box.unicode_bidi = .isolate;
+        const style = b.pool.create(css.Style) orelse return error.OutOfMemory;
+        style.* = plain.*;
+        style.font = marker_font;
+        style.text = marker_text;
+        style.box = own_box;
+        return style;
+    }
+
+    /// An outside marker's style: its white space kept and its text not
+    /// wrapped, whatever its own `white-space` - an inside one's its
+    /// own, inherited from its item -, as Chrome 159 has it (since
+    /// 1.78).
+    pub fn outsideSpaces(b: *Builder, style: *const css.Style) Error!*const css.Style {
+        const t = style.text;
+        if (t.white_space_collapse == .preserve and t.text_wrap_mode == .nowrap) return style;
+        const kept = b.pool.create(css.Text) orelse return error.OutOfMemory;
+        kept.* = t.*;
+        kept.white_space_collapse = .preserve;
+        kept.text_wrap_mode = .nowrap;
+        const copy = b.pool.create(css.Style) orelse return error.OutOfMemory;
+        copy.* = style.*;
+        copy.text = kept;
+        return copy;
+    }
+
+    /// Whether `style` is `outsideSpaces` of `was`: one restyled the
+    /// same of what `was` is now (`restyle.restyledOf`).
+    pub fn spacesOf(style: *const css.Style, was: *const css.Style) bool {
+        if (style == was) return true;
+        inline for (std.meta.fields(css.Style)) |f| {
+            if (comptime std.mem.eql(u8, f.name, "text")) continue;
+            if (!std.meta.eql(@field(style.*, f.name), @field(was.*, f.name))) return false;
+        }
+        var kept = was.text.*;
+        kept.white_space_collapse = .preserve;
+        kept.text_wrap_mode = .nowrap;
+        return std.meta.eql(kept, style.text.*);
     }
 
     /// A marker whose `content` has pictures: its text and its pictures,
@@ -3228,18 +3382,27 @@ pub const Builder = struct {
         if (into.math.holdsMath()) return null;
         const display = style.box.display;
         if (display.box == .none) return null;
-        try b.counters.apply(style.generated, depth + 1, false);
+        // One that is a list item counts `list-item` on (since 1.78).
+        try b.counters.apply(style.generated, depth + 1, display.list_item and display.box != .contents);
         // A counter `::before` makes counts on in what follows it, the
         // element's children, as Blink counts (since 1.71).
         defer if (which != .before) b.counters.leave(depth);
         const box = try b.newBox(if (display.box == .contents) .@"inline" else kindOf(display), node, style);
         box.pseudo = which;
+        // A list item: its marker (`nestedMarkerStyle`, since 1.78).
+        if (display.list_item and display.box != .contents and box.kind != .@"inline") {
+            box.flags.list_item = true;
+            try b.makeMarker(box, node, try b.nestedMarkerStyle(style, which));
+        }
         box.line = line;
         if (box.kind == .inline_block) box.flags.flow_root = true;
-        // One whose `align-content` is not `normal` a formatting context
-        // of its own, as an element's is (`establishesFlowRoot`): its
-        // content moved as a whole (`flow.alignsContent`), beside floats.
-        if (box.kind == .block and display.box != .contents and style.box.align_content != .normal) box.flags.flow_root = true;
+        // A formatting context of its own where an element's would be
+        // (`establishesFlowRoot`): `display: flow-root`, one that
+        // scrolls, one whose `align-content` is not `normal` - its
+        // content moved as a whole (`flow.alignsContent`), beside
+        // floats. An empty `flow-root` one no box its margins collapse
+        // through, as Chrome 159 has it (since 1.78).
+        if (box.kind == .block and display.box != .contents and establishesFlowRoot(style, false, true)) box.flags.flow_root = true;
         if (display.box != .contents) box.part = partOf(display);
         if (box.part != .none) box.flags.flow_root = true;
         const outer = if (box.part == .table) try b.wrapperOf(box, box.kind) else box;

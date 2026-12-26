@@ -399,6 +399,11 @@ pub fn unitsOf(c: *Content, units: *List(Unit)) Error!void {
     var kept: usize = 0;
     for (breaks.items()) |at| {
         if (at == 0) continue;
+        // None before a space that hangs - `line-break: anywhere`
+        // gives one there -: it ends the line before it, as Blink
+        // keeps a line's spaces at its end (since 1.78).
+        if ((text[at] == ' ' or text[at] == '\t') and owner[at] != none and items[owner[at]].kind == .text and
+            spacesHang(items[owner[at]].style)) continue;
         if (vanishes(text[at - 1])) {
             if (!may_wrap[at - 1]) continue;
         } else if (owner[at - 1] == owner[at] or owner[at - 1] == none or owner[at] == none) {
@@ -738,7 +743,7 @@ pub fn breakLines(c: *Content, units: *List(Unit), available: i32, indent: Inden
         if (x -| hang -| give > available) {
             const b = try wordBreakOf(c, units.items()[0 .. i + 1], line_start, line_indent, available) orelse continue;
             if (b.at < units.items()[b.unit].end) try splitUnit(c, units, b);
-            const end = b.unit + 1;
+            const end = pastClosing(c, units.items(), b.unit + 1);
             try spans.append(l.memory, .{ .first = line_start, .end = end, .indent = line_indent });
             line_start = end;
             first = false;
@@ -1160,6 +1165,30 @@ pub fn wordBreakOf(c: *Content, units: []const Unit, line_start: u32, line_inden
     return last orelse first;
 }
 
+/// Where a line a word break ends (`wordBreakOf`) ends after unit
+/// `end - 1`: past the spaces that hang after it and the boxes that
+/// close there, which end the line with what they hold, as Blink keeps
+/// a box's end on its last line (since 1.78).
+pub fn pastClosing(c: *const Content, units: []const Unit, end: u32) u32 {
+    const items = c.items.items();
+    const text = c.text.items();
+    var e = end;
+    while (e < units.len and !units[e].break_before) : (e += 1) {
+        const u = units[e];
+        const item = items[u.item];
+        switch (item.kind) {
+            .close => {},
+            // Spaces that hang, theirs too.
+            .text => {
+                if (!spacesHang(item.style) or u.end <= u.start) break;
+                for (text[u.start..u.end]) |ch| if (!vanishes(ch)) return e;
+            },
+            else => break,
+        }
+    }
+    return e;
+}
+
 /// The unit a word breaks inside cut there (`b`): the part before ends
 /// its line, the rest - with the spaces after the word - begins the
 /// next.
@@ -1234,7 +1263,14 @@ pub fn wrapStyled(c: *Content, units: *List(Unit), spans: *List(Span), width: i3
     // they all fit in it, nothing is cut, and they are broken as any
     // are.
     var shown = spans.len;
-    if (flow.clampOf(style)) |most_lines| {
+    // In a block in the flow of a vertical `-webkit-box` the clamp
+    // counts lines through, the lines it has left (since 1.78).
+    const clamp_left: ?u32 = left: {
+        const wc = c.l.webkit_clamp;
+        if (wc.container == null or wc.container == c.block or wc.past or wc.left == 0) break :left null;
+        break :left wc.left;
+    };
+    if (flow.clampOf(style) orelse clamp_left) |most_lines| {
         if (spans.len > most_lines) {
             if (how == .pretty) return;
             shown = most_lines;

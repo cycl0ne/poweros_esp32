@@ -561,6 +561,28 @@ pub const Out = struct {
         // it is; the origin an element of SVG's has, 0 0, as `look.svg`
         // gives it.
         const e = s.effects;
+        // Its `clip-path` and its `mask` by an address as the cascade
+        // gives them - the page's sheets' too, which svg.datatype does
+        // not read -, as Chrome 159 clips and masks it (css-masking's
+        // svg-clip-path-fixed-values; since 1.78: its attributes and
+        // its own `style` alone): over its attributes, which are hints
+        // a sheet's rule outweighs - `none` where the cascade has none
+        // and an attribute says otherwise, nothing where an attribute
+        // the cascade dropped (`foo(`) is there alone. An attribute that
+        // names the address the cascade gives is left as it is, the file
+        // as before 1.78.
+        if (e.clip_path.kind != .none) {
+            if (!(e.clip_path.kind == .url and namesAddress(node, "clip-path", localAddress(e.clip_path.url)))) try o.clipPath(e.clip_path);
+        } else if (given(node, "clip-path")) try o.writeKeyword("clip-path", "none");
+        if (maskAddress(s)) |a| {
+            if (!namesAddress(node, "mask", a)) {
+                try o.property("mask");
+                try o.raw("url(&quot;");
+                try o.escaped(a, true);
+                try o.raw("&quot;)");
+                try o.named.append(o.memory, a[1..]);
+            }
+        } else if (given(node, "mask") and noMask(s)) try o.writeKeyword("mask", "none");
         if (s.box.transform_count != 0) try o.transforms(s.box.transforms.?[0..s.box.transform_count]);
         const origin = s.box.transform_origin;
         if (!isZero(origin.x) or !isZero(origin.y) or given(node, "transform-origin")) {
@@ -586,6 +608,108 @@ pub const Out = struct {
             try o.property("scale");
             try o.print("{d} {d}", .{ e.scale.factors[0], e.scale.factors[1] });
         }
+    }
+
+    /// A `clip-path` as computed (since 1.78): an address in the page,
+    /// a basic shape and its box, or a box alone. Another file's address
+    /// and a `shape()` are not written (not yet).
+    fn clipPath(o: *Out, cp: css.ClipPath) Error!void {
+        switch (cp.kind) {
+            .none => return,
+            .url => {
+                const a = localAddress(cp.url) orelse return;
+                try o.property("clip-path");
+                try o.raw("url(&quot;");
+                try o.escaped(a, true);
+                try o.raw("&quot;)");
+                try o.named.append(o.memory, a[1..]);
+                return;
+            },
+            .box => {
+                try o.property("clip-path");
+                return o.boxKeyword(cp.box);
+            },
+            .shape => {},
+        }
+        const so = &cp.shape;
+        switch (so.kind) {
+            .inset, .circle, .ellipse, .polygon, .path => {},
+            else => return,
+        }
+        try o.property("clip-path");
+        switch (so.kind) {
+            .inset => {
+                try o.raw("inset(");
+                for (so.lengths, 0..) |l, i| {
+                    if (i > 0) try o.raw(" ");
+                    try o.lengthValue(l);
+                }
+                if (so.round_given) {
+                    try o.raw(" round");
+                    for (so.round) |r| {
+                        try o.raw(" ");
+                        try o.lengthValue(r.horizontal);
+                    }
+                    try o.raw(" /");
+                    for (so.round) |r| {
+                        try o.raw(" ");
+                        try o.lengthValue(r.vertical);
+                    }
+                }
+            },
+            .circle, .ellipse => {
+                try o.raw(if (so.kind == .circle) "circle(" else "ellipse(");
+                const n: usize = if (so.kind == .circle) 1 else 2;
+                for (0..n) |i| {
+                    if (i > 0) try o.raw(" ");
+                    switch (so.radius[i]) {
+                        .length => try o.lengthValue(so.lengths[i]),
+                        else => |k| try o.keyword(@tagName(k)),
+                    }
+                }
+                try o.raw(" at ");
+                try o.lengthValue(so.at[0]);
+                try o.raw(" ");
+                try o.lengthValue(so.at[1]);
+            },
+            .polygon => {
+                try o.raw("polygon(");
+                if (so.fill_rule == .evenodd) try o.raw("evenodd,");
+                const points = if (so.points) |p| p[0 .. 2 * so.point_count] else &[_]css.LengthPercentage{};
+                var i: usize = 0;
+                while (i + 1 < points.len) : (i += 2) {
+                    if (i > 0) try o.raw(",");
+                    try o.lengthValue(points[i]);
+                    try o.raw(" ");
+                    try o.lengthValue(points[i + 1]);
+                }
+            },
+            .path => {
+                try o.raw("path(");
+                if (so.fill_rule == .evenodd) try o.raw("evenodd,");
+                try o.raw("'");
+                for (if (so.path) |d| mem.span(d) else "") |c| {
+                    if (c == '\'' or c == '\\' or c < 0x20) continue;
+                    try o.escaped(&.{c}, true);
+                }
+                try o.raw("'");
+            },
+            else => unreachable,
+        }
+        try o.raw(")");
+        if (cp.box_given) {
+            try o.raw(" ");
+            try o.boxKeyword(cp.box);
+        }
+    }
+
+    fn boxKeyword(o: *Out, box: css.GeometryBox) Error!void {
+        try o.keyword(@tagName(box));
+    }
+
+    /// A keyword from its tag, `-` for each `_`.
+    fn keyword(o: *Out, word: []const u8) Error!void {
+        for (word) |c| try o.bytes.append(o.memory, if (c == '_') '-' else c);
     }
 
     fn transforms(o: *Out, list: []const css.Transform) Error!void {
@@ -2241,6 +2365,27 @@ fn maskAddress(style: *const css.Style) ?[]const u8 {
         if (localAddress(image.url)) |a| return a;
     }
     return null;
+}
+
+/// Whether `node`'s attribute `name` is `url(#id)` of `address`
+/// (`#id`), quoted or not.
+fn namesAddress(node: *const Node, name: []const u8, address: ?[]const u8) bool {
+    const want = address orelse return false;
+    var v = mem.trim(u8, tree.attributeValue(node, name) orelse return false, " \t\n\r\x0c");
+    if (v.len < 5 or !std.ascii.eqlIgnoreCase(v[0..4], "url(") or v[v.len - 1] != ')') return false;
+    v = mem.trim(u8, v[4 .. v.len - 1], " \t\n\r\x0c");
+    if (v.len >= 2 and (v[0] == '"' or v[0] == '\'') and v[v.len - 1] == v[0]) v = v[1 .. v.len - 1];
+    return mem.eql(u8, v, want);
+}
+
+/// Whether no mask layer has an image.
+fn noMask(style: *const css.Style) bool {
+    const e = style.effects;
+    const list = (e.mask_images orelse return true)[0..e.mask_image_count];
+    for (list) |image| {
+        if (image.kind != .none) return false;
+    }
+    return true;
 }
 
 fn filterList(style: *const css.Style) []const css.Filter {

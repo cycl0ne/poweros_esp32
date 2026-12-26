@@ -186,8 +186,10 @@ test "a marker and generated content of any length, as Chrome writes 120 symbols
         if (item.kind == .text and item.box.pseudo == .before) before += item.text.len;
     }
     try testing.expectEqual(@as(usize, 2400), before);
-    // 99 pads of 10 bytes, the 7 and the suffix: 993 bytes, not 128.
-    try testing.expectEqual(@as(usize, 990 + 1 + 2), laid.markerText(2).?.len);
+    // 99 pads of 10 bytes, the 7 and the suffix: 993 bytes, not 128 -
+    // its space at the end of the line it fills gone, as an inside
+    // marker's white space is the item's in Chrome 159 (1.78).
+    try testing.expectEqual(@as(usize, 990 + 1 + 1), laid.markerText(2).?.len);
 }
 
 test "a pad or negative sign that is a combining mark alone is a character of its own, as Blink counts it (1.71)" {
@@ -216,7 +218,9 @@ test "an inside marker of an item that holds blocks: on the first line of its te
     defer laid.deinit();
     try testing.expectEqualStrings("1. ", laid.markerText(0).?);
     try testing.expectEqualStrings("1. ", laid.markerText(1).?);
-    try testing.expectEqualStrings("1. ", laid.markerText(2).?);
+    // Alone on its line, its space at the end gone: an inside marker's
+    // white space is the item's in Chrome 159 (1.78).
+    try testing.expectEqualStrings("1.", laid.markerText(2).?);
     // "ab" after its marker on the same line; "ef" a line below its own.
     const ab = laid.textOf("ab", 0).?;
     try testing.expectEqual(@as(i32, 3 * 20 * unit), ab.x);

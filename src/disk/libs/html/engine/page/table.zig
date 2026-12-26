@@ -399,6 +399,14 @@ fn fixedOf(l: *Layout, size: css.Size, bp: i32, box_sizing: css.BoxSizing) ?i32 
     return if (box_sizing == .border_box) @max(v, bp) else v +| bp;
 }
 
+/// A size with a percentage in it as its contribution has it: the
+/// percentages of nothing (CSS Sizing 3's 5.2.1, for a least size).
+fn percentOfNothing(l: *Layout, size: css.Size, bp: i32, box_sizing: css.BoxSizing) ?i32 {
+    if (size.kind != .length_percentage) return null;
+    const v = l.length(size.value, 0);
+    return if (box_sizing == .border_box) @max(v, bp) else v +| bp;
+}
+
 fn percentIn(size: css.Size) ?f32 {
     if (size.kind != .length_percentage or size.value.kind != .percentage) return null;
     const p = size.value.percent;
@@ -1525,7 +1533,11 @@ fn intrinsicOf(l: *Layout, wrapper: *Box, own: bool) Error!flow.Sizes {
         if (st.max_width.kind != .none) {
             if (fixedOf(l, st.max_width, bp, st.box_sizing)) |w| s.max = @max(s.min, @min(s.max, w));
         }
-        if (fixedOf(l, st.min_width, bp, st.box_sizing)) |w| {
+        // Its least width's percentages of nothing, as a block's
+        // (`flow.contributionWithin`): Chrome 159 makes an inline block
+        // hold a table of `min-width: calc(100px + 10%)` 100 wide
+        // (since html.library 1.78: none with a percentage).
+        if (fixedOf(l, st.min_width, bp, st.box_sizing) orelse percentOfNothing(l, st.min_width, bp, st.box_sizing)) |w| {
             s.min = @max(s.min, w);
             s.max = @max(s.max, w);
         }

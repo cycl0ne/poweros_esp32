@@ -55,6 +55,14 @@ const Held = _page.Held;
 ///     does with the page's `<meta http-equiv="refresh">`, told once the
 ///     page is first laid out (none: the element does nothing). Since
 ///     1.75.
+///   - `HPA_ScrollParts` - `bool`: `HitPage` tells scroll markers and
+///     scroll buttons by their own `Hit.part`, `HTMLHP_SCROLL_MARKER`
+///     and `HTMLHP_SCROLL_BUTTON_*` (default false: `HTMLHP_CONTENT`).
+///     Since 1.78.
+///   - `HPA_Visited` - a `*const html.VisitedHook`: which of the page's
+///     links the user visited, for `:visited`, asked once per link with
+///     its address read against the page's, until the page is styled
+///     anew (none: only a link whose `href` is empty is). Since 1.78.
 ///
 /// RESULT:
 /// The page, not yet laid out; null without the memory, or without
@@ -239,6 +247,8 @@ pub fn CreatePageTagList(hb: *HTMLBase, document: *html.Document, tags: ?[*]cons
         html.HPA_CaptionSettings => h.captions_hook = if (t.data != 0) @ptrFromInt(t.data) else null,
         html.HPA_CorsFetch => h.cors_fetch = if (t.data != 0) @ptrFromInt(t.data) else null,
         html.HPA_Refresh => h.refresh_hook = if (t.data != 0) @ptrFromInt(t.data) else null,
+        html.HPA_ScrollParts => h.scroll_parts = t.data != 0,
+        html.HPA_Visited => h.visited_hook = if (t.data != 0) @ptrFromInt(t.data) else null,
         else => {},
     };
     if (!_page.openLibraries(h)) {
@@ -340,6 +350,10 @@ pub fn CreatePageTagList(hb: *HTMLBase, document: *html.Document, tags: ?[*]cons
         // Scroll markers and buttons where css.library knows them (since
         // 1.77).
         .scroll_markers = _page.scrollMarkers(h),
+        // `::before::marker` and `::after::marker` where css.library
+        // knows them, and the program's visited links (since 1.78).
+        .nested_marker = _page.nestedMarker(h),
+        .visited = _page.visitedAsk(h),
         // Both pictures of a `-webkit-cross-fade()` blended where
         // css.library keeps them (since 1.75).
         .cross_fade = _page.crossFade(h),

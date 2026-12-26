@@ -243,6 +243,15 @@ pub const PERMISSION_ICON_REVISION = 47;
 /// (`css.Effects.object_view_box`, 1.47); one before ends its struct
 /// before it, and every picture shows whole.
 pub const OBJECT_VIEW_BOX_REVISION = 47;
+/// The first css.library with `::before::marker` and `::after::marker`
+/// (`css.Pseudo.before_marker`, `after_marker`, 1.48); one before ends
+/// its enum before them, and such a marker is styled by the system's
+/// `::marker` rule alone.
+pub const NESTED_MARKER_REVISION = 48;
+/// The first css.library that matches `:visited` for a link the page
+/// says was visited (`css.ElementState.visited`, 1.48); one before
+/// matches it for none.
+pub const VISITED_REVISION = 48;
 /// The first exec that tells how many cores it runs on (`CoreCount`).
 pub const EXEC_CORES_REVISION = 33;
 pub const DISKFONT_REVISION = 19;
@@ -345,6 +354,11 @@ pub const Held = struct {
     /// (`tellRefresh`).
     refresh_hook: ?*const html.RefreshHook = null,
     refresh_told: bool = false,
+    /// Which links the user visited (`HPA_Visited`, since 1.78).
+    visited_hook: ?*const html.VisitedHook = null,
+    /// Scroll markers and buttons told by their own `Hit.part`
+    /// (`HPA_ScrollParts`, since 1.78).
+    scroll_parts: bool = false,
     /// The bytes of `data:` addresses fetched and not yet released,
     /// decoded here and not by the hook.
     decoded: [4]?[]u8 = @splat(null),
@@ -1255,10 +1269,36 @@ fn inkIn(context: *anyopaque, font: *anyopaque, text: []const u8, rtl: bool, rea
 /// lines; its `OS/2`'s line where that asks to be set so (`typoLine`).
 /// In a face the page keeps, what a text found kept (`Held.fallbacks`):
 /// asked of graphics once for each text, not on every layout.
-fn fallbacksIn(context: *anyopaque, font: *anyopaque, text: []const u8, lines: []seam.Fonts.Line) usize {
+fn fallbacksIn(context: *anyopaque, font: *anyopaque, given: []const u8, lines: []seam.Fonts.Line) usize {
     const h: *Held = @ptrCast(@alignCast(context));
     const face: *const Face = @ptrCast(@alignCast(font));
-    if (face.none or text.len == 0 or text.len > std.math.maxInt(u32)) return 0;
+    if (face.none or given.len == 0 or given.len > std.math.maxInt(u32)) return 0;
+    // ASCII a system's face draws itself; a page's font may draw it in
+    // another of its parts, whose line counts too (since 1.78).
+    if (face.web == null and asciiOnly(given)) return 0;
+    // A tab or other control character is shaped as a space, as Blink
+    // shapes it: no other font's line for a glyph it never draws.
+    var spaced: [256]u8 = undefined;
+    var long: ?[]u8 = null;
+    defer if (long) |more| _base.memoryOf(h.hb).free(u8, more);
+    const text = if (face.web == null) given else if (given.len <= spaced.len) spacedOut(given, &spaced) else longer: {
+        if (!hasControls(given)) break :longer given;
+        long = _base.memoryOf(h.hb).alloc(u8, given.len) orelse return 0;
+        break :longer spacedOut(given, long.?);
+    };
+    // A page's font that draws every character of ASCII in its own
+    // font, asked once (`Composite.ascii_own`): none other for a text
+    // of ASCII, as found for each character on its own - not laid out
+    // again for every text of every layout.
+    if (face.web) |c| if (asciiOnly(text)) {
+        if (c.ascii_own == .unknown) {
+            var probe: [95]u8 = undefined;
+            for (&probe, 0..) |*byte, i| byte.* = @intCast(0x20 + i);
+            var one: [1]seam.Fonts.Line = undefined;
+            c.ascii_own = if (fallbacksFound(h, face, &probe, &one) == 0) .yes else .no;
+        }
+        if (c.ascii_own == .yes) return 0;
+    };
     const keyed = face.kept and text.len <= _measures.most_bytes;
     if (keyed) {
         if (h.fallbacks.get(face, text, .{}, 0)) |found| {
@@ -1274,6 +1314,30 @@ fn fallbacksIn(context: *anyopaque, font: *anyopaque, text: []const u8, lines: [
         h.fallbacks.put(_base.memoryOf(h.hb), face, text, .{}, 0, found);
     }
     return count;
+}
+
+/// Whether `text` has a C0 control or DEL in it.
+fn hasControls(text: []const u8) bool {
+    for (text) |byte| {
+        if (byte < 0x20 or byte == 0x7F) return true;
+    }
+    return false;
+}
+
+/// Whether `text` is all ASCII.
+fn asciiOnly(text: []const u8) bool {
+    for (text) |byte| {
+        if (byte >= 0x80) return false;
+    }
+    return true;
+}
+
+/// `text` with its C0 controls and DEL as spaces in `room`, as long as
+/// it, or `text` itself where it has none.
+fn spacedOut(text: []const u8, room: []u8) []const u8 {
+    if (!hasControls(text)) return text;
+    for (text, 0..) |byte, i| room[i] = if (byte < 0x20 or byte == 0x7F) ' ' else byte;
+    return room[0..text.len];
 }
 
 /// `fallbacksIn` asked of graphics: each run's glyphs laid out.
@@ -1861,6 +1925,34 @@ pub fn scrollMarkers(h: *const Held) bool {
 pub fn permissionIcon(h: *const Held) bool {
     const cb = h.cb.lib();
     return !(cb.version == css.CSS_VERSION and cb.revision < PERMISSION_ICON_REVISION);
+}
+
+/// Whether `h`'s css.library knows `::before::marker` and
+/// `::after::marker` (`NESTED_MARKER_REVISION`).
+pub fn nestedMarker(h: *const Held) bool {
+    const cb = h.cb.lib();
+    return !(cb.version == css.CSS_VERSION and cb.revision < NESTED_MARKER_REVISION);
+}
+
+/// How the page asks the program's `HPA_Visited` hook which links were
+/// visited; null without the hook, or with a css.library before
+/// `VISITED_REVISION`, which matches `:visited` for none - an empty
+/// `href` is visited all the same, which only such a library sees.
+pub fn visitedAsk(h: *Held) ?engine.page.VisitedAsk {
+    if (h.visited_hook == null) return null;
+    const cb = h.cb.lib();
+    if (cb.version == css.CSS_VERSION and cb.revision < VISITED_REVISION) return null;
+    return .{ .context = h, .visited = askVisited };
+}
+
+/// A link's address read as `locate` reads it and handed to the
+/// program's `HPA_Visited` hook; not visited where it cannot be read.
+fn askVisited(context: *anyopaque, address: []const u8, base: ?[]const u8) bool {
+    const h: *Held = @ptrCast(@alignCast(context));
+    const hook = h.visited_hook orelse return false;
+    var into: http.address.Location = .{};
+    if (!locate(h, address, base orelse h.page.base, &into)) return false;
+    return hook.visited(hook, into.name());
 }
 
 /// Whether the styles of `h`'s css.library keep `frame-sizing`

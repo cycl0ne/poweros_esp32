@@ -281,6 +281,12 @@ const Change = struct {
 /// cannot be told (since 1.57).
 fn restyledOf(b: *build_mod.Builder, lang: *langfont.Cache, c: *const Change, box: *const Box, style: *const css.Style) Error!?*const css.Style {
     if (c.newOf(style)) |to| return to;
+    // An outside marker's or its text's, its white space set apart:
+    // the same of the new (`Builder.outsideSpaces`, since 1.78).
+    for (c.old[0..], c.new[0..]) |was, now| {
+        const kept = was orelse continue;
+        if (now != null and build_mod.Builder.spacesOf(style, kept)) return try b.outsideSpaces(now.?);
+    }
     // One made for a script (`langfont.zig`, since 1.64): made again of
     // the new style - a checkbox's too, of the one made of it below.
     const for_script = lang.made.get(style);
@@ -394,6 +400,8 @@ pub fn builderFor(page: *Page, cascade: *css.Cascade) build_mod.Builder {
     b.scroll_markers = page.options.scroll_markers;
     b.scroll_marks = &page.scroll_marks;
     b.describer.scroll_marks = &page.scroll_marks;
+    b.describer.visited = &page.visited;
+    b.nested_marker = page.options.nested_marker;
     b.describer.user = page.user;
     b.describer.trees = &page.trees;
     b.describer.forms = &page.forms;

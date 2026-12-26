@@ -25,8 +25,9 @@ pub const Attribute = struct {
 pub const Direction = enum(u8) { ltr, rtl };
 
 /// The states selectors ask about, as the caller knows them. `:visited`
-/// is never matched, whatever the caller says (a page cannot learn what
-/// was visited).
+/// matches a link with `visited` only while the cascade works out its
+/// visited colours (1.48, `MatchContext.visited`): what else a page
+/// can see stays as if no link were visited.
 pub const State = packed struct(u64) {
     /// An `<a>`, `<area>` or `<link>` with an address (`:link`, `:any-link`).
     link: bool = false,
@@ -81,7 +82,9 @@ pub const State = packed struct(u64) {
     /// (`:target-current`, 1.47): the element a marker is asked of while
     /// its marker is, or a link of a `scroll-target-group: auto`.
     target_current: bool = false,
-    _: u23 = 0,
+    /// A visited link (1.48): `:visited` in the visited pass.
+    visited: bool = false,
+    _: u22 = 0,
 };
 
 pub const Element = struct {

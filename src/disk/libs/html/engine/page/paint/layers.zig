@@ -924,7 +924,10 @@ pub fn shiftOf(kind: Kind, box: *const Box, viewport: [4]i32) [2]i32 {
 pub fn openGroup(p: *Painter, box: *const Box, x: i32, y: i32, @"inline": bool, given: ?Placed) Error!?u32 {
     const store = p.fx orelse return null;
     const st = box.style;
-    const opacity = if (box.parent == null and p.root_faded) 1 else std.math.clamp(st.box.opacity, 0, 1);
+    // A part of an inline box whose effects a run of layers is painted
+    // in once (`paint.Shared`, since 1.78): without them.
+    const shared = @"inline" and if (p.shared_effects) |of| of.node == box.node else false;
+    const opacity = if (shared or (box.parent == null and p.root_faded)) 1 else std.math.clamp(st.box.opacity, 0, 1);
     // A box of a 3D rendering context, or one that holds one: its
     // transform its place there, drawn unturned, laid down with the
     // context's other planes in order (drawpage's `Depth`).
@@ -939,10 +942,10 @@ pub fn openGroup(p: *Painter, box: *const Box, x: i32, y: i32, @"inline": bool, 
         try store.spaces.append(p.memory, .{ .m = m.m, .root = role == .root, .hidden_back = st.effects.backface_visibility == .hidden });
         space_at = @intCast(store.spaces.len);
     }
-    const filters = try p.filtersOf(store, st.box.filters, st.box.filter_count, st, box, false);
+    const filters: [2]u32 = if (shared) .{ 0, 0 } else try p.filtersOf(store, st.box.filters, st.box.filter_count, st, box, false);
     // The root's has nothing under it within the root element group.
     const backdrop: [2]u32 = if (box.parent == null) .{ 0, 0 } else try p.filtersOf(store, st.effects.backdrop_filters, st.effects.backdrop_filter_count, st, box, true);
-    const blend = blendOf(st.box.mix_blend_mode);
+    const blend = if (shared) vector.BLEND_NORMAL else blendOf(st.box.mix_blend_mode);
     // `clip` where no `clip-path` cuts it (1.72).
     // Not inlined: its path data's room and an SVG clipPath's
     // outline would grow this frame past 4 KB.
@@ -1044,12 +1047,14 @@ pub fn placedOf(p: *Painter, box: *const Box) Placed {
 /// their effects, as their parts on either side of it are: a group
 /// for each of them that has some - `opacity`, `filter`,
 /// `mix-blend-mode` -, the outermost first, over the block at
-/// (`x`, `y`). How many.
-pub fn openSplitGroups(p: *Painter, box: *const Box, x: i32, y: i32) Error!usize {
-    const store = p.fx orelse return 0;
+/// (`x`, `y`). How many. `from` the block put out of them, `box` it
+/// or a layer in it painted apart (`paint.seenThroughAround`, since
+/// 1.78).
+pub fn openSplitGroups(p: *Painter, box: *const Box, from: *const Box, x: i32, y: i32) Error!usize {
+    if (p.fx == null) return 0;
     var chain: [16]*const Box = undefined;
     var n: usize = 0;
-    var at = box.split_from;
+    var at = from.split_from;
     while (at) |c| : (at = c.parent) {
         if (c.kind != .@"inline" or n == chain.len) break;
         if (box_mod.splitEffects(c.style)) {
@@ -1060,17 +1065,24 @@ pub fn openSplitGroups(p: *Painter, box: *const Box, x: i32, y: i32) Error!usize
     var i = n;
     while (i > 0) {
         i -= 1;
-        const st = chain[i].style;
-        const blend = blendOf(st.box.mix_blend_mode);
-        if (blend != vector.BLEND_NORMAL) {
-            store.backdrops = true;
-            store.blending += 1;
-        }
-        const filters = try p.filtersOf(store, st.box.filters, st.box.filter_count, st, null, false);
-        const index = try store.add(p.memory, .{ .group = .{ .opacity = std.math.clamp(st.box.opacity, 0, 1), .filters = filters, .blend = blend } });
-        try p.add(.{ .kind = .group, .box = box, .x = fx_mod.pixels(x) * seam.unit, .y = fx_mod.pixels(y) * seam.unit, .width = box.width, .height = box.height, .effect = index });
+        try openSplitGroup(p, chain[i].style, box, x, y);
     }
     return n;
+}
+
+/// The group of one inline box's effects, `st` its style
+/// (`openSplitGroups`), over `box` at (`x`, `y`) - for several layers
+/// seen through them, the first of them (`paint.Shared`, since 1.78).
+pub fn openSplitGroup(p: *Painter, st: *const css.Style, box: *const Box, x: i32, y: i32) Error!void {
+    const store = p.fx orelse return;
+    const blend = blendOf(st.box.mix_blend_mode);
+    if (blend != vector.BLEND_NORMAL) {
+        store.backdrops = true;
+        store.blending += 1;
+    }
+    const filters = try p.filtersOf(store, st.box.filters, st.box.filter_count, st, null, false);
+    const index = try store.add(p.memory, .{ .group = .{ .opacity = std.math.clamp(st.box.opacity, 0, 1), .filters = filters, .blend = blend } });
+    try p.add(.{ .kind = .group, .box = box, .x = fx_mod.pixels(x) * seam.unit, .y = fx_mod.pixels(y) * seam.unit, .width = box.width, .height = box.height, .effect = index });
 }
 
 /// How many groups blend and are not yet within their stacking

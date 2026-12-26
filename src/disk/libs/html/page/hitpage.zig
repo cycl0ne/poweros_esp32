@@ -82,6 +82,12 @@ const _page = @import("_page.zig");
 /// Chrome 158 finds it: not where a graphic the svg draws after it is
 /// over it - by that graphic's alpha there -, nor past a clip by `url()`
 /// of an SVG element around it; the `<svg>` is found there.
+/// Since 1.78, on a page made with `HPA_ScrollParts`, a scroll marker
+/// under the point is `HTMLHP_SCROLL_MARKER` and a scroll button
+/// `HTMLHP_SCROLL_BUTTON_BLOCK_START`, `_INLINE_START`, `_INLINE_END`
+/// or `_BLOCK_END`, `hit.node` the element they are of; a press there is
+/// the content's still (`ActivateNode`). Without it they are
+/// `HTMLHP_CONTENT`.
 ///
 /// CONTEXT:
 /// - Waits: no.
@@ -125,5 +131,17 @@ pub fn HitPage(hb: *HTMLBase, page: *html.Page, x: i32, y: i32, hit: *html.Hit) 
     hit.* = .{};
     const unit = engine.page_seam.unit;
     hit.* = h.page.hitDeep(x * unit + unit / 2, y * unit + unit / 2) orelse return false;
+    // A scroll marker or button by its own part, for a program that
+    // asked for them (`HPA_ScrollParts`, since 1.78).
+    if (h.scroll_parts and hit.part == html.HTMLHP_CONTENT) if (h.page.hit_scroll) |f| {
+        hit.part = switch (f.pseudo) {
+            .scroll_marker, .column_scroll_marker => html.HTMLHP_SCROLL_MARKER,
+            .scroll_button_block_start => html.HTMLHP_SCROLL_BUTTON_BLOCK_START,
+            .scroll_button_inline_start => html.HTMLHP_SCROLL_BUTTON_INLINE_START,
+            .scroll_button_inline_end => html.HTMLHP_SCROLL_BUTTON_INLINE_END,
+            .scroll_button_block_end => html.HTMLHP_SCROLL_BUTTON_BLOCK_END,
+            else => hit.part,
+        };
+    };
     return true;
 }

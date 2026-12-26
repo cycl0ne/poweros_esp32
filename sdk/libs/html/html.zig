@@ -526,6 +526,30 @@ pub const RefreshHook = extern struct {
     data: ?*anyopaque = null,
 };
 
+/// Which of a page's links the user visited (`HPA_Visited`, since
+/// 1.78), for CSS's `:visited`. `visited` is called with the address of
+/// each link - an `<a>` or `<area>` with an `href`, an SVG `<a>` - read
+/// against the page's address and its `<base>`, as the page is styled:
+/// once for each link, its answer kept until the page is styled anew -
+/// a change of its settings (`PagePrefsChanged`), a viewport of another
+/// size, the program's next full restyle -, when it is asked again. It
+/// is called on the task that called the page - `LayoutPage`,
+/// `PagePrefsChanged`, a call that styles part of it again such as
+/// `SetNodeState` -, answers whether the address is in the user's
+/// history, and is to return at once. A link whose `href` is empty is the page itself,
+/// visited without the hook asked, as Chrome has it. What a visited
+/// link changes is only its colours, and those of what it holds -
+/// `color`, `background-color`, the border, outline, column and gap
+/// rule, text decoration and emphasis, caret, `fill` and `stroke`
+/// colours its `:visited` rules give, each with the alpha of the
+/// colour it would have unvisited -, as Chrome lets nothing else tell
+/// a visited link apart (css.library 1.48, `ElementState.visited`).
+pub const VisitedHook = extern struct {
+    visited: *const fn (hook: *const VisitedHook, address: [*:0]const u8) callconv(.c) bool,
+    /// The program's.
+    data: ?*anyopaque = null,
+};
+
 /// A place in a page's text: a node of text, and the byte in it a
 /// character starts at.
 pub const Place = extern struct {
@@ -592,6 +616,23 @@ pub const HTMLHP_ARROW_LEFT: u32 = 9;
 /// `Hit.part`: the arrow button at the right end of its horizontal bar.
 /// Since 1.49.
 pub const HTMLHP_ARROW_RIGHT: u32 = 10;
+/// `Hit.part`, only for a page made with `HPA_ScrollParts`: a scroll
+/// marker (`::scroll-marker`, `::column::scroll-marker`) of `node`, its
+/// scroll marker group's link to what it scrolls to; what a press
+/// there does is the content's (`ActivateNode`). Since 1.78.
+pub const HTMLHP_SCROLL_MARKER: u32 = 11;
+/// `Hit.part`, only for a page made with `HPA_ScrollParts`: `node`'s
+/// `::scroll-button(block-start)` - with `inline-start`, `inline-end`
+/// and `block-end` the four after it -, a button that scrolls `node`;
+/// what a press there does is the content's (`ActivateNode`). Since
+/// 1.78.
+pub const HTMLHP_SCROLL_BUTTON_BLOCK_START: u32 = 12;
+/// `Hit.part`: `node`'s `::scroll-button(inline-start)`. Since 1.78.
+pub const HTMLHP_SCROLL_BUTTON_INLINE_START: u32 = 13;
+/// `Hit.part`: `node`'s `::scroll-button(inline-end)`. Since 1.78.
+pub const HTMLHP_SCROLL_BUTTON_INLINE_END: u32 = 14;
+/// `Hit.part`: `node`'s `::scroll-button(block-end)`. Since 1.78.
+pub const HTMLHP_SCROLL_BUTTON_BLOCK_END: u32 = 15;
 
 /// `SetBarState`'s states of a part of a box's scroll bars (since 1.49):
 /// none - as it is drawn by itself -,
@@ -697,6 +738,18 @@ pub const HPA_CorsFetch = HPA_Dummy + 10;
 /// another gone to, after the seconds it says. Without it the element
 /// does nothing.
 pub const HPA_Refresh = HPA_Dummy + 11;
+/// `bool`: `HitPage` tells a scroll marker or a scroll button under
+/// the point by its own `Hit.part` - `HTMLHP_SCROLL_MARKER`,
+/// `HTMLHP_SCROLL_BUTTON_*` - so that a program sees the pointer move
+/// from one to another of the same element (since 1.78). Without it
+/// they are `HTMLHP_CONTENT`, as a program that knows no more parts
+/// than 1.77's expects. Default false.
+pub const HPA_ScrollParts = HPA_Dummy + 12;
+/// `*const VisitedHook`: which of the page's links the user visited,
+/// for `:visited` (since 1.78). Without it no link is visited but one
+/// whose `href` is empty - the page itself, as in Chrome. Needs
+/// css.library 1.48; with an older one no link is visited.
+pub const HPA_Visited = HPA_Dummy + 13;
 
 /// A video's film shown in a window of the program's own - picture in
 /// picture - (`HPA_PictureInPicture`, since 1.65). `function` is called

@@ -2143,3 +2143,95 @@ test "html: the element with the focus (1.41): none at first; Tab along the page
     _ = hb.SetNodeState(page, l, html.HTMLSTATE_FOCUS, 0, &damage);
     try testing.expectEqual(@as(?*const html.Node, null), hb.FocusNode(page));
 }
+
+test "html: scroll markers and buttons by their own part (1.78): HTMLHP_SCROLL_MARKER and HTMLHP_SCROLL_BUTTON_* on a page made with HPA_ScrollParts, HTMLHP_CONTENT without it" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch unreachable;
+    const hb = rig.hb;
+    const document = try rig.parse(
+        \\<!DOCTYPE html><style>body { margin: 0 } #s { width: 100px; height: 50px; overflow: hidden; display: flex; scroll-marker-group: after }
+        \\#s > div { flex: none; width: 100px; height: 50px } #s > div::scroll-marker { content: ""; display: block; width: 10px; height: 10px }
+        \\#s::scroll-marker-group { display: block } #s::scroll-button(inline-start), #s::scroll-button(inline-end) { content: ""; position: absolute; top: 200px; width: 20px; height: 20px }
+        \\#s::scroll-button(inline-start) { left: 0 } #s::scroll-button(inline-end) { left: 40px }</style>
+        \\<div id="s"><div></div><div></div></div>
+    , null);
+    defer hb.DisposeHTMLDocument(document);
+    const s = hb.FindHTMLElement(document, "s") orelse return error.NoElement;
+    var hit: html.Hit = .{};
+    for ([_]bool{ false, true }) |parts| {
+        const tags = [_]TagItem{ .{ .tag = html.HPA_ScrollParts, .data = @intFromBool(parts) }, .{} };
+        const page = hb.CreatePageTagList(document, &tags) orelse return error.NoPage;
+        defer hb.DisposePage(page);
+        try testing.expectEqual(html.HTML_OK, hb.LayoutPage(page, 200, 300));
+        // The page's content where no marker or button is.
+        try testing.expect(hb.HitPage(page, 50, 25, &hit));
+        try testing.expectEqual(html.HTMLHP_CONTENT, hit.part);
+        // The first marker, below the scroller; the two buttons.
+        try testing.expect(hb.HitPage(page, 5, 55, &hit));
+        try testing.expectEqual(if (parts) html.HTMLHP_SCROLL_MARKER else html.HTMLHP_CONTENT, hit.part);
+        try testing.expect(hb.HitPage(page, 10, 210, &hit));
+        try testing.expectEqual(if (parts) html.HTMLHP_SCROLL_BUTTON_INLINE_START else html.HTMLHP_CONTENT, hit.part);
+        try testing.expectEqual(@as(?*const html.Node, s), hit.node);
+        try testing.expect(hb.HitPage(page, 50, 210, &hit));
+        try testing.expectEqual(if (parts) html.HTMLHP_SCROLL_BUTTON_INLINE_END else html.HTMLHP_CONTENT, hit.part);
+    }
+}
+
+/// The program's history for `HPA_Visited`: what ends in "/seen", and
+/// the last address asked.
+const History = struct {
+    var asked: [256]u8 = undefined;
+    var asked_len: usize = 0;
+    var count: u32 = 0;
+
+    fn visited(hook: *const html.VisitedHook, address: [*:0]const u8) callconv(.c) bool {
+        _ = hook;
+        const text = std.mem.span(address);
+        @memcpy(asked[0..text.len], text);
+        asked_len = text.len;
+        count += 1;
+        return std.mem.endsWith(u8, text, "/seen");
+    }
+};
+
+test "html: a link the program's HPA_Visited hook says was visited takes its :visited colours, nothing else of them (1.78)" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch unreachable;
+    const hb = rig.hb;
+    const gb = rig.graphicsLib();
+    const address = [_]TagItem{ .{ .tag = html.HTMLA_Address, .data = @intFromPtr("http://example.com/dir/page.html") }, .{} };
+    const document = try rig.parse(
+        \\<!DOCTYPE html><style>body { margin: 0 } a { display: block; width: 20px; height: 10px; background-color: #FF0000 }
+        \\a:visited { background-color: #00FF00; width: 40px }</style>
+        \\<a href="seen"></a><a href="new"></a>
+    , &address);
+    defer hb.DisposeHTMLDocument(document);
+    const hook = html.VisitedHook{ .visited = History.visited };
+    // With a css.library that knows the state (1.48); one before
+    // matches `:visited` for none, and the hook is not asked.
+    const knows = css_init.LIBRARY_REVISION >= 48;
+    for ([_]bool{ false, true }) |given| {
+        const with = given and knows;
+        History.count = 0;
+        const tags = [_]TagItem{ .{ .tag = if (given) html.HPA_Visited else utility.TAG_IGNORE, .data = @intFromPtr(&hook) }, .{} };
+        const page = hb.CreatePageTagList(document, &tags) orelse return error.NoPage;
+        defer hb.DisposePage(page);
+        try testing.expectEqual(html.HTML_OK, hb.LayoutPage(page, 60, 30));
+        var canvas: Canvas(60, 30) = .{};
+        try canvas.up(gb, 0xFF0000FF);
+        defer canvas.down(gb);
+        hb.DrawPage(page, canvas.rp, 0, 0, &.{ .max_x = 60, .max_y = 30 });
+        // The visited link green with the hook, red without; the other
+        // red; the width `:visited` gives not taken: the page's ground
+        // past 20.
+        try testing.expectEqual(@as(Pen, if (with) 0xFF00FF00 else 0xFFFF0000), canvas.at(gb, 5, 5));
+        try testing.expectEqual(@as(Pen, 0xFFFF0000), canvas.at(gb, 5, 15));
+        try testing.expectEqual(canvas.at(gb, 55, 5), canvas.at(gb, 30, 5));
+        // Asked of each link once, by its address read against the
+        // page's.
+        try testing.expectEqual(@as(u32, if (with) 2 else 0), History.count);
+        if (with) try testing.expectEqualStrings("http://example.com/dir/new", History.asked[0..History.asked_len]);
+    }
+}

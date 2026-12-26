@@ -55,6 +55,10 @@ const submit_mod = @import("submit.zig");
 const top_mod = @import("top.zig");
 pub const scrolling = @import("scrolling.zig");
 const scroll_boxes = @import("scroll_boxes.zig");
+const visited_mod = @import("visited.zig");
+/// How a page asks which of its links were visited (`Options.visited`,
+/// since 1.78).
+pub const VisitedAsk = visited_mod.Ask;
 pub const fragment = @import("fragment.zig");
 const act = @import("act.zig");
 const look = @import("look.zig");
@@ -276,6 +280,15 @@ pub const Options = struct {
     /// HTML and SVG as the page a program made read them, used as they
     /// are - not read again for each frame - and not given back with it.
     ua_sheets: ?[2]*css.Sheet = null,
+    /// Which links the program's user visited (`page/visited.zig`, since
+    /// 1.78): asked for each link's address as the page is styled; none,
+    /// and only a link to an empty address is (`:visited`).
+    visited: ?visited_mod.Ask = null,
+    /// Whether the styles know `::before::marker` and `::after::marker`
+    /// (`css.Pseudo.before_marker`, css.library 1.48 and later, since
+    /// 1.78); false for an older one: such a marker is styled by the
+    /// system's `::marker` rule alone.
+    nested_marker: bool = true,
 };
 
 /// What a state given an element did to what is drawn (`setState`):
@@ -451,6 +464,12 @@ pub const Page = struct {
     scroll_subjects: List(scroll_boxes.Subject) = .{},
     scroll_marks: scroll_boxes.Marks = .{},
     scroll_restyle: bool = false,
+    /// Which of its links were visited, as the program answered since
+    /// the page was last styled anew (`page/visited.zig`, since 1.78).
+    visited: visited_mod.Visited = .{},
+    /// An answer of those changed as they were asked again
+    /// (`visitedAgain`, since 1.78): styled again as it is laid out next.
+    visited_changed: bool = false,
     /// The scroll marker or button with the focus, none of the elements
     /// then having it; the element Tab goes on from where nothing has
     /// it - a marker's target, once it was pressed (`act.zig`, since
@@ -614,6 +633,7 @@ pub const Page = struct {
         page.near.deinit(page.memory);
         page.scroll_subjects.deinit(page.memory);
         page.scroll_marks.deinit(page.memory);
+        page.visited.deinit(page.memory);
         page.themed.deinit(page.memory);
         page.lang_fonts.deinit(page.memory);
         page.memory.free(u32, page.has_marks);
@@ -753,6 +773,19 @@ pub const Page = struct {
         return true;
     }
 
+    /// The program asked again about the links it answered for
+    /// (`PagePrefsChanged`, since 1.78), its frames' too: true where an
+    /// answer changed, or one did before and the page was not styled
+    /// since - its next `layOutAsked` styles it again then, and lays
+    /// out again each frame whose answers changed (`nested.layOutAt`).
+    pub fn visitedAgain(page: *Page) bool {
+        if (page.visited.askAgain()) page.visited_changed = true;
+        for (page.nested.list.items()) |f| if (f.page) |inner| {
+            if (inner.visitedAgain()) page.visited_changed = true;
+        };
+        return page.visited_changed;
+    }
+
     /// The settings `prefsChanged` kept put in the page's sheets in
     /// place of the old ones', as the page is styled: the cascade made
     /// again with them (as `addMathmlSheet`), the cue windows' colour
@@ -883,6 +916,13 @@ pub const Page = struct {
         b.scroll_subjects = &page.scroll_subjects;
         b.scroll_marks = &page.scroll_marks;
         b.describer.scroll_marks = &page.scroll_marks;
+        // The program asked anew which links were visited (since 1.78).
+        page.visited.forget();
+        page.visited_changed = false;
+        page.visited.ask = page.options.visited;
+        page.visited.base = page.base orelse page.options.address;
+        b.describer.visited = &page.visited;
+        b.nested_marker = page.options.nested_marker;
         b.scroll_focus = page.scroll_focus;
         b.scroll_focus_shown = page.keyboard_used;
         b.scroll_hover = page.scroll_hover;
@@ -950,6 +990,9 @@ pub const Page = struct {
     pub fn layOutAsked(page: *Page, width: u32, height: u32) Error!void {
         // The user's settings of captions changed (1.67): styled again.
         if (page.captions_changed) return page.layOutAs(width, height, true);
+        // A link visited, or no more, since it was styled (since 1.78):
+        // styled again, as Chrome restyles a link its history changes.
+        if (page.visited_changed) return page.layOutAs(width, height, true);
         // A program changed the document - an attribute, a node - since
         // it was styled (since 1.77): styled again, as a stale page is
         // not.
@@ -1739,7 +1782,7 @@ pub const Page = struct {
         defer p.deinit();
         const canvas_size = [2]i32{ page.width, page.height };
         try p.page(root, page.width, page.height, ground);
-        try nested.splice(page, &frames);
+        try @call(.never_inline, nested.splice, .{ page, &frames });
         page.painted_caret = p.caret;
         page.canvas_from = p.canvas_from;
         page.drawing +%= 1;
@@ -1748,7 +1791,7 @@ pub const Page = struct {
         // painter's (since 1.62).
         @call(.never_inline, reachOfDisplay, .{page});
         page.growCanvas(p.canvas_items, canvas_size);
-        page.inkOfGroups();
+        @call(.never_inline, inkOfGroups, .{page});
         if (page.fx.backdrops) page.markIsolating();
         @call(.never_inline, markMoving, .{page});
         const v = page.viewportRect();
@@ -2912,9 +2955,86 @@ pub const Page = struct {
         return found.scroll_box;
     }
 
+    /// What of a unit (`paint.Unit`) is at (`x`, `y`) - with `content`,
+    /// what it holds alone, not its box itself -, within its links; null
+    /// for nothing, `hitFound`'s.
+    fn hitUnit(page: *Page, u: paint.Unit, links: []const paint.Link, viewport: [4]i32, x: i32, y: i32, content: bool) ?Hitter {
+        const root = page.root orelse return null;
+        // A float in the flow of what it is painted in, in its phase
+        // (`Hitter.floats`, since 1.56).
+        if (floatInFlow(u.box)) return null;
+        // One whose content was looked in under its negative layers
+        // (`content_of`), nothing found: itself alone now.
+        var h = Hitter{ .page = page, .x = x, .y = y, .skip_self = if (content) u.box else null, .self_only = if (!content and u.under_end != 0) u.box else null };
+        var shut = false;
+        for (links[u.chain[0]..][0..u.chain[1]]) |link| {
+            switch (link.kind) {
+                .clip => if (h.x < link.area.x or h.y < link.area.y or h.x >= link.area.x +| link.area.width or h.y >= link.area.y +| link.area.height) {
+                    shut = true;
+                    break;
+                },
+                .scroll => if (link.box.scroll) |s| {
+                    // Saturating, as the layout's sizes are.
+                    h.x +|= s.x;
+                    h.y +|= s.y;
+                    h.scroller = link.box;
+                },
+                .fixed => {
+                    h.x -|= page.view[0];
+                    h.y -|= page.view[1];
+                },
+                .sticky => {
+                    const d = position.stickyOffset(link.box, viewport);
+                    h.x -= d[0];
+                    h.y -= d[1];
+                },
+                // Not found where its corners cut it off (since
+                // 1.73).
+                .round => if (!page.inShape(link, h.x, h.y)) {
+                    shut = true;
+                    break;
+                },
+                // Taken back through a transform to where what it
+                // holds is laid out (since 1.59).
+                .transform => {
+                    const back = page.unturned(link, h.x, h.y) orelse {
+                        shut = true;
+                        break;
+                    };
+                    h.x = back[0];
+                    h.y = back[1];
+                },
+                .shape => if (!page.inShape(link, h.x, h.y)) {
+                    shut = true;
+                    break;
+                },
+            }
+        }
+        if (shut) return null;
+        // An inline box painted as a layer of its own - positioned,
+        // or making a stacking context -: its parts of its block's
+        // lines where they are painted, in the order they are, as
+        // Blink finds a self-painting layer's (since 1.78: in its
+        // block's lines, where they stood before any move, the last
+        // block found on top).
+        if (u.lines_of) |lb| {
+            // Nowhere near its parts (`paint.Unit.area`): not on it.
+            const a = u.area;
+            const near = u.box.flags.split_end or (h.x >= u.x +| a[0] and h.y >= u.y +| a[1] and h.x < u.x +| a[2] and h.y < u.y +| a[3]);
+            if (near) _ = h.inlineUnit(lb, u.box, u.x, u.y);
+        } else _ = h.block(u.box, u.x, u.y);
+        // The root's element holds what no box does.
+        if (h.node == null and !content and u.box == root) h.node = elementOf(root);
+        if (h.node == null) return null;
+        // A foreignObject's content under its svg's graphics, or cut off
+        // by a clip around it: the svg's (since 1.61).
+        if (u.box.foreign != null and page.foreignHidden(u, links[u.chain[0]..][0..u.chain[1]], x, y)) return null;
+        return h;
+    }
+
     fn hitFound(page: *Page, x: i32, y: i32) ?Found {
         if (!page.laid) return null;
-        const root = page.root orelse return null;
+        if (page.root == null) return null;
         const units = page.units.items();
         const links = page.unit_links.items();
         const viewport = page.viewportRect();
@@ -2925,67 +3045,32 @@ pub const Page = struct {
         var i = units.len;
         while (i > 0) {
             i -= 1;
-            const u = units[i];
-            // An inline box's part of its block's lines is found in the
-            // block's; a float in the flow of what it is painted in, in
-            // its phase (`Hitter.floats`, since 1.56).
-            if (u.lines_of != null or floatInFlow(u.box)) continue;
-            var h = Hitter{ .page = page, .x = x, .y = y };
-            var shut = false;
-            for (links[u.chain[0]..][0..u.chain[1]]) |link| {
-                switch (link.kind) {
-                    .clip => if (h.x < link.area.x or h.y < link.area.y or h.x >= link.area.x +| link.area.width or h.y >= link.area.y +| link.area.height) {
-                        shut = true;
-                        break;
-                    },
-                    .scroll => if (link.box.scroll) |s| {
-                        // Saturating, as the layout's sizes are.
-                        h.x +|= s.x;
-                        h.y +|= s.y;
-                        h.scroller = link.box;
-                    },
-                    .fixed => {
-                        h.x -|= page.view[0];
-                        h.y -|= page.view[1];
-                    },
-                    .sticky => {
-                        const d = position.stickyOffset(link.box, viewport);
-                        h.x -= d[0];
-                        h.y -= d[1];
-                    },
-                    // Not found where its corners cut it off (since
-                    // 1.73).
-                    .round => if (!page.inShape(link, h.x, h.y)) {
-                        shut = true;
-                        break;
-                    },
-                    // Taken back through a transform to where what it
-                    // holds is laid out (since 1.59).
-                    .transform => {
-                        const back = page.unturned(link, h.x, h.y) orelse {
-                            shut = true;
-                            break;
-                        };
-                        h.x = back[0];
-                        h.y = back[1];
-                    },
-                    .shape => if (!page.inShape(link, h.x, h.y)) {
-                        shut = true;
-                        break;
-                    },
+            // Under the content of the stacking contexts whose layers of
+            // negative `z-index` end here: that content first, the
+            // outermost's first (`paint.Unit.under_end`, since 1.78).
+            var c = units[i].content_of;
+            while (c != 0) : (c = units[c - 1].inner) {
+                if (page.hitUnit(units[c - 1], links, viewport, x, y, true)) |h| {
+                    found = h;
+                    break;
                 }
             }
-            if (shut) continue;
-            _ = h.block(u.box, u.x, u.y);
-            // The root's element holds what no box does.
-            if (h.node == null and u.box == root) h.node = elementOf(root);
-            if (h.node != null) {
-                // A foreignObject's content under its svg's graphics, or
-                // cut off by a clip around it: the svg's (since 1.61).
-                if (u.box.foreign != null and page.foreignHidden(u, links[u.chain[0]..][0..u.chain[1]], x, y)) continue;
-                found = h;
-                break;
+            if (found != null) break;
+            // The parts of an inline box a block is put out of, and such
+            // blocks painted as layers between them: the first first, as
+            // Blink finds a layer's fragments (since 1.78).
+            var g = i;
+            if (splitNode(units[i])) |n| {
+                while (g > 0 and splitNode(units[g - 1]) == n) g -= 1;
             }
+            for (units[g .. i + 1]) |u| {
+                if (page.hitUnit(u, links, viewport, x, y, false)) |h| {
+                    found = h;
+                    break;
+                }
+            }
+            if (found != null) break;
+            i = g;
         }
         const h = found orelse return null;
         const node = h.node.?;
@@ -3882,6 +3967,49 @@ fn floatInFlow(box: *const Box) bool {
     return true;
 }
 
+/// The inline box painted as a layer of its own - positioned, or making
+/// a stacking context - that a box on a block's lines is in, the
+/// innermost; with `self_too`, the box itself if it is one. Null for
+/// none: the box is the block's, found in its lines (`Hitter.lines`);
+/// else found with that box (`Hitter.inlineUnit`), whose part of the
+/// lines is painted apart (`paint.Unit`'s `lines_of`), as Blink skips a
+/// fragment with a self-painting layer in its line's (since 1.78).
+fn layerOwner(b: *const Box, self_too: bool) ?*const Box {
+    var at: ?*const Box = if (self_too) b else b.parent;
+    while (at) |a| : (at = a.parent) {
+        if (a.kind != .@"inline") return null;
+        if (paint.isLayer(a)) return a;
+    }
+    return null;
+}
+
+/// Whether `block` is put out of `part` (`Box.split_from`), or of an
+/// inline box in it.
+fn splitOf(block: *const Box, part: *const Box) bool {
+    var at = block.split_from;
+    while (at) |c| : (at = c.parent) {
+        if (c == part) return true;
+        if (c.kind != .@"inline") return false;
+    }
+    return false;
+}
+
+/// The element of an inline box broken by a block put out of it
+/// (`Box.split_from`) that a unit (`paint.Unit`) is a part of - one of
+/// its parts painted as a layer, or such a block painted between them
+/// (`paint.seenThrough`) -; null for none.
+fn splitNode(u: paint.Unit) ?*const Node {
+    if (u.lines_of != null) return if (u.box.flags.split_start or u.box.flags.split_end) u.box.node else null;
+    const from = u.box.split_from orelse return null;
+    if (u.box.kind == .@"inline" or !paint.seenThrough(u.box)) return null;
+    return from.node;
+}
+
+/// An inline box painted as a layer (`layerOwner`) and its part of the
+/// line the point is on, for `Hitter.lines` to find what of it alone is
+/// there.
+const LayerPart = struct { owner: *const Box, line: box_mod.Line };
+
 fn elementOf(box: *const Box) ?*const Node {
     var at: ?*const Box = box;
     while (at) |b| : (at = b.parent) {
@@ -3961,6 +4089,15 @@ const Hitter = struct {
     /// The innermost scroll marker or button the point is on (since
     /// 1.77): a press there scrolls (`scroll_boxes.press`).
     scroll_box: ?*const Box = null,
+    /// A stacking context whose content alone is looked in, not it
+    /// itself: found under its layers of negative `z-index`
+    /// (`paint.Unit.under_end`, since 1.78).
+    skip_self: ?*const Box = null,
+    /// Such a stacking context whose content was looked in and nothing
+    /// found: it alone looked at - its blocks and floats not again, its
+    /// line boxes with what is on them -, as found after its negative
+    /// layers (since 1.78).
+    self_only: ?*const Box = null,
 
     fn inside(h: *const Hitter, x: i32, y: i32, w: i32, height: i32) bool {
         return h.x >= x and h.x < x +| w and h.y >= y and h.y < y +| height;
@@ -4128,7 +4265,7 @@ const Hitter = struct {
         // own `visibility` and `pointer-events` say (since 1.62).
         // Not where its rounded corners or its border shape cut it off
         // (since 1.73).
-        const self = in and phase == own and elementOf(box) != null and (shown or (box.svg_hit != null and h.svgTarget(box, x, y) != null)) and
+        const self = in and phase == own and box != h.skip_self and elementOf(box) != null and (shown or (box.svg_hit != null and h.svgTarget(box, x, y) != null)) and
             paint.inBorder(&h.page.layout, h.page.memory, box, h.x -| x, h.y -| y, false);
         const kept = [2]i32{ h.x, h.y };
         const kept_scroller = h.scroller;
@@ -4162,7 +4299,8 @@ const Hitter = struct {
                 h.y -|= d[1];
                 h.cols = .{ .m = m, .y = y };
             }
-            const found = h.children(box, x, y, phase);
+            const again = box == h.self_only and (phase == .float or box.lines == null);
+            const found = !again and h.children(box, x, y, phase);
             h.cols = was_cols;
             if (found) {
                 h.inScrollBox(box);
@@ -4170,7 +4308,7 @@ const Hitter = struct {
             }
             if (self) {
                 h.markSelf(box, x, y);
-                if (box.lines) |ls| h.lines(box, ls, x, y);
+                if (box.lines) |ls| h.lines(box, ls, x, y, null);
                 h.inScrollBox(box);
                 return true;
             }
@@ -4274,6 +4412,8 @@ const Hitter = struct {
                 if (f.kind != .atomic) continue;
                 const b = ls.items[f.item].box;
                 if (paint.isLayer(b) or !h.inside(x +| b.x, y +| b.y, b.width, b.height)) continue;
+                // In an inline box painted as a layer: found with it.
+                if (layerOwner(b, false) != null) continue;
                 if (!h.block(b, x +| b.x, y +| b.y)) continue;
                 found = h.state();
                 h.restore(was);
@@ -4310,11 +4450,105 @@ const Hitter = struct {
             } else if (h.y >= cy +| l.top and h.y < cy +| l.top +| l.height and h.x >= cx +| from and h.x < cx +| to) break true;
         } else false;
         if (!on) return false;
-        if (!box.flags.hidden and box.style.layout.pointer_events != .none) h.mark(box);
-        h.lines(box, ls, x, y);
+        // The line box itself the block's, as Blink finds it: not in a
+        // stacking context's content alone (`skip_self`, since 1.78).
+        if (!box.flags.hidden and box.style.layout.pointer_events != .none and box != h.skip_self) h.mark(box);
+        h.lines(box, ls, x, y, null);
         if (h.node != null) return true;
         h.restore(was);
         return false;
+    }
+
+    /// What of an inline box painted as a layer of its own (`paint.Unit`'s
+    /// `lines_of`) is at the point, the border box of the block whose
+    /// lines hold it at (`x`, `y`) (Blink's hit of a self-painting
+    /// layer, since 1.78): an inline block on its parts - not one that is
+    /// a layer -, the last first, found in it; else, on a line where the
+    /// point is on its part or that of an inline box in it - where they
+    /// are moved to (`position: relative`) -, what of it `lines` finds
+    /// there. What is in an inline box in it that is a layer itself is
+    /// that one's. Whether anything is found, in `node`.
+    noinline fn inlineUnit(h: *Hitter, lb: *const Box, box: *const Box, x: i32, y: i32) bool {
+        if (lb.flags.clamped) return false;
+        const ls = lb.lines orelse return false;
+        const shown = ls.lines[0..@min(ls.lines.len, @as(usize, lb.clamp_lines))];
+        const cx = x +| lb.border[box_mod.left] +| lb.padding[box_mod.left];
+        const cy = y +| lb.border[box_mod.top] +| lb.padding[box_mod.top];
+        // Its items: from its `open` to its `close`.
+        const first = for (ls.items, 0..) |item, i| {
+            if (item.kind == .open and item.box == box) break i;
+        } else return false;
+        var last = ls.items.len - 1;
+        for (ls.items[first..], first..) |item, i| {
+            if (item.kind == .close and item.box == box) {
+                last = i;
+                break;
+            }
+        }
+        const was = h.state();
+        var found: ?State = null;
+        for (shown) |l| {
+            for (ls.fragments[l.first..][0..l.count]) |f| {
+                if (f.kind != .atomic or f.item < first or f.item > last) continue;
+                const b = ls.items[f.item].box;
+                if (paint.isLayer(b) or layerOwner(b, false) != box or !h.inside(x +| b.x, y +| b.y, b.width, b.height)) continue;
+                if (!h.block(b, x +| b.x, y +| b.y)) continue;
+                found = h.state();
+                h.restore(was);
+            }
+        }
+        if (found) |f| {
+            h.restore(f);
+            return true;
+        }
+        for (shown) |l| {
+            const top = cy +| l.top;
+            const on = for (ls.fragments[l.first..][0..l.count]) |f| {
+                if (f.kind != .box or f.item < first or f.item > last) continue;
+                if (layerOwner(ls.items[f.item].box, true) != box) continue;
+                if (h.inside(cx +| f.x, top +| f.y, f.width, f.height)) break true;
+            } else false;
+            if (!on) continue;
+            h.lines(lb, ls, x, y, .{ .owner = box, .line = l });
+            if (h.node != null) return true;
+            h.restore(was);
+        }
+        return h.putOut(lb, box, x, y);
+    }
+
+    /// What of the blocks put out of `box`, an inline box painted as a
+    /// layer, after this part of it, is at the point - the border box
+    /// of `lb`, whose lines hold the part, at (`x`, `y`) -: one that is
+    /// no layer, found in it; else `box` itself across its container
+    /// from `lb` to what follows them, as Blink finds a block in an
+    /// inline box in its anonymous wrapper, a part of the inline box
+    /// (since 1.78).
+    noinline fn putOut(h: *Hitter, lb: *const Box, box: *const Box, x: i32, y: i32) bool {
+        if (!box.flags.split_end) return false;
+        const container = lb.parent orelse return false;
+        const px = x -| lb.x;
+        const py = y -| lb.y;
+        var bottom: i32 = lb.y +| lb.height;
+        var at = lb.next;
+        var any = false;
+        while (at) |b| : (at = b.next) {
+            if (b.kind == .@"inline" or !splitOf(b, box)) break;
+            any = true;
+            bottom = b.y +| b.height;
+            // One painted between its parts: found next, as itself
+            // (`Page.hitFound`).
+            if (paint.isLayer(b) and paint.seenThrough(b) and h.inside(px +| b.x, py +| b.y, b.width, b.height)) return false;
+            if (paint.isLayer(b) or b.out.floats() or b.flags.clamped) continue;
+            if (h.block(b, px +| b.x, py +| b.y)) return true;
+        }
+        if (!any) return false;
+        if (at) |next| bottom = next.y;
+        const top = lb.y +| lb.height;
+        const left = container.border[box_mod.left] +| container.padding[box_mod.left];
+        if (!h.inside(px +| left, py +| top, container.contentWidth(), bottom -| top)) return false;
+        if (box.flags.hidden or box.style.layout.pointer_events == .none) return false;
+        h.mark(box);
+        return true;
     }
 
     /// Whether the point is on a scroll bar of `box`, its border box at
@@ -4358,16 +4592,24 @@ const Hitter = struct {
         return true;
     }
 
-    fn lines(h: *Hitter, box: *const Box, ls: *const box_mod.Lines, x: i32, y: i32) void {
-        if (ls.frame.vertical()) return h.columnLines(box, ls, x, y);
+    /// What of a block's lines is at the point, its border box at (`x`,
+    /// `y`): on the line the point is at, or the nearest, the inline box
+    /// it is on - not one painted as a layer, nor what is in that
+    /// (`layerOwner`) -, the text it is in, the place in its text
+    /// nearest it. With `part`, an inline box painted as a layer
+    /// (`inlineUnit`): its part of a line the point is on, what of it
+    /// alone is there.
+    fn lines(h: *Hitter, box: *const Box, ls: *const box_mod.Lines, x: i32, y: i32, part: ?LayerPart) void {
+        if (ls.frame.vertical()) return h.columnLines(box, ls, x, y, part);
         // Those a `line-clamp` shows.
         const shown = ls.lines[0..@min(ls.lines.len, @as(usize, box.clamp_lines))];
         if (shown.len == 0) return;
         const cx = x +| box.border[box_mod.left] +| box.padding[box_mod.left];
         const cy = y +| box.border[box_mod.top] +| box.padding[box_mod.top];
+        const owner: ?*const Box = if (part) |pt| pt.owner else null;
         // The line the point is at, or the nearest.
         var ln = shown[0];
-        for (shown) |l| {
+        if (part) |pt| ln = pt.line else for (shown) |l| {
             if (l.height == 0) continue;
             if (h.y >= cy +| l.top) ln = l;
         }
@@ -4376,7 +4618,7 @@ const Hitter = struct {
         // it (`ruby.zig`).
         for (frags) |f| {
             const b = ls.items[f.item].box;
-            if (f.kind == .atomic and b.flags.ruby_annotation and !paint.isLayer(b) and h.inside(x +| b.x, y +| b.y, b.width, b.height)) {
+            if (f.kind == .atomic and b.flags.ruby_annotation and !paint.isLayer(b) and layerOwner(b, false) == owner and h.inside(x +| b.x, y +| b.y, b.width, b.height)) {
                 _ = h.block(b, x +| b.x, y +| b.y);
                 return;
             }
@@ -4391,6 +4633,8 @@ const Hitter = struct {
         for (frags) |f| {
             const item = ls.items[f.item];
             const fx = cx +| f.x;
+            // Another's, painted as a layer: found with it (since 1.78).
+            if (f.kind != .out and layerOwner(item.box, f.kind == .box) != owner) continue;
             switch (f.kind) {
                 // Within its border box on the line - not below the last
                 // line, nor above or below it on a taller line -, as
@@ -4420,8 +4664,9 @@ const Hitter = struct {
                     if (item.box.style.layout.pointer_events == .none) continue;
                     if (h.x >= fx and h.x < fx +| f.width) {
                         in = f;
-                        // On the text where the point is on its line.
-                        if (h.y >= cy +| ln.top and h.y < cy +| ln.top +| ln.height and !item.box.flags.hidden) {
+                        // On the text where the point is on its line - on
+                        // the layer's part, wherever it is moved to.
+                        if ((part != null or (h.y >= cy +| ln.top and h.y < cy +| ln.top +| ln.height)) and !item.box.flags.hidden) {
                             h.style = item.box.style;
                             h.on_text = true;
                             h.textParent(item.box);
@@ -4459,15 +4704,17 @@ const Hitter = struct {
     /// bottom in `sideways-lr` -, the text the point is beside, else the
     /// nearest before it at its end, or with none the nearest after it
     /// at its start.
-    fn columnLines(h: *Hitter, box: *const Box, ls: *const box_mod.Lines, x: i32, y: i32) void {
+    fn columnLines(h: *Hitter, box: *const Box, ls: *const box_mod.Lines, x: i32, y: i32, part: ?LayerPart) void {
         const shown = ls.lines[0..@min(ls.lines.len, @as(usize, box.clamp_lines))];
         if (shown.len == 0) return;
         const cx = x +| box.border[box_mod.left] +| box.padding[box_mod.left];
         const cy = y +| box.border[box_mod.top] +| box.padding[box_mod.top];
         const high = box.contentHeight();
         const up = ls.frame == .lr_up;
+        const owner: ?*const Box = if (part) |pt| pt.owner else null;
         var ln = shown[0];
-        var nearest: i32 = std.math.maxInt(i32);
+        var nearest: i32 = if (part != null) -1 else std.math.maxInt(i32);
+        if (part) |pt| ln = pt.line;
         for (shown) |l| {
             if (l.width == 0) continue;
             const lx = cx +| l.x;
@@ -4483,7 +4730,7 @@ const Hitter = struct {
         // as across (since 1.39).
         for (frags) |f| {
             const b = ls.items[f.item].box;
-            if (f.kind == .atomic and b.flags.ruby_annotation and !paint.isLayer(b) and h.inside(x +| b.x, y +| b.y, b.width, b.height)) {
+            if (f.kind == .atomic and b.flags.ruby_annotation and !paint.isLayer(b) and layerOwner(b, false) == owner and h.inside(x +| b.x, y +| b.y, b.width, b.height)) {
                 _ = h.block(b, x +| b.x, y +| b.y);
                 return;
             }
@@ -4496,6 +4743,8 @@ const Hitter = struct {
         for (frags) |f| {
             const item = ls.items[f.item];
             const at = if (up) high -| f.y -| f.height else f.y;
+            // Another's, painted as a layer: found with it (since 1.78).
+            if (f.kind != .out and layerOwner(item.box, f.kind == .box) != owner) continue;
             switch (f.kind) {
                 .box => if (point >= at and point < at +| f.height and item.box.style.layout.pointer_events != .none) {
                     if (elementOf(item.box)) |n| {
@@ -4520,7 +4769,7 @@ const Hitter = struct {
                     if (item.box.style.layout.pointer_events == .none) continue;
                     if (point >= at and point < at +| f.height) {
                         in = f;
-                        if (h.x >= cx +| ln.x and h.x < cx +| ln.x +| ln.width and !item.box.flags.hidden) {
+                        if ((part != null or (h.x >= cx +| ln.x and h.x < cx +| ln.x +| ln.width)) and !item.box.flags.hidden) {
                             h.style = item.box.style;
                             h.on_text = true;
                             h.textParent(item.box);

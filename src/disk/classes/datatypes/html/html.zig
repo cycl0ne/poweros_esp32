@@ -139,6 +139,14 @@
 //! for the program to show as Chrome shows its tooltip; a press or a key
 //! takes it away. Activated from the keyboard (`ActivateGadget`), the
 //! page takes the keys, the focus moved into it as Tab moves it.
+//! Since 2.26, with html.library 1.77, `:hover` and `:active` given to a
+//! scroll marker or button as the pointer moves onto it or off it; since
+//! 2.27, with html.library 1.78, the page made with `HPA_ScrollParts`, so
+//! that they are given again as it moves from one button to another of
+//! the same element, a marker or a button pressed and pointed at as the
+//! content is. Since 2.27 too, `HPA_Visited` given among the object's
+//! tags is passed on to the page: the program says which of its links
+//! the user visited, and they take their `:visited` colours.
 //!
 //! html.library does a press, a key and a state on a Process, laying the
 //! page out again, and the input task is none: they are handed to the
@@ -346,7 +354,7 @@ const TagItem = utility.TagItem;
 pub const Library = gadgets.ClassLibrary(.{
     .name = hdc.HTMLDTCLASS,
     .version = 2,
-    .revision = 26,
+    .revision = 27,
     .date = "26.12.2026",
     .super = dtc.DATATYPESCLASS,
     .opens = &.{ datatypes.DATATYPESNAME, html.HTMLNAME, iffparse.IFFPARSENAME, dos.DOSNAME },
@@ -425,6 +433,9 @@ const PREFS_REVISION = 67;
 /// html.library 1.77: scroll markers and buttons, `:hover` and `:active`
 /// theirs where the pointer is over them.
 const SCROLL_BOXES_REVISION = 77;
+/// html.library 1.78: scroll markers and buttons told by their own
+/// `Hit.part` (`HPA_ScrollParts`).
+const SCROLL_PARTS_REVISION = 78;
 /// The first exec that tells how many cores it runs on (`CoreCount`),
 /// and posts jobs to their workers (`PostWork`, 1.27).
 const EXEC_CORES_REVISION = 33;
@@ -676,6 +687,11 @@ pub const Data = extern struct {
     /// pointer moves onto it (html.library 1.77).
     hover_scroller: ?*const html.Node = null,
     scroll_boxes: bool = false,
+    /// The part (`HTMLHP_SCROLL_*`) where `:hover` was last asked, by the
+    /// input task: moved from one scroll button to another of the same
+    /// element, it is asked again (html.library 1.78).
+    hover_part: u32 = html.HTMLHP_CONTENT,
+    scroll_parts: bool = false,
     /// The titles found under the pointer (`HTMLDTA_Title`, since 2.25),
     /// by the input task: two, the one told and the one the next is
     /// found in, so that what the program reads is not written into as
@@ -854,6 +870,7 @@ fn make(base: *Base, cl: *Class, o: *Object, dl: *DosBase, given: ?[*]const TagI
     own.points = hb.lib().revision >= POINT_REVISION or hb.lib().version > html.HTML_VERSION;
     own.prefs = own.media and (hb.lib().revision >= PREFS_REVISION or hb.lib().version > html.HTML_VERSION);
     own.scroll_boxes = hb.lib().revision >= SCROLL_BOXES_REVISION or hb.lib().version > html.HTML_VERSION;
+    own.scroll_parts = hb.lib().revision >= SCROLL_PARTS_REVISION or hb.lib().version > html.HTML_VERSION;
     if (sys.lib().revision >= EXEC_CORES_REVISION or sys.lib().version > 1) own.cores = @max(sys.CoreCount(), 1);
     // Told of the pointer's moves over it, for the pointer the page asks
     // and its `:hover` (intuition 1.124; an older one does not look).
@@ -894,6 +911,9 @@ fn make(base: *Base, cl: *Class, o: *Object, dl: *DosBase, given: ?[*]const TagI
         .{ .tag = if (hook != null) html.HPA_Fetch else utility.TAG_IGNORE, .data = @intFromPtr(hook) },
         .{ .tag = if (own.animates) html.HPA_ReducedMotion else utility.TAG_IGNORE, .data = @intFromBool(reducedMotion(dl)) },
         .{ .tag = if (own.media) html.HPA_Media else utility.TAG_IGNORE, .data = 1 },
+        // Scroll markers and buttons by their own part, for `:hover`
+        // moved between them (html.library 1.78; since 2.27).
+        .{ .tag = if (own.scroll_parts) html.HPA_ScrollParts else utility.TAG_IGNORE, .data = 1 },
         // The program's hooks for what a film's controls ask of it,
         // passed on as it gave them (html.library 1.65; since 2.22).
         pageTag(given, html.HPA_PictureInPicture),
@@ -905,6 +925,9 @@ fn make(base: *Base, cl: *Class, o: *Object, dl: *DosBase, given: ?[*]const TagI
         // What the program does with the page's refresh, passed on as
         // given (html.library 1.75).
         pageTag(given, html.HPA_Refresh),
+        // Which links the user visited, for `:visited`, passed on as
+        // given (html.library 1.78; since 2.27).
+        pageTag(given, html.HPA_Visited),
         .{},
     };
     own.page = hb.CreatePageTagList(document, &page_tags) orelse return datatypes.DTERROR_NOT_ENOUGH_DATA;
@@ -1979,7 +2002,7 @@ fn workOn(arg: ?*anyopaque) callconv(.c) i32 {
         var found = true;
         if (job.press_find) {
             var hit: html.Hit = .{};
-            found = hb.HitPage(page, job.press_x, job.press_y, &hit) and hit.part == html.HTMLHP_CONTENT;
+            found = hb.HitPage(page, job.press_x, job.press_y, &hit) and onContent(hit.part);
             pressed = hit.node;
             job.found = true;
             job.found_field = found and takesKeys(hb, pressed);
@@ -2768,7 +2791,7 @@ fn hover(base: *Base, cl: *Class, o: *Object, h: *gc.GpHover) usize {
     };
     own.pointer_type = pointerOf(hit);
     // Over a resizer the box is still pointed at, as in Blink (since 2.18).
-    const over = hit.part == html.HTMLHP_CONTENT or hit.part == html.HTMLHP_RESIZER;
+    const over = onContent(hit.part) or hit.part == html.HTMLHP_RESIZER;
     const target = if (over) hoverTarget(own, hit) else null;
     // Over a film or a sound that plays, `:hover` given again as the
     // pointer moves: its controls shown 2.5 seconds more (since 2.20).
@@ -2776,8 +2799,9 @@ fn hover(base: *Base, cl: *Class, o: *Object, h: *gc.GpHover) usize {
     // Onto a scroll marker or button from its element, or off it: the
     // same element, but out of the scroller it is in - or in it -, its
     // `:hover` given again for the marker's or the button's own.
-    const scroller_moved = own.scroll_boxes and target != null and target == own.hover_asked and hit.scroller != own.hover_scroller;
+    const scroller_moved = own.scroll_boxes and target != null and target == own.hover_asked and (hit.scroller != own.hover_scroller or hit.part != own.hover_part);
     own.hover_scroller = hit.scroller;
+    own.hover_part = hit.part;
     const again = (own.moving and on_media) or scroller_moved;
     askHover(base, o, own, target, again, h.gadget_info);
     // Over a film's or a sound's controls, the page told where the
@@ -2791,7 +2815,14 @@ fn hover(base: *Base, cl: *Class, o: *Object, h: *gc.GpHover) usize {
 /// The pointer a hit asks for: its `cursor`'s on the content and on a
 /// resizer (since 2.18), the arrow over a scroll bar.
 fn pointerOf(hit: html.Hit) u32 {
-    return if (hit.part == html.HTMLHP_CONTENT or hit.part == html.HTMLHP_RESIZER) pointerFor(hit.cursor) else wn.POINTERTYPE_NORMAL;
+    return if (onContent(hit.part) or hit.part == html.HTMLHP_RESIZER) pointerFor(hit.cursor) else wn.POINTERTYPE_NORMAL;
+}
+
+/// Whether `part` is the page's content: a scroll marker or button is
+/// (`HPA_ScrollParts`, html.library 1.78), pressed as a link or a
+/// button is.
+fn onContent(part: u32) bool {
+    return part == html.HTMLHP_CONTENT or (part >= html.HTMLHP_SCROLL_MARKER and part <= html.HTMLHP_SCROLL_BUTTON_BLOCK_END);
 }
 
 /// The pointer at (`x`, `y`) in the page kept for `GM_HOVER`'s answer,
@@ -3286,7 +3317,7 @@ fn pressOn(base: *Base, o: *Object, own: *Data, info: *classusr.GadgetInfo, hit:
         own.mode = .resize;
         return gc.GMR_MEACTIVE;
     }
-    if (hit.part != html.HTMLHP_CONTENT) {
+    if (!onContent(hit.part)) {
         const answer = pressBar(base, o, own, info, hit, x, y);
         if (answer == gc.GMR_MEACTIVE) own.mode = if (hit.part == html.HTMLHP_THUMB_V or hit.part == html.HTMLHP_THUMB_H) .thumb else .repeat;
         return answer;

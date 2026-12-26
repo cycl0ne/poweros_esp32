@@ -20,6 +20,7 @@ const top_mod = @import("page/top.zig");
 const animate = @import("page/animate.zig");
 const media_mod = @import("page/media.zig");
 const scroll_boxes = @import("page/scroll_boxes.zig");
+const visited_mod = @import("page/visited.zig");
 const flat = @import("flat.zig");
 
 const Node = tree.Node;
@@ -386,6 +387,10 @@ pub const Describer = struct {
     /// were read (`CSSA_Tree`): a host is described with its tree's
     /// number. None, and no element hosts one the cascade knows.
     trees: ?*const Trees = null,
+    /// Which of the page's links were visited (`page/visited.zig`,
+    /// since 1.78): a link of them `css.ElementState.visited`. None, and
+    /// none was.
+    visited: ?*visited_mod.Visited = null,
     /// Room for a field's value as its states are found.
     scratch: List(u8) = .{},
     bytes: List(u8) = .{},
@@ -427,6 +432,9 @@ pub const Describer = struct {
         }
         if (d.scroll_marks) |marks| if (marks.count > 0) {
             if (marks.get(node)) |m| state.target_current = m.link and m.current;
+        };
+        if (state.link) if (d.visited) |v| {
+            state.visited = try v.of(d.memory, node);
         };
         return state;
     }

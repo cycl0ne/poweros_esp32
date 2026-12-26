@@ -879,6 +879,13 @@ fn columnWidth(f: *Flex, it: *Item) Error!i32 {
     const l = f.l;
     const c = it.box;
     if (definiteStretch(f, it)) |w| return w;
+    // `width: stretch` in lines that wrap: as wide as the container
+    // before its line is settled, its line then stretching it further
+    // (csswg-drafts issue 11784, as Chrome 159; css-sizing's
+    // stretch/flex-line-003, -004; since 1.78 as its content asked).
+    if (it.cross_stretch and !f.measuring) {
+        if (shared(f, f.width)) |room| return it.clampCross(@max(0, room -| it.margin_cross[0] -| it.margin_cross[1] -| it.bp_cross));
+    }
     if (c.flags.replaced) return replaced(f, it)[0];
     if (f.measuring) return @max(0, (try flow.contributionOf(l, c)).max -| (if (c.flags.anonymous) 0 else flow.marginsOf(l, c.style)) -| it.bp_cross);
     // A balanced column's lines share its width out between them, its

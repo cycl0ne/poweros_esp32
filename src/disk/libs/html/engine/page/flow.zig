@@ -1120,7 +1120,12 @@ fn resolveWidth(l: *Layout, box: *Box, cb: Containing) Error!void {
     var width = specified(l, box, st.box.width, basis, bp, sizes, avail);
     // `stretch`: its margin box as wide as its containing block, where
     // it would shrink to fit too (CSS Sizing 4's 6.1).
-    if (st.box.width.kind == .stretch and cb.shrink) width = @max(0, cb.width -| (if (start_auto) 0 else box.margin[left]) -| (if (end_auto) 0 else box.margin[right]) -| bp);
+    // An orthogonal flow's margins there counted nothing where they
+    // would adjoin its parent's, as its height's (`stretchedHeight`).
+    if (st.box.width.kind == .stretch and cb.shrink) {
+        const ignore = crossingIgnores(l, box);
+        width = @max(0, cb.width -| (if (start_auto or ignore[0]) 0 else box.margin[left]) -| (if (end_auto or ignore[1]) 0 else box.margin[right]) -| bp);
+    }
     const justify = justifyOf(box, cb);
     const stretches = if (justify) |j| j.kind == .stretch else false;
     // `auto`, and a height it is given: as wide as its ratio makes that
@@ -3586,6 +3591,17 @@ fn reachUntransformed(scroller: Reach, box: *const Box, x: i32, y: i32, reach: *
     reachInside(scroller, box, x, y, reach);
 }
 
+/// How much of an inline box's part `f` on a line is white space that
+/// hangs: none of it reaches, as in Chrome (since 1.78).
+fn hungIn(on: []const box_mod.Fragment, f: box_mod.Fragment) i32 {
+    if (f.kind == .text) return 0;
+    var hung: i32 = 0;
+    for (on) |h| {
+        if (h.hangs and h.x >= f.x and h.x +| h.width <= f.x +| f.width) hung +|= h.width;
+    }
+    return hung;
+}
+
 /// The right and bottom edges of a box's lines and children, as they
 /// are laid out - not a fieldset's rendered legend where the fieldset
 /// scrolls, which is out of the anonymous box it scrolls below it, as
@@ -3595,9 +3611,10 @@ fn reachInside(scroller: Reach, box: *const Box, x: i32, y: i32, reach: *[2]i32)
         const cx = x +| box.border[left] +| box.padding[left];
         const cy = y +| box.border[top] +| box.padding[top];
         for (ls.lines) |ln| {
-            for (ls.fragments[ln.first..][0..ln.count]) |f| {
+            const on = ls.fragments[ln.first..][0..ln.count];
+            for (on) |f| {
                 if (f.kind == .out or f.hangs) continue;
-                reach[0] = @max(reach[0], cx +| f.x +| f.width);
+                reach[0] = @max(reach[0], cx +| f.x +| f.width -| hungIn(on, f));
                 reach[1] = @max(reach[1], cy +| ln.top +| ln.height);
             }
         }
@@ -4413,11 +4430,17 @@ fn besideFloats(l: *Layout, c: *Box, inner: Containing, est_in: i32) Error!Besid
             (r.left <= inner.bfc_x or from >= r.left) and
             (r.right >= inner.bfc_x +| inner.width or from +| c.width <= r.right);
         if (fits) return .{ .y = est, .room = cb.room };
-        if (h > high and (r.left != band.left or r.right != band.right) and (c.width <= r.width() or c.style.box.width.kind == .auto)) {
+        const fills = switch (c.style.box.width.kind) {
+            .auto, .stretch => true,
+            else => c.style.box.min_width.kind == .stretch or c.style.box.max_width.kind == .stretch,
+        };
+        if (h > high and (r.left != band.left or r.right != band.right) and (c.width <= r.width() or fills)) {
             // Higher than the band it was laid out for, and less room
             // across that: in that - one as wide as its room is, too, as
             // Chrome 159 narrows it to the room a float lower down leaves
-            // (zero-width-floats-positioning; since html.library 1.77).
+            // (zero-width-floats-positioning; since html.library 1.77),
+            // and one whose width `stretch` fills it (css-sizing's
+            // stretch/bfc-next-to-float-2; since 1.78 moved down).
             high = h;
             continue;
         }
@@ -5081,13 +5104,36 @@ fn stretchedHeight(box: *const Box, cb: Containing) ?i32 {
         if (!p.flags.anonymous) break;
     }
     if (up) |p| {
-        if (!p.flags.flow_root and p.kind == .block) {
+        // Not an orthogonal flow's: its height is along its parent's
+        // lines, where margins never adjoin (css-sizing's
+        // stretch/block-height-007; since 1.78 as a block's).
+        if (!p.flags.flow_root and p.kind == .block and p.frame == box.frame) {
             ignore = .{ p.border[top] == 0 and p.padding[top] == 0, p.border[bottom] == 0 and p.padding[bottom] == 0 };
         }
     }
     const bp = borderPadding(box, top, bottom);
     const outer = room -| (if (ignore[0]) 0 else box.margin[top]) -| (if (ignore[1]) 0 else box.margin[bottom]);
     return @max(bp, outer) -| bp;
+}
+
+/// Whether an orthogonal flow's margins at the start and the end of its
+/// lines, its parent's block's, are counted nothing for its `width:
+/// stretch` - as a block's are for `height: stretch` (`stretchedHeight`,
+/// Blink's `IgnoreMarginsForStretch`), its parent no formatting context
+/// of its own with no border nor padding at that edge (css-sizing's
+/// stretch/block-height-007; since html.library 1.78 counted always).
+fn crossingIgnores(l: *const Layout, box: *const Box) [2]bool {
+    const outer = frame_mod.outerOf(l, box);
+    if (box.frame == outer) return .{ false, false };
+    var up = box.parent;
+    while (up) |p| : (up = p.parent) {
+        if (!p.flags.anonymous) break;
+    }
+    const p = up orelse return .{ false, false };
+    if (p.flags.flow_root or p.kind != .block) return .{ false, false };
+    const b = frame_mod.turned(i32, frame_mod.physical(i32, p.border, outer), box.frame);
+    const pd = frame_mod.turned(i32, frame_mod.physical(i32, p.padding, outer), box.frame);
+    return .{ b[left] == 0 and pd[left] == 0, b[right] == 0 and pd[right] == 0 };
 }
 
 /// Whether a box is the root or the body of a page in quirks mode, which
@@ -5233,6 +5279,15 @@ fn contributionWithin(l: *Layout, box: *Box) Error!Sizes {
     if (box.flags.replaced and isPercentage(st.box.max_width)) s.min = 0;
     const least: ?i32 = if (st.box.min_width.kind == .length_percentage and st.box.min_width.value.kind == .length) blk: {
         var v = seam.fromPx(st.box.min_width.value.px);
+        if (st.box.box_sizing == .border_box) v = @max(0, v -| bp_inner);
+        break :blk v;
+    } else if (st.box.min_width.kind == .length_percentage) blk: {
+        // Its percentages of nothing, `calc(160px + 0%)` 160 - as Chrome
+        // 159 has a least width's contribution, a replaced box's too (an
+        // image's, a canvas's) (css-sizing's intrinsic-percent-non-
+        // replaced-001, -004; since html.library 1.78 none with a
+        // percentage).
+        var v = l.length(st.box.min_width.value, 0);
         if (st.box.box_sizing == .border_box) v = @max(0, v -| bp_inner);
         break :blk v;
     } else if (needsSizes(st.box.min_width)) specified(l, box, st.box.min_width, null, bp_inner, keyed, keyed.?.max +| bp_inner) else null;

@@ -112,6 +112,14 @@ pub const MatchContext = struct {
     /// matches only without one, styling the cue's root. Null for none:
     /// `::cue()` matches nothing.
     cue: ?Target = null,
+    /// The visited pass (1.48): a link with `ElementState.visited`, the
+    /// element itself or one it is in, matches `:visited` and not
+    /// `:link`, as Blink's visited link match has it - but not past
+    /// another link nor past a sibling combinator on the selector's
+    /// right, `:is()` and `:not()` taking the state their compound has
+    /// (`Matcher.from`). Otherwise `:visited` matches nothing and
+    /// `:link` every link.
+    visited: bool = false,
 };
 
 /// Whether one of the list's selectors matches the element at `place`
@@ -193,27 +201,41 @@ const Matcher = struct {
         var far: ?Try = null;
         var i = first;
         var place = first_place;
+        // The visited pass (1.48) given up from compound `i` on to the
+        // left, as Blink's `is_inside_visited_link` is cleared: past a
+        // link, or past a combinator other than a descendant's or a
+        // child's. There `:visited` matches nothing and `:link` every
+        // link, as in the unvisited pass - `unvisited`'s context.
+        var off = false;
+        var unvisited = m.*;
+        unvisited.context.visited = false;
         next: while (true) {
             // What compound `i` at `place` comes to, before the tries on
             // its right have their say.
             var result: Result = .failed_here;
-            if (m.compound(&compounds[i], place, i + 1 == compounds.len)) {
+            const by: *const Matcher = if (off) &unvisited else m;
+            if (by.compound(&compounds[i], place, i + 1 == compounds.len)) {
                 if (i == 0) {
                     const to = anchor orelse return .matched;
                     if (related(m.tree, place, to, c.leading)) return .matched;
                 } else {
                     const combinator = compounds[i].combinator;
                     if (step(m.tree, place, combinator)) |candidate| {
+                        const left_off = off or (m.context.visited and (place.element(m.tree).state.link or switch (combinator) {
+                            .descendant, .child, .none => false,
+                            .next_sibling, .later_sibling => true,
+                        }));
                         switch (combinator) {
                             .descendant, .none => {
-                                far = .{ .compound = i, .candidate = candidate };
+                                far = .{ .compound = i, .candidate = candidate, .off = left_off };
                                 near = far;
                             },
-                            .later_sibling => near = .{ .compound = i, .candidate = candidate },
+                            .later_sibling => near = .{ .compound = i, .candidate = candidate, .off = left_off },
                             .child, .next_sibling => {},
                         }
                         i -= 1;
                         place = candidate;
+                        off = left_off;
                         continue;
                     }
                     result = switch (combinator) {
@@ -235,6 +257,7 @@ const Matcher = struct {
                             at.candidate = candidate;
                             i = j - 1;
                             place = candidate;
+                            off = at.off;
                             continue :next;
                         }
                         result = .failed_siblings;
@@ -246,6 +269,7 @@ const Matcher = struct {
                         near = far;
                         i = j - 1;
                         place = candidate;
+                        off = at.off;
                         continue :next;
                     },
                 }
@@ -255,8 +279,9 @@ const Matcher = struct {
     }
 
     /// A try over the elements compound `compound`'s combinator reaches,
-    /// for the compound on its left: the one it is at.
-    const Try = struct { compound: u32, candidate: Place };
+    /// for the compound on its left: the one it is at, and whether the
+    /// visited pass is given up there (`off` in `from`).
+    const Try = struct { compound: u32, candidate: Place, off: bool = false };
 
     /// Every way the selector matches with `place` as compound `i`'s
     /// element: the leftmost compound's element of each handed to
@@ -480,8 +505,9 @@ const Matcher = struct {
                 if (std.mem.eql(u8, which, "rtl")) break :dir e.direction == .rtl;
                 break :dir false;
             },
-            .link, .any_link, .webkit_any_link => state.link,
-            .visited => false,
+            .link => state.link and !(m.context.visited and state.visited),
+            .any_link, .webkit_any_link => state.link,
+            .visited => m.context.visited and state.link and state.visited,
             .target => state.target,
             .target_within => state.target_within,
             .hover => state.hover,

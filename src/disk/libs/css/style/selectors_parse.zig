@@ -465,6 +465,19 @@ const Parser = struct {
                                 spec = add(spec, read.specificity);
                                 continue;
                             }
+                            if ((element == .before or element == .after) and pe.element == .marker and p.open_simples.items()[p.open_simples.len - 1] == .pseudo_element) {
+                                // `::before::marker` and `::after::marker`
+                                // (1.48): one pseudo-element, of both's
+                                // specificity, as `StylePseudo` asks for it;
+                                // with a pseudo-class between, still two,
+                                // which match nothing.
+                                const nested: PseudoElement = if (element == .before) .before_marker else .after_marker;
+                                const last = &p.open_simples.items()[p.open_simples.len - 1];
+                                element = nested;
+                                last.pseudo_element.element = nested;
+                                spec = add(spec, read.specificity);
+                                continue;
+                            }
                             element = pe.element;
                         },
                         .pseudo_class => |pc| {
@@ -890,7 +903,9 @@ const Parser = struct {
 
     /// The hashes the subject's ancestors must have: from the compounds
     /// a descendant or child combinator puts above it, nearest first -
-    /// ids, then classes, then names.
+    /// ids, then classes, then names. Not one a sibling combinator puts
+    /// beside an ancestor (`.q` of `.q + div span`): that is no
+    /// ancestor, as Blink's descendant hashes skip it.
     fn ancestorHashes(p: *const Parser, span: Span) [4]u32 {
         var hashes: [4]u32 = .{ 0, 0, 0, 0 };
         var n: usize = 0;
@@ -899,9 +914,10 @@ const Parser = struct {
         var i = compounds.len;
         while (i > 1 and n < hashes.len) {
             const link = compounds[i - 1].combinator;
-            if (link == .descendant or link == .child) ancestor = true;
+            const up = link == .descendant or link == .child;
+            if (up) ancestor = true;
             i -= 1;
-            if (!ancestor) continue;
+            if (!ancestor or !up) continue;
             const simples = p.simples.items()[compounds[i - 1].simples.first..][0..compounds[i - 1].simples.count];
             for (0..3) |round| {
                 for (simples) |simple| {

@@ -972,7 +972,7 @@ fn breakOne(c: *Content, units: *List(Unit), start: u32, available: i32, line_in
             // text lets it break.
             const b = try wordBreakOf(c, units.items()[0 .. i + 1], start, line_indent, available) orelse continue;
             if (b.at < units.items()[b.unit].end) try splitUnit(c, units, b);
-            return .{ .end = b.unit + 1 };
+            return .{ .end = line_breaking.pastClosing(c, units.items(), b.unit + 1) };
         }
     }
     return .{ .end = @intCast(units.len) };
@@ -1664,7 +1664,7 @@ pub fn placeMarker(l: *Layout, item: *Box) Error!void {
     // A symbol as long as Blink makes it (`symbolWidth`, since 1.71), not
     // its character's advance.
     const shape = symbolOf(marker);
-    const w = if (shape) |s| symbolWidth(s, face) else if (column) |o| l.fonts.columnLength(face.font, run.text, spacing, o, false) else widthInLevels(l, face.font, run.text, spacing, marker.style.text.direction == .rtl);
+    const w = if (shape) |s| symbolWidth(s, face) else markerWidth(l, marker.style, face, run.text, spacing, column);
     const sides: [2]i32 = if (column) |o| o.sides(&face.metrics) else .{ face.metrics.ascent, face.metrics.descent };
     const a = face.metrics.ascent;
     // Blink sets a bullet ⌊2/3 ascent⌋ + 8 pixels before the text, a
@@ -1681,6 +1681,45 @@ pub fn placeMarker(l: *Layout, item: *Box) Error!void {
     const baseline = item.first_baseline orelse (item.border[top] + item.padding[top] + before);
     marker.y = baseline - before;
     marker.first_baseline = before;
+}
+
+/// The tabs of an outside marker's text: a line of its own, as Blink
+/// lays the marker out - `tab-size` spaces of its own font, from its
+/// start (since 1.78).
+pub fn markerTab(l: *Layout, style: *const css.Style, face: *const box_mod.Face) Tab {
+    const ts = style.text.tab_size;
+    const size = if (ts.is_length) seam.fromPx(ts.value) else blk: {
+        const spacing = spacingOf(l, style);
+        const space = face.metrics.space + spacing.letter + spacing.word;
+        break :blk seam.fromPx(ts.value * @as(f32, @floatFromInt(space)) / @as(f32, @floatFromInt(seam.unit)));
+    };
+    const m = face.metrics;
+    const zero = if (m.zero > 0) m.zero else m.space;
+    return .{ .size = size, .min = @divTrunc(zero, 2), .hangs = false };
+}
+
+/// How wide an outside marker's text across is - how long down a
+/// column set as `column` says -: its pieces between tabs as the
+/// bidirectional algorithm reads them (`widthInLevels`), each tab to
+/// its stop (`markerTab`, since 1.78).
+pub fn markerWidth(l: *Layout, style: *const css.Style, face: *const box_mod.Face, text: []const u8, spacing: seam.Spacing, column: ?seam.Orientation) i32 {
+    if (mem.indexOfScalar(u8, text, '\t') == null) return markerPiece(l, style, face, text, spacing, column);
+    const tab = markerTab(l, style, face);
+    var total: i32 = 0;
+    var it = mem.splitScalar(u8, text, '\t');
+    var first = true;
+    while (it.next()) |piece| {
+        if (!first) total +|= tab.width(total);
+        first = false;
+        if (piece.len > 0) total +|= markerPiece(l, style, face, piece, spacing, column);
+    }
+    return total;
+}
+
+/// How long a piece of a marker's text is (`markerWidth`).
+pub fn markerPiece(l: *Layout, style: *const css.Style, face: *const box_mod.Face, piece: []const u8, spacing: seam.Spacing, column: ?seam.Orientation) i32 {
+    if (column) |o| return l.fonts.columnLength(face.font, piece, spacing, o, false);
+    return widthInLevels(l, face.font, piece, spacing, style.text.direction == .rtl);
 }
 
 /// The string `block`'s `text-overflow` may end its lines with - its own,

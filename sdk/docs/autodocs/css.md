@@ -3393,7 +3393,8 @@ fn StylePseudo(cb: *CSSBase, cascade: *css.Cascade, pseudo: u32) ?*const css.Sty
   `CSSPE_SPELLING_ERROR`, `CSSPE_GRAMMAR_ERROR`, (since 1.31)
   `CSSPE_CUE` or (since 1.47) `CSSPE_PICKER_SELECT`,
   `CSSPE_PICKER_ICON`, `CSSPE_CHECKMARK`, `CSSPE_PERMISSION_ICON`
-  and the scroll markers' and buttons' numbers.
+  and the scroll markers' and buttons' numbers, or (since 1.48)
+  `CSSPE_BEFORE_MARKER`, `CSSPE_AFTER_MARKER`.
 
 **RESULT**
 
@@ -3430,6 +3431,21 @@ are laid out in a box of the element's own in Chrome, which
 `StyleOver` styles them over. Since 1.33 with the rules of the sheets
 `AttachCueSheets` attached to them, where a style attribute's
 declarations stand.
+
+Since 1.48 `CSSPE_BEFORE_MARKER` and `CSSPE_AFTER_MARKER` style the
+marker of the element's `::before` or `::after` where that is a list
+item: the rules that end in `::before::marker` or `::after::marker`,
+over the `::before`'s or `::after`'s style as the parent's - null
+where that has none -, as Chrome 159 styles them; `::marker` alone,
+and `::before` or `::after` alone, do not reach them. They take what
+a `::marker` takes.
+
+Since 1.48 too, an element in a link the program says was visited
+(`ElementState.visited`) - the link or one in it - is styled twice:
+as unvisited, `:link` rules matching and `:visited` none, then as
+visited, the other way round; it takes the second's colours, each
+with its alpha from the first, and the rest from the first
+(`ElementState.visited`). A pseudo-element of it inherits them.
 
 Since 1.15 its `@container` conditions and `cq` units ask the
 containers from its element on: the element may be its

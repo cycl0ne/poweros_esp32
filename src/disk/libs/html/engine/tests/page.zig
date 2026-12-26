@@ -1420,10 +1420,12 @@ test "::first-line: the first formatted line in its styles, the rest in the boxe
     try testing.expectEqual(red_argb, colourOfText(i, " yy"));
     const inline_block = innerOf(&laid, 8);
     try testing.expectEqual(black_argb, colourOfText(inline_block.lines.?, "xx"));
-    // An empty block makes no line: the text after it has the first.
+    // A first block that makes no line ends the first formatted line
+    // all the same (CSS Pseudo 4 2.2, as Chrome 159 holds it): none
+    // for the text after it.
     var n_box = innerOf(&laid, 9);
     n_box = n_box.next.?;
-    try testing.expectEqual(red_argb, colourOfText(n_box.lines.?, "aaa"));
+    try testing.expectEqual(black_argb, colourOfText(n_box.lines.?, "aaa"));
     try testing.expectEqual(black_argb, colourOfText(n_box.next.?.lines.?, "bbb"));
 }
 

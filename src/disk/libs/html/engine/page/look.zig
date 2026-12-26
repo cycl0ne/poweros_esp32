@@ -309,11 +309,21 @@ pub const standard =
     \\:is(dir, menu, ol, ul) :is(dir, menu, ol, ul) :is(dir, menu, ul) {
     \\  list-style-type: square;
     \\}
-    \\/* CSS Lists 3, 3.1: every user agent's rule for the markers. */
+    \\/* CSS Lists 3, 3.1: every user agent's rule for the markers -
+    \\   an outside one's white-space set apart (build.zig's
+    \\   outsideSpaces), as Chrome 159 has it (since 1.78). */
     \\::marker {
     \\  unicode-bidi: isolate;
     \\  font-variant-numeric: tabular-nums;
-    \\  white-space: pre;
+    \\  text-transform: none;
+    \\}
+    \\/* The same for the markers of a ::before and an ::after (css.library
+    \\   1.48's ::before::marker), which Chrome 159 gives them though
+    \\   ::marker alone does not reach them; a rule of its own, which an
+    \\   older css.library drops alone (since 1.78). */
+    \\::before::marker, ::after::marker {
+    \\  unicode-bidi: isolate;
+    \\  font-variant-numeric: tabular-nums;
     \\  text-transform: none;
     \\}
     \\

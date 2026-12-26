@@ -1093,9 +1093,6 @@ pub fn fallbackReach(c: *const Content, item: Item, start: u32, end: u32) ?[2]i3
     };
     const own: ?[2]i32 = if (reach[0] == std.math.minInt(i32)) null else reach;
     const text = c.text.items()[@min(start, c.text.len)..@min(end, c.text.len)];
-    for (text) |byte| {
-        if (byte >= 0x80) break;
-    } else return own;
     var lines: [8]seam.Fonts.Line = undefined;
     const n = c.l.fonts.fallbacks(face.font, text, &lines);
     if (n == 0) return own;

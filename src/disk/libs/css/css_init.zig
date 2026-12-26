@@ -475,7 +475,23 @@ pub const LIBRARY_VERSION = 1;
 /// and :active after ::scroll-marker, ::column::scroll-marker and
 /// ::scroll-button(), the part of the selector before the
 /// pseudo-element matching the element's own states.
-pub const LIBRARY_REVISION = 47;
+/// 48: ::before::marker and ::after::marker (CSSPE_BEFORE_MARKER,
+/// CSSPE_AFTER_MARKER) through StylePseudo, inheriting from the
+/// ::before/::after style. ElementState.visited: a visited link
+/// matches :visited and not :link and takes from those rules only the
+/// colour properties, each the visited RGB with the unvisited alpha (a
+/// list of gap-rule colours becomes currentcolor, a visited
+/// transparent background the unvisited one, inherit the parent's
+/// unvisited colour, gradient currentcolor stops the visited colour,
+/// currentcolor kept through the merge so what is inside a link is
+/// drawn in its own colour), custom properties set by :visited rules
+/// ignored; ::before and ::after get their own visited pass; :visited
+/// is given up past a sibling combinator and past a link further left,
+/// where :link matches every link, and :has never sees it, as Blink;
+/// the visited pass shares styles and matches once per element. A
+/// compound beside an ancestor is no longer hashed with the ancestors,
+/// so .q + div .t matches.
+pub const LIBRARY_REVISION = 48;
 const BUILD_DATE = "26.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

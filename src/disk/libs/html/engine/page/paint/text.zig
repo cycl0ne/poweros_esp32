@@ -263,6 +263,7 @@ pub fn markerOf(p: *Painter, item: *const Box, marker: *const Box, x: i32, y: i3
             .text = run.text,
             .baseline = point,
             .column = @intFromEnum(o),
+            .spacing = spacingOf(p.layout, marker.style),
         };
         // A disclosure style's triangle, as across (since 1.71); a
         // disc, a circle or a square drawn as Blink draws it down a
@@ -277,6 +278,26 @@ pub fn markerOf(p: *Painter, item: *const Box, marker: *const Box, x: i32, y: i3
             }
         }
         if (down.text.len == 0) return;
+        // Its tabs to their stops down the column, as across.
+        if (mem.indexOfScalar(u8, run.text, '\t') != null) {
+            const back = (item.frame == .lr_up) != (marker.style.text.direction == .rtl);
+            const tab = line.markerTab(p.layout, marker.style, f);
+            var pen: i32 = 0;
+            var it = mem.splitScalar(u8, run.text, '\t');
+            var first = true;
+            while (it.next()) |piece| {
+                if (!first) pen +|= tab.width(pen);
+                first = false;
+                if (piece.len == 0) continue;
+                var one = down;
+                one.text = piece;
+                one.height = line.markerPiece(p.layout, marker.style, f, piece, down.spacing, o);
+                one.y = if (back) down.y +| down.height -| pen -| one.height else down.y +| pen;
+                try p.addText(marker.style, one);
+                pen +|= one.height;
+            }
+            return;
+        }
         return p.addText(marker.style, down);
     }
     const item_at = Item{
@@ -290,6 +311,9 @@ pub fn markerOf(p: *Painter, item: *const Box, marker: *const Box, x: i32, y: i3
         .font = f.font,
         .text = run.text,
         .baseline = y +| marker.y +| (marker.first_baseline orelse 0),
+        // Its letter and word spacing, as `line.placeMarker` measured
+        // it (since 1.78).
+        .spacing = spacingOf(p.layout, marker.style),
     };
     // A disclosure style's triangle, a disc, a circle or a square
     // drawn as Blink paints a symbol marker, not the font's
@@ -318,6 +342,29 @@ pub fn markerOf(p: *Painter, item: *const Box, marker: *const Box, x: i32, y: i3
             if (rest.text.len > 0) try p.addText(marker.style, rest);
             return;
         }
+    }
+    // Its tabs to their stops (`line.markerTab`, since 1.78): the
+    // pieces between them drawn one after another from its start - its
+    // right where it reads from right to left, as Blink sets a right-
+    // to-left marker's tabs from there.
+    if (mem.indexOfScalar(u8, run.text, '\t') != null) {
+        const rtl = marker.style.text.direction == .rtl;
+        const tab = line.markerTab(p.layout, marker.style, f);
+        var pen: i32 = 0;
+        var it = mem.splitScalar(u8, run.text, '\t');
+        var first = true;
+        while (it.next()) |piece| {
+            if (!first) pen +|= tab.width(pen);
+            first = false;
+            if (piece.len == 0) continue;
+            var one = item_at;
+            one.text = piece;
+            one.width = line.widthInLevels(p.layout, f.font, piece, item_at.spacing, rtl);
+            one.x = if (rtl) item_at.x +| item_at.width -| pen -| one.width else item_at.x +| pen;
+            if (!try p.markerRuns(marker, one)) try p.addText(marker.style, one);
+            pen +|= one.width;
+        }
+        return;
     }
     if (try p.markerRuns(marker, item_at)) return;
     try p.addText(marker.style, item_at);
@@ -384,7 +431,7 @@ pub fn markerRuns(p: *Painter, marker: *const Box, whole: Item) Error!bool {
     for (stretches[0..n]) |st| {
         const piece = text[st.from..st.to];
         const odd = st.level & 1 != 0;
-        const width = p.layout.fonts.widthRead(whole.font.?, piece, .{}, odd);
+        const width = p.layout.fonts.widthRead(whole.font.?, piece, whole.spacing, odd);
         var item = whole;
         item.x = x;
         item.width = width;

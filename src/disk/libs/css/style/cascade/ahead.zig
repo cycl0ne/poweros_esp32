@@ -460,7 +460,7 @@ pub fn keepAnswer(w: *Walk, n: u32, style: ?*const css.Style) bool {
     const values = w.arena.memory();
     var named: u32 = 0;
     for (w.pseudo_matched.items()) |found| named |= Answer.bit(found.pseudo);
-    var got = Answer{ .style = style, .customs = level.customs, .named = named };
+    var got = Answer{ .style = style, .customs = level.customs, .unvisited = level.unvisited, .inheritable = level.inheritable, .named = named };
     if (level.firsts.len > 0) {
         const firsts = values.alloc(Matched, level.firsts.len) orelse return false;
         @memcpy(firsts, level.firsts.items());
@@ -561,6 +561,9 @@ pub const Answer = struct {
     done: u32 = 0,
     style: ?*const css.Style = null,
     customs: *const CustomMap = &cascade_custom.empty_customs,
+    /// Its level's `unvisited` and `inheritable` (1.48).
+    unvisited: ?*const css.Style = null,
+    inheritable: ?*const css.Style = null,
     /// The pseudo-elements its rules name, by code (`1 << code`).
     named: u32 = 0,
     /// Those whose `stylePseudo` is known, by code.
