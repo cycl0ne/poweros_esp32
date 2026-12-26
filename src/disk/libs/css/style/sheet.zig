@@ -709,6 +709,7 @@ const Reader = struct {
             .parent = reading.parent,
             .relative = reading.relative,
             .pseudo_elements = reading.pseudo_elements,
+            .user_agent = r.sheet.origin == .user_agent,
         };
         var list = (try selectors.parse(m, from, range, parse_context)) orelse return null;
         const kept = m.create(selectors.SelectorList) orelse {

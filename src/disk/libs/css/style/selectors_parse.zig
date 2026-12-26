@@ -456,6 +456,15 @@ const Parser = struct {
                         .pseudo_element => |pe| {
                             if (!rules.pseudo_elements or rules.after != null) return null;
                             if (element) |before| if (!selectors.mayFollowElement(before, pe.element)) return null;
+                            if (element == .column and pe.element == .scroll_marker) {
+                                // `::column::scroll-marker` (1.47): one
+                                // pseudo-element, of both's specificity.
+                                element = .column_scroll_marker;
+                                const last = &p.open_simples.items()[p.open_simples.len - 1];
+                                last.pseudo_element.element = .column_scroll_marker;
+                                spec = add(spec, read.specificity);
+                                continue;
+                            }
                             element = pe.element;
                         },
                         .pseudo_class => |pc| {
@@ -613,6 +622,7 @@ const Parser = struct {
                     return .{ .simple = .{ .pseudo_element = selector }, .specificity = selectors.one_type };
                 }
                 if (PseudoClass.lookup(text, false)) |class| {
+                    if (class == .internal_base_select and !p.context.user_agent) return null;
                     if (class == .scope) p.scopes += 1;
                     return .{ .simple = .{ .pseudo_class = .{ .class = class } }, .specificity = selectors.one_class };
                 }
@@ -707,6 +717,43 @@ const Parser = struct {
         switch (which) {
             .part => selector.names = try p.partNames(inside) orelse return null,
             .highlight => selector.names = try p.oneName(inside, false) orelse return null,
+            // `::scroll-button()` (1.47): a logical name its own button,
+            // `*` and a physical name all four's.
+            .scroll_button_block_start => {
+                const at = p.skipSpace(inside.start, inside.end);
+                if (at >= inside.end) return null;
+                if (p.skipSpace(p.next(at), inside.end) < inside.end) return null;
+                const value = p.item(at);
+                if (value.kind == .delim and p.values.text[value.from] == '*') {
+                    selector.button = .any;
+                } else {
+                    if (value.kind != .ident) return null;
+                    const word = p.name(at);
+                    const names = [_]struct { []const u8, PseudoElement, selectors.ScrollButton }{
+                        .{ "block-start", .scroll_button_block_start, .logical },
+                        .{ "inline-start", .scroll_button_inline_start, .logical },
+                        .{ "inline-end", .scroll_button_inline_end, .logical },
+                        .{ "block-end", .scroll_button_block_end, .logical },
+                        .{ "up", .scroll_button_block_start, .up },
+                        .{ "down", .scroll_button_block_start, .down },
+                        .{ "left", .scroll_button_block_start, .left },
+                        .{ "right", .scroll_button_block_start, .right },
+                    };
+                    for (names) |one| {
+                        if (std.ascii.eqlIgnoreCase(word, one[0])) {
+                            selector.element = one[1];
+                            selector.button = one[2];
+                            break;
+                        }
+                    } else return null;
+                }
+            },
+            // `::picker(select)`, the one picker there is (1.47).
+            .picker_select => {
+                const at = p.skipSpace(inside.start, inside.end);
+                if (p.kindAt(at, inside.end) != .ident or !std.ascii.eqlIgnoreCase(p.name(at), "select")) return null;
+                if (p.skipSpace(p.next(at), inside.end) < inside.end) return null;
+            },
             .slotted, .cue => {
                 // `::slotted()` holds no `:has()` in Blink.
                 selector.list = try p.list(inside, .{ .pseudo_elements = false, .compound_only = true, .in_has = which == .slotted }) orelse return null;

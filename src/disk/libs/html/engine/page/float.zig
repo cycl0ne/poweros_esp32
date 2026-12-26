@@ -163,7 +163,9 @@ pub const Context = struct {
     pub fn overlaps(c: *const Context, top: i32, bottom: i32, x0: i32, x1: i32) bool {
         const low = @max(bottom, top + 1);
         for (c.floats.items()) |f| {
-            if (f.meets(top, low) and x0 < f.right and f.left < x1) return true;
+            // One of no width meets nothing across, as Chrome 159 fits a
+            // box beside it (zero-width-floats; since html.library 1.77).
+            if (f.meets(top, low) and f.left < f.right and x0 < f.right and f.left < x1) return true;
         }
         return false;
     }

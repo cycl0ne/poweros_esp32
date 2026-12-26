@@ -26,6 +26,7 @@ const grammar = @import("grammar.zig");
 const values_module = @import("values.zig");
 const calc = @import("calc.zig");
 const anchors = @import("anchors.zig");
+const custom = @import("custom.zig");
 const compile = grammar.compile;
 const Node = grammar.Node;
 
@@ -475,6 +476,9 @@ pub const table = [_]Property{
     long("border-image-repeat", false, "stretch", "[ stretch | repeat | round | space ]{1,2}"),
     long("object-fit", false, "fill", "fill | none | [ contain | cover ] || scale-down"),
     long("object-position", false, "50% 50%", "<position>"),
+    // CSS Images 5's (approved 2026-12-25, since 1.47): the part of a
+    // replaced element's picture it shows.
+    long("object-view-box", false, "none", "none | <basic-shape-rect>"),
     long("image-orientation", true, "from-image", "from-image | none"),
     long("backdrop-filter", false, "none", "none | [ <filter-function> | <url> ]+"),
     long("mask-mode", false, "match-source", "<masking-mode>#"),
@@ -547,6 +551,10 @@ pub const table = [_]Property{
     // written last, as Chrome 159 reads it (1.42).
     long("container-type", false, "normal", "normal | [ [ size | inline-size ] || anchored ]"),
     long("container-name", false, "none", "none | <custom-ident !none !and !not !or>+"),
+    // CSS Overflow 5's scroll markers (approved 2026-12-25, since 1.47),
+    // as Chrome 159 reads them: `tabs` alone is none of its.
+    long("scroll-marker-group", false, "none", "none | [ before | after ] [ links | tabs ]?"),
+    long("scroll-target-group", false, "none", "none | auto"),
     // Columns and breaks (CSS Multi-column Layout 1, CSS Fragmentation
     // 3): row 14 (E51).
     long("column-count", false, "auto", "auto | <integer [1,∞]>"),
@@ -1339,6 +1347,7 @@ const named_table = [_]struct { []const u8, Node }{
     // CSS Shapes 1 and 2's.
     .{ "shape-box", compile("<visual-box> | margin-box") },
     .{ "basic-shape", compile("<inset()> | <rect()> | <xywh()> | <circle()> | <ellipse()> | <polygon()> | <path()> | <shape()>") },
+    .{ "basic-shape-rect", compile("<inset()> | <rect()> | <xywh()>") },
     .{ "inset()", compile("inset( <length-percentage>{1,4} [ round <'border-radius'> ]? )") },
     .{ "rect()", compile("rect( [ <length-percentage> | auto ]{4} [ round <'border-radius'> ]? )") },
     .{ "xywh()", compile("xywh( <length-percentage>{2} <length-percentage [0,∞]>{2} [ round <'border-radius'> ]? )") },
@@ -1741,7 +1750,9 @@ pub fn parseWith(memory: Memory, values: *const syntax.Values, store: *grammar.S
         try eachLonghand(memory, target, out, .{ .wide = wide }, important);
         return true;
     }
-    if (hasSubstitution(values, range)) {
+    // An `attr()` is put in at computed-value time like `var()` (CSS
+    // Values 5, 1.47), but in `content`, which reads it as it is written.
+    if (hasSubstitution(values, range) or (!std.mem.eql(u8, p.name, "content") and custom.hasAttr(values, range))) {
         if (p.alias_of == null and std.mem.eql(u8, p.name, "all")) return false;
         if (!substitutionsValid(values, range)) return false;
         try eachLonghand(memory, target, out, .{ .pending = .{ .start = range.start, .end = range.end, .from = target, .unitless = options.unitless } }, important);

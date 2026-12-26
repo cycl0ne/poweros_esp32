@@ -1098,8 +1098,11 @@ pub fn pictureIn(p: *Painter, box: *const Box, shown: *const pictures_mod.Pictur
     var size = [2]i32{ w, h };
     const as_file = e.image_orientation_none;
     const n = shown.naturalAt(as_file, box.density / box.zoom);
-    const nw = n.width;
-    const nh = n.height;
+    // The part `object-view-box` shows fitted and placed as the whole
+    // picture is without one (since 1.77).
+    const view = if (box.view_box) pictures_mod.viewBox(e.object_view_box, .{ n.width, n.height }, &p.layout.styler) else null;
+    const nw = if (view) |v| v[2] else n.width;
+    const nh = if (view) |v| v[3] else n.height;
     if (nw > 0 and nh > 0) {
         const natural = [2]i32{ nw, nh };
         const sx = @as(f64, @floatFromInt(w)) / @as(f64, @floatFromInt(nw));
@@ -1131,9 +1134,24 @@ pub fn pictureIn(p: *Painter, box: *const Box, shown: *const pictures_mod.Pictur
             .cover_scale_down => if (natural[0] <= cover[0]) natural else cover,
         };
     }
-    const px = cx +| p.layout.length(e.object_position.x, w -| size[0]);
-    const py = cy +| p.layout.length(e.object_position.y, h -| size[1]);
-    const o = box_mod.usedOverflow(st.box.overflow_x, st.box.overflow_y);
+    var px = cx +| p.layout.length(e.object_position.x, w -| size[0]);
+    var py = cy +| p.layout.length(e.object_position.y, h -| size[1]);
+    // The whole picture drawn around its view box, scaled as it is.
+    if (view) |v| {
+        const sx = @as(f64, @floatFromInt(size[0])) / @as(f64, @floatFromInt(v[2]));
+        const sy = @as(f64, @floatFromInt(size[1])) / @as(f64, @floatFromInt(v[3]));
+        px -|= signedScaled(v[0], sx);
+        py -|= signedScaled(v[1], sy);
+        size = .{ scaled(n.width, sx), scaled(n.height, sy) };
+    }
+    // Only an `<img>`, a `<video>`, a `<canvas>` and an `<svg>` let
+    // `overflow` show their picture past their content box; any other
+    // - an image button, an `<object>`, an `<embed>`, an element whose
+    // `content` is a picture - is always cut off at it, as Chrome 159's
+    // replaced elements that do not respect CSS overflow are (since
+    // html.library 1.77).
+    const respects = if (box.node) |node| node.space == tree.NS_SVG or tree.isHtml(node, .img) or tree.isHtml(node, .video) or tree.isHtml(node, .canvas) else false;
+    const o = if (respects) box_mod.usedOverflow(st.box.overflow_x, st.box.overflow_y) else [2]css.Overflow{ .hidden, .hidden };
     const beyond = px < cx or py < cy or px +| size[0] > cx +| w or py +| size[1] > cy +| h;
     // Cut off where it reaches past what `overflow` lets it.
     var clipped = false;
@@ -1188,6 +1206,12 @@ pub fn smoothOf(style: *const css.Style) bool {
         .pixelated, .crisp_edges, .optimizespeed => false,
         else => true,
     };
+}
+
+/// `v`, of either sign, scaled by `scale`, to the nearest 64th.
+fn signedScaled(v: i32, scale: f64) i32 {
+    const most: f64 = std.math.maxInt(i32) / 2;
+    return @intFromFloat(std.math.clamp(@round(@as(f64, @floatFromInt(v)) * scale), -most, most));
 }
 
 /// `side` scaled by `scale`, to the nearest 64th.

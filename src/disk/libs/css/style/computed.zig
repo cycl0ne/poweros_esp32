@@ -90,6 +90,11 @@ pub const Context = struct {
     /// nearest element above that makes boxes (CSS Display 3 §2.5). What
     /// makes a flex container's child a block.
     layout_parent: ?*const css.Style = null,
+    /// A scroll container's marker, group or button (1.47): its box goes
+    /// where the layout puts it - into the group, beside the scroller -,
+    /// not into its element's, so it is no item of its element's flex
+    /// box or grid; the layout blockifies it where its box is one.
+    laid_elsewhere: bool = false,
     /// The root element's font size, line height and measures (`rem`,
     /// `rlh`, `rex` ...); at the root its own are taken.
     root: ?*const css.Style = null,
@@ -703,7 +708,7 @@ pub const Builder = struct {
         const container = b.context.layout_parent orelse b.context.parent;
         const parent_box: ?css.Display = if (container) |p| p.box.display else null;
         const legacy_parent = if (container) |p| p.layout.webkit_box else false;
-        const item = if (parent_box) |d| d.box == .normal and ((d.inside == .flex and !legacy_parent) or d.inside == .grid or d.inside == .math) else false;
+        const item = if (b.context.laid_elsewhere) false else if (parent_box) |d| d.box == .normal and ((d.inside == .flex and !legacy_parent) or d.inside == .grid or d.inside == .math) else false;
         if (absolute or l.float != .none or b.context.parent == null or item) blockify(&b.box.display);
         if (l.justify_items.kind == .legacy and !l.justify_items.legacy) {
             const inherited = if (b.context.parent) |p| p.layout.justify_items else css.Alignment{};
@@ -1365,6 +1370,7 @@ const slot_table = [_]struct { []const u8, Slot }{
     .{ "border-image-repeat", effectsField("border_image", "repeat", effects.borderImageRepeat) },
     .{ "object-fit", field(.effects, "object_fit", effects.objectFit) },
     .{ "object-position", field(.effects, "object_position", effects.objectPosition) },
+    .{ "object-view-box", field(.effects, "object_view_box", effects.objectViewBox) },
     .{ "image-orientation", field(.effects, "image_orientation_none", effects.imageOrientation) },
     .{ "backdrop-filter", fields(.effects, "backdrop_filter_count", "backdrop_filters", effects.backdropFilter) },
     .{ "mask-mode", fields(.effects, "mask_mode_count", "mask_modes", keywordListIn(.effects, css.MaskMode, "mask_mode_count", "mask_modes", .match_source)) },
@@ -1439,6 +1445,8 @@ const slot_table = [_]struct { []const u8, Slot }{
     .{ "contain-intrinsic-height", field(.containment, "intrinsic_height", containment.intrinsicInto(1)) },
     .{ "container-type", fieldAnd(.containment, "container_type", .containment, "container_anchored", anchors.containerType) },
     .{ "container-name", fields(.containment, "container_name_count", "container_names", containment.containerName) },
+    .{ "scroll-marker-group", field(.containment, "scroll_marker_group", containment.scrollMarkerGroup) },
+    .{ "scroll-target-group", field(.containment, "scroll_target_group_auto", containment.scrollTargetGroup) },
     // The columns group (1.16).
     .{ "column-count", field(.columns, "count", columns_mod.count) },
     .{ "column-width", fields(.columns, "width_auto", "width", columns_mod.width) },

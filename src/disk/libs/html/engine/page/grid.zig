@@ -3026,7 +3026,7 @@ fn itemWidth(g: *Grid, it: *Item, area_w: i32, area_h: ?i32) Error!i32 {
         } else if (st.box.width.kind == .auto and measure.stretched != null) {
             // Stretched down: the width its ratio makes of that height.
             const h = @max(0, measure.stretched.? -| bp_h);
-            w = flow.throughRatio(c, h, true) orelse return flow.replacedSize(l, c, area_w, area_h, bp, bp_h)[0] +| bp;
+            w = flow.throughRatio(g.l, c, h, true) orelse return flow.replacedSize(l, c, area_w, area_h, bp, bp_h)[0] +| bp;
         } else return flow.replacedSize(l, c, area_w, area_h, bp, bp_h)[0] +| bp;
     } else {
         w = flow.specified(l, c, st.box.width, area_w, bp, sizes, area_w);

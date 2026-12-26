@@ -2299,7 +2299,9 @@ and width of the view, or holds the focus or the target, from then
 on; the page is laid out again until none more comes near. Where it
 was laid out at the same size and only parts came near since
 (`PageStale`), it is laid out again as it was styled, and the view
-kept on what it shows where parts above it grew.
+kept on what it shows where parts above it grew - styled again,
+since 1.77, where a program changed its document since it was
+styled (`SetHTMLAttribute`, `InsertHTMLNode`, `RemoveHTMLNode`).
 
 Since 1.14 an animation on a scroll or view timeline (CSS
 Scroll-driven Animations 1) is shown where it is in its range as the

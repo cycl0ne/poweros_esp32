@@ -77,7 +77,11 @@ pub const State = packed struct(u64) {
     /// (row 21).
     past: bool = false,
     future: bool = false,
-    _: u24 = 0,
+    /// A scroll marker whose target is the one scrolled to
+    /// (`:target-current`, 1.47): the element a marker is asked of while
+    /// its marker is, or a link of a `scroll-target-group: auto`.
+    target_current: bool = false,
+    _: u23 = 0,
 };
 
 pub const Element = struct {
@@ -105,6 +109,11 @@ pub const Element = struct {
     /// Its directionality, as HTML works it out (`:dir()`).
     direction: Direction = .ltr,
     state: State = .{},
+    /// The states of the scroll marker or button asked for while it is
+    /// (`scrollPseudoMatched`, 1.47): what a state after the
+    /// pseudo-element asks - `::scroll-marker:hover` -, `state` staying
+    /// the element's own for what is before it.
+    pseudo_state: State = .{},
     /// `:state()`'s names (a custom element's custom states).
     custom_states: []const []const u8 = &.{},
     /// The document's element (`:root`).
@@ -125,6 +134,12 @@ pub const Element = struct {
     /// walk and reads them in the second. Null on a walk that needs
     /// none.
     marks: ?[*]u32 = null,
+    /// A `<select>` whose own `appearance` computes to `base-select`, or
+    /// an element inside one (1.47): what the system's sheet's
+    /// `:-internal-base-select` matches. The cascade works it out as it
+    /// styles the element - the select's own style twice -, not the
+    /// caller.
+    base_select: bool = false,
 
     pub fn attribute(element: *const Element, name: []const u8, namespace: ?[]const u8) ?*const Attribute {
         for (element.attributes) |*a| {

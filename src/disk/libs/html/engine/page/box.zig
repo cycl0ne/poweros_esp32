@@ -92,8 +92,49 @@ pub const Part = enum(u8) {
 /// (`::file-selector-button`) and what a `<details>` shows below its
 /// summary (`::details-content`).
 /// `picker`: a select's list, open (`ActivateNode`) - the box of its
-/// options, the library's own as a browser's is.
-pub const Pseudo = enum(u8) { none, before, after, marker, alt, first_letter, value, placeholder, file_selector_button, details_content, backdrop, picker };
+/// options, the library's own as a browser's is. Since 1.77 a select of
+/// `appearance: base-select`'s `::picker(select)` (`picker_select`),
+/// `::picker-icon` and its options' `::checkmark`, and a permission
+/// element's `::permission-icon`; a scroll container's
+/// `::scroll-marker-group` and `::scroll-button()`s, an element's
+/// `::scroll-marker` and a multi-column scroll container's
+/// `::column::scroll-marker`s (`scroll_boxes.zig`).
+pub const Pseudo = enum(u8) {
+    none,
+    before,
+    after,
+    marker,
+    alt,
+    first_letter,
+    value,
+    placeholder,
+    file_selector_button,
+    details_content,
+    backdrop,
+    picker,
+    picker_select,
+    picker_icon,
+    checkmark,
+    permission_icon,
+    scroll_marker,
+    scroll_marker_group,
+    scroll_button_block_start,
+    scroll_button_inline_start,
+    scroll_button_inline_end,
+    scroll_button_block_end,
+    column_scroll_marker,
+
+    /// One of a scroll container's four `::scroll-button()`s.
+    pub fn scrollButton(p: Pseudo) bool {
+        return @intFromEnum(p) >= @intFromEnum(Pseudo.scroll_button_block_start) and @intFromEnum(p) <= @intFromEnum(Pseudo.scroll_button_block_end);
+    }
+
+    /// A scroll marker or button: what a press on scrolls its scroller
+    /// (`scroll_boxes.press`).
+    pub fn scrollPressed(p: Pseudo) bool {
+        return p == .scroll_marker or p == .column_scroll_marker or p.scrollButton();
+    }
+};
 
 /// What kind of form control a box is (HTML's §4.10, its rendering
 /// §15.3.10 and §15.5): a line of text (`text`), a text field of lines
@@ -585,6 +626,12 @@ pub const Box = struct {
     /// The pixels of its file to a CSS pixel it is had at (`srcset`'s,
     /// `image-set()`'s): its natural size is its file's divided by it.
     density: f32 = 1,
+    /// Its style's `object-view-box` is not `none`, and its css.library
+    /// keeps it (`page.Options.object_view_box`): a replaced element
+    /// shows that part of its picture, as large as it is natural
+    /// (`pictures.viewBox`, its `calc()`s worked out by the layout's
+    /// styler; since 1.77).
+    view_box: bool = false,
     /// A replaced element's frame: the document an `<iframe>`, an
     /// `<object>`, an `<embed>` or a `<frame>` shows, laid out and
     /// painted as a page of its own in its content box (`nested.zig`,
@@ -717,6 +764,16 @@ pub const Box = struct {
         child.next = null;
         if (parent.last) |l| l.next = child else parent.first = child;
         parent.last = child;
+    }
+
+    /// `child` put in after `after`; at the end where `after` is not
+    /// one of its children.
+    pub fn insertAfter(parent: *Box, child: *Box, after: *Box) void {
+        if (after.parent != parent) return parent.append(child);
+        child.parent = parent;
+        child.next = after.next;
+        after.next = child;
+        if (parent.last == after) parent.last = child;
     }
 
     /// `child` put in before `before`; at the end where `before` is not

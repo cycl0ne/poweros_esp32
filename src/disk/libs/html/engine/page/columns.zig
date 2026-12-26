@@ -2348,11 +2348,12 @@ const Set = struct {
             while (first < all.len and all[first].end +| all[first].slack <= ot) first += 1;
             const mine = all[first..endingBefore(all, first, oto)];
             var col_short: i32 = std.math.maxInt(i32);
-            const at = switch (nextCut(mine, 0, ot, fit -| lift, h, false, &col_short)) {
-                .cut => |x| x.cut,
-                else => break,
-            };
-            short = @min(short, col_short);
+            const next_cut = nextCut(mine, 0, ot, fit -| lift, h, false, &col_short);
+            // What is left overflowing the column, no break after it: to
+            // the next row too where the row may begin it, as below
+            // (inline-skipping-fragmentainer-001; since html.library 1.77).
+            if (next_cut != .cut and !(s.row_soft and !row_violated and fit -| lift > ot +| h)) break;
+            if (next_cut == .cut) short = @min(short, col_short);
             // In a row below the top of the column it is in, what does not
             // fit a column but overflowing it or broken where a break is
             // avoided begins the next row - not after a column of the row
@@ -2380,6 +2381,10 @@ const Set = struct {
                 }
                 row_violated = true;
             }
+            const at = switch (next_cut) {
+                .cut => |x| x.cut,
+                else => break,
+            };
             const c = Cut{ .end = at.end +| lift, .start = at.start +| lift, .from = at.from, .keep = at.keep +| lift, .trims = at.trims };
             if (check_lifted and !fresh) try s.checkLifted(t, to, fit, h, c, spanner, all[first..], lift);
             used = @max(used, @min(h, c.end -| t));

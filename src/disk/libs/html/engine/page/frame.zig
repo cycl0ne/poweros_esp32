@@ -947,9 +947,15 @@ fn scrollBack(b: *Box, s: *box_mod.Scroll, f: Frame) void {
     s.bar_left = f == .rl;
     s.along_x = t.along_y;
     s.along_y = t.along_x;
+    // Its lines running up: what it holds moved down as far as it
+    // reaches up, and scrolled that far (`flow.layoutBlock`, since 1.77).
     s.x = 0;
     s.y = 0;
     s.lead = 0;
+    if (t.lead > 0) {
+        s.y = t.lead;
+        s.lead_down = t.lead;
+    }
     if (f != .rl) return;
     const port = b.scrollport();
     const lead_by = s.width - port[2];

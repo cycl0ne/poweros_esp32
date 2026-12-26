@@ -65,6 +65,9 @@ pub const Pseudo = struct {
     element: PseudoElement,
     /// `::highlight()`'s name, or a view transition's name.
     name: []const u8 = "",
+    /// A scroll button's container's writing mode (`css.WritingMode`)
+    /// and 1 for right to left (1.47), which a physical name maps by.
+    axes: [2]u8 = .{ 0, 0 },
 };
 
 /// An element in a tree of its own: where `::slotted()` and `::part()`
@@ -325,8 +328,30 @@ const Matcher = struct {
                 }
             } else {
                 // What follows a pseudo-element asks about its states,
-                // which are not known here.
-                if (pseudo_seen) return false;
+                // which are not known here; but a scroll marker's and a
+                // scroll button's (1.47), which the caller gives as the
+                // element's while it asks for them (`pseudo_state`).
+                if (pseudo_seen) {
+                    const want = m.context.pseudo orelse return false;
+                    if (one.* != .pseudo_class) return false;
+                    const state = e.pseudo_state;
+                    const holds = switch (one.pseudo_class.class) {
+                        .target_current => state.target_current,
+                        // The marker or button under the pointer, and
+                        // pressed, as Chrome 159 matches them.
+                        .hover => state.hover and want.element.scrollFocusable(),
+                        .active => state.active and want.element.scrollFocusable(),
+                        // A marker or button with the focus (the caller
+                        // gives its own, the element's taken away).
+                        .focus => state.focus and want.element.scrollFocusable(),
+                        .focus_visible => state.focus_visible and want.element.scrollFocusable(),
+                        .disabled => state.disabled and want.element.isScrollButton(),
+                        .enabled => !state.disabled and want.element.isScrollButton(),
+                        else => false,
+                    };
+                    if (!holds) return false;
+                    continue;
+                }
                 if (reached) |to| {
                     const inner = m.inTree(to);
                     if (!inner.simple(one, to.place.element(to.tree), to.place)) return false;
@@ -511,10 +536,21 @@ const Matcher = struct {
             // fills the screen; no scrollbar is styled (1.44).
             .webkit_full_screen_ancestor, .webkit_full_page_media, .webkit_drag => false,
             .horizontal, .vertical, .decrement, .increment, .start, .end, .double_button, .single_button, .no_button, .corner_present, .window_inactive => false,
+            .internal_base_select => e.base_select,
+            // Of a link of a `scroll-target-group: auto` (1.47); a
+            // marker's after its pseudo-element (`compound`).
+            .target_current => state.target_current,
+            .target_before, .target_after => false,
         };
     }
 
     noinline fn pseudoElement(m: *const Matcher, pe: *const PseudoElementSelector, want: Pseudo) bool {
+        // A scroll button by `*` or a physical side (1.47).
+        switch (pe.button) {
+            .logical => {},
+            .any => return want.element.isScrollButton(),
+            else => |side| return want.element.isScrollButton() and side.logicalOf(want.axes[0], want.axes[1] != 0) == want.element,
+        }
         if (pe.element != want.element) return false;
         var names = m.list.names(pe.names);
         switch (pe.element) {
@@ -1070,7 +1106,7 @@ pub fn stateOf(class: selectors.PseudoClass) ?u6 {
         .link, .any_link, .webkit_any_link => "link",
         .webkit_full_screen => "fullscreen",
         .autofill, .webkit_autofill => "autofill",
-        .hover, .active, .focus, .focus_visible, .focus_within, .target, .target_within, .enabled, .disabled, .read_write, .placeholder_shown, .default, .checked, .indeterminate, .valid, .invalid, .in_range, .out_of_range, .required, .optional, .user_valid, .user_invalid, .defined, .modal, .popover_open, .open, .fullscreen, .picture_in_picture, .playing, .paused, .seeking, .buffering, .stalled, .muted, .volume_locked, .past, .future => @tagName(class),
+        .hover, .active, .focus, .focus_visible, .focus_within, .target, .target_within, .enabled, .disabled, .read_write, .placeholder_shown, .default, .checked, .indeterminate, .valid, .invalid, .in_range, .out_of_range, .required, .optional, .user_valid, .user_invalid, .defined, .modal, .popover_open, .open, .fullscreen, .picture_in_picture, .playing, .paused, .seeking, .buffering, .stalled, .muted, .volume_locked, .past, .future, .target_current => @tagName(class),
         else => return null,
     };
     inline for (@typeInfo(element_zig.State).@"struct".fields) |field| {

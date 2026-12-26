@@ -476,11 +476,16 @@ pub fn unitsOf(c: *Content, units: *List(Unit)) Error!void {
                 while (at < item.end) {
                     while (next_break < breaks.len and breaks.items()[next_break] < at) next_break += 1;
                     var u = Unit{ .item = i, .start = at, .trimmed = trimmed };
-                    if (next_break < breaks.len and breaks.items()[next_break] == at and claimed != at) {
+                    // Not before a space after an inline block, which
+                    // hangs at the end of its line - the place is after
+                    // it -, as Chrome 159 breaks (inline-replaced-width-002;
+                    // since html.library 1.77).
+                    const space_hangs = force_next and text[at] == ' ' and item.style.text.white_space_collapse != .break_spaces;
+                    if (next_break < breaks.len and breaks.items()[next_break] == at and claimed != at and !space_hangs) {
                         u.break_before = true;
                         claimed = at;
                     }
-                    if (force_next and claimed != at) {
+                    if (force_next and claimed != at and !space_hangs) {
                         u.break_before = true;
                         claimed = at;
                     }

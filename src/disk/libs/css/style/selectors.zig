@@ -210,6 +210,51 @@ pub const PseudoElementSelector = struct {
     names: Piece = .{},
     /// `::slotted()`'s and `::cue()`'s selectors.
     list: Span = .{},
+    /// `::scroll-button()`'s name (1.47): a logical one stands in
+    /// `element`; `*` and the physical ones are filed for all four.
+    button: ScrollButton = .logical,
+};
+
+/// What `::scroll-button()` names beside its element (1.47): its own
+/// logical button, all four (`*`), or a physical side mapped to one
+/// under the scroll container's writing mode and direction.
+pub const ScrollButton = enum(u8) {
+    logical,
+    any,
+    up,
+    down,
+    left,
+    right,
+
+    /// The logical button a physical side is for a container in
+    /// `writing` (`css.WritingMode`'s number) and `rtl`.
+    pub fn logicalOf(side: ScrollButton, writing: u8, rtl: bool) PseudoElement {
+        // horizontal-tb 0, vertical-rl 1, vertical-lr 2, sideways-rl 3,
+        // sideways-lr 4.
+        const vertical = writing != 0;
+        // Which physical side the block and inline axes start at.
+        const block_start: ScrollButton = if (!vertical) .up else if (writing == 2 or writing == 4) .left else .right;
+        const inline_start: ScrollButton = if (!vertical)
+            (if (rtl) .right else .left)
+        else if (writing == 4)
+            (if (rtl) .up else .down)
+        else
+            (if (rtl) .down else .up);
+        if (side == block_start) return .scroll_button_block_start;
+        if (side == inline_start) return .scroll_button_inline_start;
+        if (side == opposite(block_start)) return .scroll_button_block_end;
+        return .scroll_button_inline_end;
+    }
+
+    fn opposite(side: ScrollButton) ScrollButton {
+        return switch (side) {
+            .up => .down,
+            .down => .up,
+            .left => .right,
+            .right => .left,
+            else => side,
+        };
+    }
 };
 
 /// How a pseudo-class or pseudo-element is written.
@@ -316,9 +361,20 @@ pub const PseudoClass = enum(u8) {
     no_button,
     corner_present,
     window_inactive,
+    // Scroll markers' (1.47): `:target-current` the marker whose target
+    // is scrolled to (`ElementState.target_current`); `:target-before`
+    // and `:target-after` read, never matched.
+    target_current,
+    target_before,
+    target_after,
+    /// `:-internal-base-select` (1.47), which only the system's sheets
+    /// may name: a `<select>` whose own `appearance` computes to
+    /// `base-select`, and what is inside it (`Element.base_select`).
+    internal_base_select,
 
     pub fn name(class: PseudoClass) []const u8 {
         return switch (class) {
+            .internal_base_select => "-internal-base-select",
             .webkit_autofill => "-webkit-autofill",
             .webkit_any => "-webkit-any",
             .webkit_any_link => "-webkit-any-link",
@@ -374,6 +430,23 @@ pub const PseudoElement = enum(u8) {
     spelling_error,
     grammar_error,
     cue,
+    // css.Pseudo's values of 1.47 (scroll markers and buttons, the
+    // base-select picker, the permission icon): named in `unread` until
+    // their selectors are read.
+    scroll_marker,
+    scroll_marker_group,
+    scroll_button_block_start,
+    scroll_button_inline_start,
+    scroll_button_inline_end,
+    scroll_button_block_end,
+    column_scroll_marker,
+    picker_select,
+    picker_icon,
+    checkmark,
+    permission_icon,
+    /// `::column` (1.47): read, never styled alone; `::column::scroll-marker`
+    /// is `column_scroll_marker`.
+    column,
     part,
     slotted,
     highlight,
@@ -390,6 +463,9 @@ pub const PseudoElement = enum(u8) {
 
     pub fn name(element: PseudoElement) []const u8 {
         return switch (element) {
+            .picker_select => "picker",
+            .scroll_button_block_start, .scroll_button_inline_start, .scroll_button_inline_end, .scroll_button_block_end => "scroll-button",
+            .column_scroll_marker => "column::scroll-marker",
             inline else => |e| comptime dashed(@tagName(e)),
         };
     }
@@ -408,7 +484,7 @@ pub const PseudoElement = enum(u8) {
     pub fn form(element: PseudoElement) Form {
         return switch (element) {
             .cue => .either,
-            .part, .slotted, .highlight, .view_transition_group, .view_transition_image_pair, .view_transition_old, .view_transition_new => .function,
+            .part, .slotted, .highlight, .picker_select, .scroll_button_block_start, .scroll_button_inline_start, .scroll_button_inline_end, .scroll_button_block_end, .view_transition_group, .view_transition_image_pair, .view_transition_old, .view_transition_new => .function,
             else => .name,
         };
     }
@@ -428,9 +504,35 @@ pub const PseudoElement = enum(u8) {
         };
     }
 
+    /// The ones no selector names yet (1.47's, until they are read),
+    /// and those not found by a name of their own: the scroll buttons
+    /// but the first (`::scroll-button()` reads its name into it) and
+    /// `::column::scroll-marker`, read as two.
+    fn unread(element: PseudoElement) bool {
+        return switch (element) {
+            .scroll_button_inline_start, .scroll_button_inline_end, .scroll_button_block_end, .column_scroll_marker => true,
+            else => false,
+        };
+    }
+
+    /// A scroll button (1.47).
+    pub fn isScrollButton(element: PseudoElement) bool {
+        return switch (element) {
+            .scroll_button_block_start, .scroll_button_inline_start, .scroll_button_inline_end, .scroll_button_block_end => true,
+            else => false,
+        };
+    }
+
+    /// A scroll marker or button, which takes the focus as an element
+    /// does (1.47).
+    pub fn scrollFocusable(element: PseudoElement) bool {
+        return element.isScrollButton() or element == .scroll_marker or element == .column_scroll_marker;
+    }
+
     pub fn lookup(text: []const u8, function: bool) ?PseudoElement {
         inline for (@typeInfo(PseudoElement).@"enum".fields) |field| {
             const element: PseudoElement = @enumFromInt(field.value);
+            if (comptime unread(element)) continue;
             const allowed = if (function) element.form() != .name else element.form() != .function;
             if (allowed and std.ascii.eqlIgnoreCase(text, comptime element.name())) return element;
         }
@@ -468,6 +570,18 @@ pub fn mayFollow(element: PseudoElement, class: PseudoClass) bool {
         // window's, as Chrome 159 reads them (1.44).
         .webkit_scrollbar => class.scrollbar() or mayFollow(.webkit_custom, class),
         .selection => class == .window_inactive or mayFollow(.webkit_custom, class),
+        // Scroll markers and buttons their own states too (1.47); a
+        // marker group, a column and a picker's parts none (Chrome 159
+        // drops `::scroll-marker-group:focus`).
+        .scroll_marker, .column_scroll_marker => switch (class) {
+            .target_current, .target_before, .target_after => true,
+            else => mayFollow(.webkit_custom, class),
+        },
+        .scroll_button_block_start, .scroll_button_inline_start, .scroll_button_inline_end, .scroll_button_block_end => switch (class) {
+            .disabled, .enabled => true,
+            else => mayFollow(.webkit_custom, class),
+        },
+        .scroll_marker_group, .column => false,
         else => switch (class) {
             .hover, .active, .focus, .focus_visible, .focus_within, .is, .where, .not => true,
             else => false,
@@ -484,9 +598,14 @@ pub fn mayFollowElement(first: PseudoElement, second: PseudoElement) bool {
         .part => !(second == .part or second == .slotted),
         .slotted => switch (second) {
             .before, .after, .marker, .placeholder, .file_selector_button, .details_content => true,
+            // Those of a customizable select and a permission element
+            // (1.47), tree-abiding as Blink has them.
+            .picker_select, .picker_icon, .checkmark, .permission_icon => true,
             else => false,
         },
         .before, .after => second == .marker,
+        // `::column::scroll-marker` (1.47), read into one.
+        .column => second == .scroll_marker,
         else => false,
     };
 }
@@ -607,6 +726,8 @@ pub const ParseContext = struct {
     forgiving: bool = true,
     /// Pseudo-elements may stand in it: not in `@scope`'s start and end.
     pseudo_elements: bool = true,
+    /// A system's sheet's: `:-internal-base-select` may stand in it (1.47).
+    user_agent: bool = false,
 };
 
 pub const Namespaces = struct {
@@ -786,6 +907,9 @@ fn knownWebkit(name: []const u8) bool {
 pub const Subject = struct {
     reach: Reach = .element,
     pseudo: ?PseudoElement = null,
+    /// A scroll button named by `*` or a physical side (1.47): any of
+    /// the four may be the one.
+    any_button: bool = false,
 
     pub const Reach = enum { element, slotted, part };
 };
@@ -801,6 +925,7 @@ pub fn subjectOf(list: *const SelectorList, complex: *const Complex) Subject {
             .part => found.reach = .part,
             else => |pe| if (found.pseudo == null) {
                 found.pseudo = pe;
+                found.any_button = simple.pseudo_element.button != .logical;
             },
         }
     }
@@ -1041,6 +1166,17 @@ fn writePseudoElement(out: *Writer, list: *const SelectorList, pe: *const Pseudo
     switch (pe.element) {
         .slotted, .cue => try writeList(out, list, pe.list),
         .part => try writeNames(out, list, pe.names, " "),
+        .picker_select => try out.writeAll("select"),
+        .scroll_button_block_start, .scroll_button_inline_start, .scroll_button_inline_end, .scroll_button_block_end => try out.writeAll(switch (pe.button) {
+            .any => "*",
+            .logical => switch (pe.element) {
+                .scroll_button_block_start => "block-start",
+                .scroll_button_inline_start => "inline-start",
+                .scroll_button_inline_end => "inline-end",
+                else => "block-end",
+            },
+            inline else => |side| @tagName(side),
+        }),
         else => try writeNames(out, list, pe.names, ""),
     }
     try out.writeByte(')');

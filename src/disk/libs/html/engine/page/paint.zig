@@ -85,6 +85,7 @@ const columns_mod = @import("columns.zig");
 const media_mod = @import("media.zig");
 const cues_mod = @import("cues.zig");
 const controls = @import("controls.zig");
+const permission_mod = @import("permission.zig");
 const svg_space = @import("svg_space.zig");
 const svg_filter = @import("svg_filter.zig");
 const inline_svg = @import("inline_svg.zig");
@@ -1712,6 +1713,8 @@ pub const Painter = struct {
     fn content(p: *Painter, box: *const Box, x: i32, y: i32) Error!void {
         // Its contents skipped (`content-visibility`): none drawn.
         if (box.flags.skipped) return;
+        // A permission element's icon (since 1.77).
+        if (box.pseudo == .permission_icon) return permission_mod.paintIcon(p, box, x, y);
         // A fieldset's rendered legend apart from its content, first, as
         // it comes first in the flow (`apart`).
         if (flow.legendOf(box)) |lg| {

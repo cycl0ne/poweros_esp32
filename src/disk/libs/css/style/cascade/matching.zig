@@ -411,7 +411,7 @@ pub fn shadowAt(w: *Walk, index: usize) ?*Shadow {
 pub fn matchContext(w: *const Walk, scope: ?u32, pseudo: u8, pass: Pass) selectors.MatchContext {
     return .{
         .scope = scope,
-        .pseudo = if (pseudoOf(pseudo)) |p| .{ .element = p } else null,
+        .pseudo = if (pseudoOf(pseudo)) |p| .{ .element = p, .axes = w.button_axes orelse .{ 0, 0 } } else null,
         .registry = if (w.cascade.index.uses_look_ahead) &w.cascade.index.registry else null,
         .slotted = pass.slotted,
         .part = pass.part,
@@ -675,34 +675,49 @@ pub fn matchList(w: *Walk, numbers: []const u32, t: *const element.Tree, place: 
             } else if (!pass.base) continue;
         }
         const rule = &occurrence.sheet.rules.items()[entry.rule];
-        var proximity: u32 = std.math.maxInt(u32);
-        if (rule.scope != none) {
-            proximity = try w.scopeProximity(occurrence, rule.scope, rule.selectors, entry.complex, entry.pseudo, t, place, pass) orelse continue;
-        } else if (!selectors.matchesSelector(rule.selectors, entry.complex, t, place, w.matchContext(null, entry.pseudo, pass))) continue;
-        const found = Matched{ .occurrence = entry.occurrence, .rule = entry.rule, .specificity = entry.specificity, .proximity = proximity, .pseudo = entry.pseudo, .container = entry.container, .starting = entry.starting, .context = pass.context };
-        if (entry.pseudo == 0) {
-            const global = occurrence.first_rule + entry.rule;
-            if (w.stamps.items()[global] == w.stamp) {
-                // Matched before by another selector of the rule.
-                for (w.matched.items()) |*earlier| if (earlier.occurrence == found.occurrence and earlier.rule == found.rule) {
+        // `::scroll-button(*)` and a physical one asked as each button
+        // (1.47).
+        const buttons = [_]u8{ button_codes[0], button_codes[1], button_codes[2], button_codes[3] };
+        const own = [_]u8{entry.pseudo};
+        const codes: []const u8 = if (entry.any_button) &buttons else &own;
+        for (codes) |code| {
+            var proximity: u32 = std.math.maxInt(u32);
+            if (rule.scope != none) {
+                proximity = try w.scopeProximity(occurrence, rule.scope, rule.selectors, entry.complex, code, t, place, pass) orelse continue;
+            } else if (!selectors.matchesSelector(rule.selectors, entry.complex, t, place, w.matchContext(null, code, pass))) continue;
+            const found = Matched{ .occurrence = entry.occurrence, .rule = entry.rule, .specificity = entry.specificity, .proximity = proximity, .pseudo = code, .container = entry.container, .starting = entry.starting, .context = pass.context };
+            if (code == 0) {
+                const global = occurrence.first_rule + entry.rule;
+                if (w.stamps.items()[global] == w.stamp) {
+                    // Matched before by another selector of the rule.
+                    for (w.matched.items()) |*earlier| if (earlier.occurrence == found.occurrence and earlier.rule == found.rule) {
+                        earlier.specificity = @max(earlier.specificity, found.specificity);
+                        earlier.proximity = @min(earlier.proximity, found.proximity);
+                    };
+                    continue;
+                }
+                w.stamps.items()[global] = w.stamp;
+                if (!w.matched.append(m, found)) return error.OutOfMemory;
+            } else {
+                var merged = false;
+                for (w.pseudo_matched.items()) |*earlier| if (earlier.occurrence == found.occurrence and earlier.rule == found.rule and earlier.pseudo == found.pseudo) {
                     earlier.specificity = @max(earlier.specificity, found.specificity);
                     earlier.proximity = @min(earlier.proximity, found.proximity);
+                    merged = true;
                 };
-                continue;
+                if (!merged and !w.pseudo_matched.append(m, found)) return error.OutOfMemory;
             }
-            w.stamps.items()[global] = w.stamp;
-            if (!w.matched.append(m, found)) return error.OutOfMemory;
-        } else {
-            var merged = false;
-            for (w.pseudo_matched.items()) |*earlier| if (earlier.occurrence == found.occurrence and earlier.rule == found.rule and earlier.pseudo == found.pseudo) {
-                earlier.specificity = @max(earlier.specificity, found.specificity);
-                earlier.proximity = @min(earlier.proximity, found.proximity);
-                merged = true;
-            };
-            if (!merged and !w.pseudo_matched.append(m, found)) return error.OutOfMemory;
         }
     }
 }
+
+/// The four scroll buttons' codes (1.47), in `css.Pseudo`'s order.
+const button_codes = [4]u8{
+    @intFromEnum(css.Pseudo.scroll_button_block_start) + 1,
+    @intFromEnum(css.Pseudo.scroll_button_inline_start) + 1,
+    @intFromEnum(css.Pseudo.scroll_button_inline_end) + 1,
+    @intFromEnum(css.Pseudo.scroll_button_block_end) + 1,
+};
 
 /// How near the root of a scope the rule's selector matches the
 /// element from, in generations: the nearest root it is in the scope

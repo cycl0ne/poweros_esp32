@@ -117,6 +117,8 @@ const sources = @import("sources.zig");
 const walk = @import("../walk.zig");
 const seam = @import("seam.zig");
 const box_mod = @import("box.zig");
+const scroll_boxes = @import("scroll_boxes.zig");
+const permission_mod = @import("permission.zig");
 const frame_mod = @import("frame.zig");
 const position_mod = @import("position.zig");
 const hints_mod = @import("hints.zig");
@@ -243,7 +245,31 @@ const Open = struct {
     own_letter: bool = false,
     /// A block container whose first letter is yet to be found.
     letter: bool = false,
+    /// A `<select>` of `appearance: base-select` (since 1.77): `button`
+    /// one shown as its button - its first child `<button>`'s content
+    /// (`select_button`), else its chosen option's label, then its
+    /// `::picker-icon` (`picker_icon`) -, the rest of what it holds in
+    /// its `::picker(select)` (`picker`; nothing while that makes no
+    /// box); `list` one of `size` or `multiple`, which shows what it
+    /// holds.
+    base_select: BaseSelect = .none,
+    select_button: ?*const Node = null,
+    picker: ?*Box = null,
+    picker_icon: ?*const css.Style = null,
+    /// In such a select, or it: its options get their `::checkmark`.
+    in_base_select: bool = false,
+    /// A scroll container's `::scroll-marker-group` and its
+    /// `::scroll-button()`s' styles (`scroll_boxes.zig`, since 1.77).
+    scroll: scroll_boxes.Opened = .{},
 };
+
+/// How a `<select>` of `appearance: base-select` is shown (`Open.
+/// base_select`, since 1.77); `none` for any other element.
+const BaseSelect = enum(u8) { none, button, list };
+
+/// What a select shown as its button is made of (`Builder.
+/// baseSelectOf`).
+const BaseParts = struct { button: ?*const Node = null, picker: ?*Box = null, icon: ?*const css.Style = null };
 
 /// Where the search for a first letter is in its text (Blink's
 /// `LeadingPunctuationState`): the spaces before it, the punctuation
@@ -329,6 +355,39 @@ pub const Builder = struct {
     /// Whether the styles keep `-webkit-box-reflect` (`page.Options.
     /// box_reflect`): a box reflected is a stacking context (since 1.74).
     box_reflect: bool = true,
+    /// Whether the styles keep `object-view-box` (`page.Options.
+    /// object_view_box`): a box of one shows that part of its picture
+    /// (`Box.view_box`, since 1.77).
+    object_view_box: bool = false,
+    /// Whether the styles know `appearance: base-select`'s pseudo-
+    /// elements (`page.Options.base_select`): a select of it is drawn
+    /// as its content (`baseSelectOf`, since 1.77).
+    base_select: bool = true,
+    /// Whether the styles know `::permission-icon` (`page.Options.
+    /// permission_icon`, since 1.77).
+    permission_icon: bool = true,
+    /// Whether the styles know the scroll markers and buttons
+    /// (`page.Options.scroll_markers`, since 1.77); where the page found
+    /// its buttons' ends and its markers' targets (`scroll_boxes.Marks`),
+    /// and the elements they are of kept in `scroll_subjects`.
+    scroll_markers: bool = true,
+    scroll_marks: ?*const scroll_boxes.Marks = null,
+    scroll_subjects: ?*List(scroll_boxes.Subject) = null,
+    /// How many open elements have a scroll marker group: none, and an
+    /// element's marker is not looked for up the open ones.
+    scroll_groups: u32 = 0,
+    /// The marker or button with the focus (`Page.scroll_focus`), and
+    /// whether its ring is shown - a key given since the last press.
+    scroll_focus: ?scroll_boxes.Focus = null,
+    scroll_focus_shown: bool = false,
+    /// The marker or button under the pointer and pressed
+    /// (`Page.scroll_hover`, `Page.scroll_active`).
+    scroll_hover: ?scroll_boxes.Focus = null,
+    scroll_active: ?scroll_boxes.Focus = null,
+    /// A scroll marker being made: its box goes into its group, away
+    /// from the flow of the element it is of, and makes no first line
+    /// or letter there.
+    aside: bool = false,
     /// Whether the styles keep anchor positioning (`page.Options.
     /// anchors`): a box positioned absolutely keeps the styles of its
     /// `position-try-fallbacks` (`Box.try_styles`).
@@ -835,6 +894,17 @@ pub const Builder = struct {
             if (p.into.math.holdsMath() and node.space != tree.NS_MATHML and display.box != .contents) return false;
             if (p.into.math == .space) return false;
         }
+        // What a select of `appearance: base-select` shown as its button
+        // holds (since 1.77): its first child `<button>` the button's
+        // content, the rest in its picker - nothing while that makes no
+        // box.
+        if (parent) |p| if (p.base_select == .button) {
+            if (p.select_button == node) {
+                p.into = p.box.?;
+            } else if (p.picker) |list| {
+                p.into = list;
+            } else return false;
+        };
         const depth: u32 = if (parent) |p| p.depth + 1 else 1;
         // Its effective zoom (since 1.62), as css.library 1.33 zoomed
         // its style's lengths by it: css.library 1.37's (since 1.66).
@@ -857,6 +927,7 @@ pub const Builder = struct {
         var made: ?*Box = null;
         // What an `<img>` whose picture is missing shows in its place.
         var missing: ?Missing = null;
+        var base_kind: BaseSelect = .none;
         if (display.box == .contents or b.box_depth >= max_depth) {
             made = null;
         } else if (tag == .br) {
@@ -918,6 +989,12 @@ pub const Builder = struct {
             // placed: inline, it is an inline block; of a table's
             // display, one too (`fields.zig`).
             box.field = fields.kindOf(node);
+            // A select of `appearance: base-select` is no field: a box
+            // of what it shows, as Chrome 159 lays it out (since 1.77).
+            if ((box.field == .menu or box.field == .list) and b.base_select and style.ui.appearance == .base_select) {
+                base_kind = if (box.field == .menu) .button else .list;
+                box.field = .none;
+            }
             if (box.field != .none) {
                 box.flags.flow_root = true;
                 if (box.part != .none) {
@@ -929,7 +1006,7 @@ pub const Builder = struct {
             // A checkbox and a radio button the system draws: in their
             // style without padding or border (since 1.57).
             if (fields.drawnCheck(box.field, style)) box.style = try b.checkStyle(style);
-            var replaced = isReplaced(node) and (box.field == .none or fields.isReplaced(box.field));
+            var replaced = isReplaced(node) and base_kind == .none and (box.field == .none or fields.isReplaced(box.field));
             if (replaced and node.space == tree.NS_SVG) {
                 // An `<svg>`: what it holds styled and drawn as a picture,
                 // its drawn foreignObjects boxes of its own (since 1.59).
@@ -1028,6 +1105,14 @@ pub const Builder = struct {
                 if (box.kind == .@"inline") box.kind = .inline_block;
             }
             box.flags.list_item = display.list_item and box.kind != .@"inline";
+            // A permission element (`permission.zig`, since 1.77): an
+            // inline block or a block of its own content, with no marker.
+            if (permission_mod.kindOf(node) != null and box.part == .none and !box.flags.replaced) {
+                if (box.kind == .@"inline") box.kind = .inline_block;
+                box.flags.flow_root = true;
+                box.flags.list_item = false;
+                box.style = try permission_mod.boxStyle(b, style);
+            }
             box.flags.root = parent == null;
             box.flags.hidden = style.text.visibility != .visible;
             // A multi-column container lays its content out in columns,
@@ -1056,6 +1141,10 @@ pub const Builder = struct {
             // Reflected (`-webkit-box-reflect`): a stacking context, as
             // Blink has a box with a reflection (since 1.74).
             if (b.box_reflect and style.effects.box_reflect.direction != .none and box.kind != .@"inline") box.flags.stacking = true;
+            // Its picture shown through `object-view-box` (since 1.77).
+            // Read only where its css.library keeps it (a style of one
+            // before 1.47 ends before it).
+            box.view_box = b.object_view_box and !style.effects.object_view_box.none;
             // `content-visibility: auto` skips what it holds while it is
             // not near the view (CSS Contain 2's 4.1): where the page has
             // not shown it so.
@@ -1103,15 +1192,21 @@ pub const Builder = struct {
         // A select whose list is open: its own look, and what it holds
         // walked into its list, in the top layer.
         const picker: ?*Box = if (made != null and made.?.field == .menu and b.forms != null and b.forms.?.picker == node) try b.pickerOf(node, style) else null;
-        const walks_children = if (picker != null) true else if (made) |box| !(box.flags.replaced or box.kind == .line_break or box.kind == .text or own_content or label != null) else true;
+        const permission: ?permission_mod.Kind = if (made) |box| (if (box.part == .none and !box.flags.replaced) permission_mod.kindOf(node) else null) else null;
+        const walks_children = if (picker != null) true else if (made) |box| !(box.flags.replaced or box.kind == .line_break or box.kind == .text or own_content or label != null or permission != null) else true;
         if (picker) |list| {
             try b.fieldContent(made.?, node, style);
             made = list;
             into = list;
         }
+        const base_parts: BaseParts = if (base_kind == .button) try b.baseSelectOf(node, style) else .{};
 
+        // Its `::scroll-marker`, into the group of the scroll container
+        // it is in (since 1.77).
+        if (b.scroll_markers and parent != null) try scroll_boxes.markerOf(b, node, &element, made, depth);
         if (!walks_children) {
             if (own_content) try b.fieldContent(made.?, node, style);
+            if (permission) |kind| try permission_mod.content(b, made.?, node, kind);
             if (label) |words| try b.labelled(made.?, node, style, words, depth);
             b.counters.leave(depth);
             b.counters.uncontain(depth);
@@ -1119,6 +1214,11 @@ pub const Builder = struct {
             return false;
         }
         var opened = Open{ .node = node, .style = style, .box = made, .into = into, .depth = depth, .quotes_kept = quotes_kept, .loose = entered.loose };
+        opened.base_select = base_kind;
+        opened.select_button = base_parts.button;
+        opened.picker = base_parts.picker;
+        opened.picker_icon = base_parts.icon;
+        opened.in_base_select = base_kind != .none or (parent != null and parent.?.in_base_select);
         // The colours its text is marked in: a style only where a rule
         // names `::selection` for it.
         const own_selection = s.vtable.styleOver(s.context, b.cascade, .selection, 0, style);
@@ -1142,6 +1242,9 @@ pub const Builder = struct {
             if (b.anchors and (box.out == .absolute or box.out == .fixed) and box.style.position.try_count > 0) try b.tryStyles(box);
             if (tag == .details and node.space == tree.NS_HTML and box.kind != .@"inline") try b.detailsContent(&opened, node);
         }
+        // Its `::scroll-marker-group`, its columns' markers and its
+        // `::scroll-button()`s (since 1.77).
+        if (b.scroll_markers) try scroll_boxes.entered(b, &opened.scroll, node, &element, style, made, outer, parent == null);
         // Its pseudo-elements' styles, on the first line too, while it is
         // the element the cascade entered last.
         const before = s.vtable.stylePseudo(s.context, b.cascade, .before);
@@ -1159,7 +1262,15 @@ pub const Builder = struct {
         }
         if (opened.after != null and opened.line != null) opened.after_line = s.vtable.styleOver(s.context, b.cascade, .after, 0, opened.line.?);
         try b.open.append(b.memory, opened);
+        // An option in a select of `appearance: base-select`: its
+        // `::checkmark` first, before its `::before` (since 1.77).
+        if (made != null and opened.in_base_select and tag == .option and node.space == tree.NS_HTML) {
+            if (s.vtable.stylePseudo(s.context, b.cascade, .checkmark)) |st| try b.generate(into, node, st, null, .checkmark, depth);
+        }
         if (before) |st| try b.generate(into, node, st, before_line, .before, depth);
+        // A select shown as its button with no `<button>` of its own: its
+        // chosen option's label.
+        if (base_kind == .button and opened.select_button == null) try b.selectLabel(made.?, node, style);
         // A details's content after its `::before`; a group of options
         // in a list its label first.
         if (opened.content) |c| {
@@ -1168,7 +1279,7 @@ pub const Builder = struct {
                 try b.placed(c);
             }
         }
-        if (tag == .optgroup and node.space == tree.NS_HTML and (inList(node) or b.pickerHolds(node))) try b.groupLabel(into, node, style);
+        if (tag == .optgroup and node.space == tree.NS_HTML and (inList(node) or b.pickerHolds(node))) try b.groupLabel(into, node, style, opened.in_base_select);
         // An `<img>`'s fallback content, between its `::before` and its
         // `::after`.
         if (missing) |ms| try b.fallbackOf(into, node, style, ms);
@@ -1403,8 +1514,8 @@ pub const Builder = struct {
     /// the first line was made ends the run that line is in; an inline
     /// block, a picture or a forced break makes the line, and takes the
     /// place of a first letter.
-    fn placed(b: *Builder, box: *Box) Error!void {
-        if (b.open.len == 0) return;
+    pub fn placed(b: *Builder, box: *Box) Error!void {
+        if (b.open.len == 0 or b.aside) return;
         if (box.out != .none) return;
         const at = b.containerAt(b.open.len - 1) orelse return;
         const c = &b.open.items()[at];
@@ -1473,7 +1584,7 @@ pub const Builder = struct {
     /// style of what the run is in, on the first line.
     fn addRun(b: *Builder, into: *Box, run: *Box, base: *const css.Style) Error!void {
         try b.attach(into, run);
-        if (b.open.len == 0) return;
+        if (b.open.len == 0 or b.aside) return;
         const at = b.containerAt(b.open.len - 1) orelse return;
         const shows = showsText(run);
         if (b.letterBlock(at)) |block| {
@@ -1550,6 +1661,11 @@ pub const Builder = struct {
     fn leave(b: *Builder) Error!void {
         const s = b.styler;
         const index = b.open.len - 1;
+        // A select of `appearance: base-select` shown as its button: its
+        // picker after what its button holds - in the flow where it is
+        // not open -, its `::picker-icon` after its `::after` (since
+        // 1.77).
+        const icon: ?*const css.Style = if (b.open.items()[index].base_select == .button) try b.leaveBaseSelect(index) else null;
         // Its `::after` while it is open still: in its style on the first
         // line where what it holds may be there.
         if (b.open.items()[index].after) |after| {
@@ -1558,6 +1674,10 @@ pub const Builder = struct {
             // A details's after its content.
             const after_into = if (o.content != null) o.box.? else o.into;
             try b.generate(after_into, o.node, after, if (on_first) o.after_line else null, .after, o.depth);
+        }
+        if (icon) |st| {
+            const o = b.open.items()[index];
+            try b.generate(o.box.?, o.node, st, null, .picker_icon, o.depth);
         }
         const top = b.open.pop().?;
         if (top.content) |c| {
@@ -1577,6 +1697,9 @@ pub const Builder = struct {
         if (top.style.box.display.box == .contents) b.counters.leaveContents(top.depth) else b.counters.leave(top.depth);
         b.counters.uncontain(top.depth);
         if (top.quotes_kept) |q| b.quote_depth = q;
+        // Its scroll buttons after it, then its marker group where it is
+        // `after` (since 1.77).
+        if (top.scroll.any()) try scroll_boxes.left(b, &top.scroll, top.node, top.depth, top.box, if (b.open.len > 0) b.open.items()[b.open.len - 1].into else null);
         if (top.box) |box| {
             b.box_depth -= if (box.part == .table) 2 else 1;
             // The top layer last in the root's box.
@@ -1693,10 +1816,110 @@ pub const Builder = struct {
         return list;
     }
 
+    /// A select of `appearance: base-select` shown as its button, as it
+    /// is entered (since 1.77): its first child `<button>`, its
+    /// `::picker-icon`'s style, and its picker's box - while it is open
+    /// the system's list where its `::picker(select)` is not of
+    /// `base-select`, else that pseudo-element's box, under the select in
+    /// the top layer (anchored as Chrome's `position-area: block-end
+    /// span-inline-end`, at least as wide); closed, its box where a rule
+    /// shows it, put in the select's flow as it is left.
+    fn baseSelectOf(b: *Builder, node: *const Node, select: *const css.Style) Error!BaseParts {
+        const s = b.styler;
+        var parts = BaseParts{ .button = selectButton(node) };
+        parts.icon = s.vtable.stylePseudo(s.context, b.cascade, .picker_icon);
+        const open = b.forms != null and b.forms.?.picker == node;
+        const own = s.vtable.stylePseudo(s.context, b.cascade, .picker_select) orelse return parts;
+        if (open and own.ui.appearance != .base_select) {
+            parts.picker = try b.pickerOf(node, select);
+            return parts;
+        }
+        if (own.box.display.box == .none or own.box.display.box == .contents) return parts;
+        const style = if (open) try b.openPickerStyle(own) else own;
+        const list = try b.newBox(kindOf(style.box.display), node, style);
+        list.pseudo = .picker_select;
+        list.zoom = box_mod.zoomOf(style);
+        if (list.kind == .@"inline") list.kind = .inline_block;
+        list.flags.flow_root = true;
+        list.flags.hidden = style.text.visibility != .visible;
+        if (open) {
+            layerFlags(list, style, false, true);
+            list.out = .absolute;
+            list.flags.stacking = true;
+            list.flags.top_layer = true;
+            try b.tops.append(b.memory, .{ .box = list, .backdrop = null, .order = std.math.maxInt(usize) });
+        } else placeOutOfFlow(list, style, select, true);
+        parts.picker = list;
+        return parts;
+    }
+
+    /// An open picker's style: its own, placed under its select
+    /// (`picker_place`) - its block-end side, from its inline-start -
+    /// and at least as wide as it (`anchor-size(self-inline)`).
+    fn openPickerStyle(b: *Builder, own: *const css.Style) Error!*const css.Style {
+        const place = b.picker_place orelse [3]i32{ 0, 0, 0 };
+        const unit: f32 = @floatFromInt(seam.unit);
+        const px = struct {
+            fn of(v: f32) css.Size {
+                return .{ .kind = .length_percentage, .value = .{ .px = v } };
+            }
+        }.of;
+        const style = b.pool.create(css.Style) orelse return error.OutOfMemory;
+        style.* = own.*;
+        const box = b.pool.create(css.Box) orelse return error.OutOfMemory;
+        box.* = own.box.*;
+        const wide = @as(f32, @floatFromInt(place[2])) / unit;
+        if (box.min_width.kind != .length_percentage or box.min_width.value.px < wide) box.min_width = px(wide);
+        style.box = box;
+        const position = b.pool.create(css.Position) orelse return error.OutOfMemory;
+        position.* = own.position.*;
+        position.inset = .{ px(@as(f32, @floatFromInt(place[1])) / unit), .{}, .{}, px(@as(f32, @floatFromInt(place[0])) / unit) };
+        style.position = position;
+        const layout = b.pool.create(css.Layout) orelse return error.OutOfMemory;
+        layout.* = own.layout.*;
+        layout.position = .absolute;
+        style.layout = layout;
+        return style;
+    }
+
+    /// A select shown as its button with no `<button>` of its own: its
+    /// chosen option's label, in its style, as Chrome's fallback shows it
+    /// (none for none).
+    fn selectLabel(b: *Builder, box: *Box, node: *const Node, style: *const css.Style) Error!void {
+        const len = fields.shown(b.forms, node, .menu, "", null);
+        if (len == 0) return;
+        const room = b.pool.alloc(u8, len) orelse return error.OutOfMemory;
+        _ = fields.shown(b.forms, node, .menu, "", room);
+        const run = try b.newBox(.text, node, style);
+        run.flags.anonymous = true;
+        run.pseudo = .value;
+        run.text = room;
+        try b.addRun(box, run, style);
+    }
+
+    /// A select shown as its button being left: what it holds goes
+    /// into its box again, its picker into that where it is in the
+    /// flow; its `::picker-icon`'s style back.
+    fn leaveBaseSelect(b: *Builder, index: usize) Error!?*const css.Style {
+        const o = &b.open.items()[index];
+        const box = o.box orelse return null;
+        o.into = box;
+        if (o.picker) |list| {
+            if (list.pseudo == .picker_select) {
+                if (!list.flags.top_layer) {
+                    try b.attach(box, list);
+                    try b.placed(list);
+                }
+                try b.finish(list);
+            } else try b.finish(list);
+        }
+        return b.open.items()[index].picker_icon;
+    }
+
     /// Whether `group` is in a select whose list is open.
     fn pickerHolds(b: *const Builder, group: *const Node) bool {
         const f = b.forms orelse return false;
-        const select = group.parent orelse return false;
+        const select = fields.groupSelect(group) orelse return false;
         return f.picker == select;
     }
 
@@ -2106,6 +2329,14 @@ pub const Builder = struct {
     fn text(b: *Builder, node: *const Node) Error!void {
         if (b.open.len == 0 or node.length == 0) return;
         const top = &b.open.items()[b.open.len - 1];
+        // Text in a select of `appearance: base-select` shown as its
+        // button: in its picker (since 1.77), but the system's list,
+        // which shows options alone.
+        if (top.base_select == .button) {
+            const list = top.picker orelse return;
+            if (list.pseudo == .picker) return;
+            top.into = list;
+        }
         // Text in a box that holds MathML is not shown: a token's is.
         if (top.into.math.holdsMath()) return;
         if (top.box) |box| {
@@ -2127,7 +2358,7 @@ pub const Builder = struct {
         try b.addRun(top.into, box, line orelse top.style);
     }
 
-    fn newBox(b: *Builder, kind: box_mod.Kind, node: ?*const Node, style: *const css.Style) Error!*Box {
+    pub fn newBox(b: *Builder, kind: box_mod.Kind, node: ?*const Node, style: *const css.Style) Error!*Box {
         const box = b.pool.create(Box) orelse return error.OutOfMemory;
         // Its effective zoom (`Box.zoom`, since 1.62), as its style
         // keeps it (since 1.66): a text's its element's, a
@@ -2140,7 +2371,7 @@ pub const Builder = struct {
     /// inline boxes it is in around it (CSS 2's 9.2.1.1), the block going
     /// into the block they are in, between their two parts, and what
     /// follows into the second parts.
-    fn attach(b: *Builder, parent: *Box, child: *Box) Error!void {
+    pub fn attach(b: *Builder, parent: *Box, child: *Box) Error!void {
         // A part of a table in an inline box goes into an inline table
         // made around it (`wrapTables`).
         if (child.kind != .block or parent.kind != .@"inline" or child.part.tabular() or child.out != .none) {
@@ -2189,7 +2420,7 @@ pub const Builder = struct {
     /// blocks, white space alone between blocks dropped; a block of
     /// inline children alone holds lines. A table's own parts put their
     /// children in order as CSS 2's 17.2.1 does.
-    fn finish(b: *Builder, box: *Box) Error!void {
+    pub fn finish(b: *Builder, box: *Box) Error!void {
         switch (box.part) {
             .table => return b.fixTable(box),
             .row_group => return b.fixRows(box),
@@ -2887,17 +3118,34 @@ pub const Builder = struct {
 
     /// A group of options' label, as a list shows it: its `label`, in its
     /// style, before its options.
-    fn groupLabel(b: *Builder, into: *Box, node: *const Node, style: *const css.Style) Error!void {
+    fn groupLabel(b: *Builder, into: *Box, node: *const Node, style: *const css.Style, base: bool) Error!void {
         const label = tree.attributeValue(node, "label") orelse return;
         if (label.len == 0) return;
         const run = try b.newBox(.text, node, style);
         run.flags.anonymous = true;
         run.pseudo = .value;
         run.text = label;
-        try b.addRun(into, run, style);
+        if (!base) return b.addRun(into, run, style);
+        // In a select of `appearance: base-select` a block of its own,
+        // `padding-inline: 0.5em`, as Chrome 159's legend of it is (since
+        // 1.77).
+        const own = b.pool.create(css.Style) orelse return error.OutOfMemory;
+        own.* = (try b.plainStyle(style, 0)).*;
+        const sizes = b.pool.create(css.Box) orelse return error.OutOfMemory;
+        sizes.* = .{ .display = .{ .outside = .block, .inside = .flow }, .effective_zoom = box_mod.zoomOf(style) };
+        own.box = sizes;
+        const edges = b.pool.create(css.Edges) orelse return error.OutOfMemory;
+        edges.* = .{};
+        edges.padding[1] = .{ .px = style.font.size * 0.5 };
+        edges.padding[3] = .{ .px = style.font.size * 0.5 };
+        own.edges = edges;
+        const holder = try b.newBox(.block, null, own);
+        holder.flags.lines = true;
+        holder.append(run);
+        into.append(holder);
     }
 
-    fn plainStyle(b: *Builder, parent: *const css.Style, end: f32) Error!*const css.Style {
+    pub fn plainStyle(b: *Builder, parent: *const css.Style, end: f32) Error!*const css.Style {
         const style = b.pool.create(css.Style) orelse return error.OutOfMemory;
         const effects = b.pool.create(css.Effects) orelse return error.OutOfMemory;
         effects.* = .{
@@ -2969,12 +3217,17 @@ pub const Builder = struct {
     /// into `into` - in `line` on the first formatted line, where it may
     /// be there.
     fn generate(b: *Builder, into: *Box, node: *const Node, style: *const css.Style, line: ?*const css.Style, which: box_mod.Pseudo, depth: u32) Error!void {
-        if (style.generated.content != .list) return;
+        _ = try b.generated(into, node, style, line, which, depth);
+    }
+
+    /// As `generate`: the box made, null for none.
+    pub fn generated(b: *Builder, into: *Box, node: *const Node, style: *const css.Style, line: ?*const css.Style, which: box_mod.Pseudo, depth: u32) Error!?*Box {
+        if (style.generated.content != .list) return null;
         // A box that holds MathML shows no pseudo-element, which is no
         // MathML element: a token does.
-        if (into.math.holdsMath()) return;
+        if (into.math.holdsMath()) return null;
         const display = style.box.display;
-        if (display.box == .none) return;
+        if (display.box == .none) return null;
         try b.counters.apply(style.generated, depth + 1, false);
         // A counter `::before` makes counts on in what follows it, the
         // element's children, as Blink counts (since 1.71).
@@ -3007,6 +3260,7 @@ pub const Builder = struct {
         try b.contentRun(box, node, style, line, which, from, count);
         if (box.kind == .block or box.kind == .inline_block) try b.finish(box);
         if (outer != box) try b.finish(outer);
+        return outer;
     }
 
     /// The text of the items `from` to `to` of a `content` list, into
@@ -3032,10 +3286,10 @@ pub const Builder = struct {
             // after it.
             box.append(run);
             try b.wait(run, style, node, view, quote_depth, false, from, to);
-            if (b.containerAt(b.open.len - 1)) |at| {
+            if (!b.aside) if (b.containerAt(b.open.len - 1)) |at| {
                 b.endLetter(at);
                 b.formLine(at);
-            }
+            };
         } else if (box.kind == .@"inline") {
             try b.addRun(box, run, line orelse style);
         } else {
@@ -3136,7 +3390,7 @@ fn markerText(style: *const css.Style, view: *counters_mod.View, w: *counters_mo
 }
 
 /// The part of a table a `display` makes.
-fn partOf(display: css.Display) box_mod.Part {
+pub fn partOf(display: css.Display) box_mod.Part {
     return switch (display.internal) {
         .table_row_group, .table_header_group, .table_footer_group => .row_group,
         .table_row => .row,
@@ -3189,7 +3443,7 @@ fn droppableSpace(box: *const Box, tabular: bool) bool {
 }
 
 /// The box a `display` makes.
-fn kindOf(display: css.Display) box_mod.Kind {
+pub fn kindOf(display: css.Display) box_mod.Kind {
     switch (display.internal) {
         .none => {},
         // A ruby's bases and annotations are inline boxes as they are
@@ -3249,7 +3503,7 @@ fn inFlowBlock(box: *const Box) bool {
 /// it goes into, whose direction says which side a logical one is; none
 /// for the root, which stays in the flow. `overflows`: its overflow is
 /// its own, not the viewport's.
-fn placeOutOfFlow(box: *Box, style: *const css.Style, parent: ?*const css.Style, overflows: bool) void {
+pub fn placeOutOfFlow(box: *Box, style: *const css.Style, parent: ?*const css.Style, overflows: bool) void {
     const root = parent == null;
     layerFlags(box, style, root, overflows);
     if (root) return;
@@ -3445,15 +3699,25 @@ fn firstSummary(node: *const Node) ?*const Node {
 fn listLabel(option: *const Node) ?[]const u8 {
     const label = tree.attributeValue(option, "label") orelse return null;
     if (label.len == 0) return null;
-    const parent = option.parent orelse return null;
-    if (tree.isHtml(parent, .select)) return if (fields.isList(parent)) label else null;
-    return if (tree.isHtml(parent, .optgroup) and inList(parent)) label else null;
+    const select = fields.optionSelect(option) orelse return null;
+    return if (fields.isList(select)) label else null;
+}
+
+/// A select's first child element where it is a `<button>`: what its
+/// button shows where its appearance is `base-select` (since 1.77).
+fn selectButton(select: *const Node) ?*const Node {
+    var at = select.first;
+    while (at) |n| : (at = n.next) {
+        if (n.kind != tree.ELEMENT) continue;
+        return if (tree.isHtml(n, .button)) n else null;
+    }
+    return null;
 }
 
 /// A group of options in a select shown as a list.
 fn inList(group: *const Node) bool {
-    const select = group.parent orelse return false;
-    return tree.isHtml(select, .select) and fields.isList(select);
+    const select = fields.groupSelect(group) orelse return false;
+    return fields.isList(select);
 }
 
 /// The elements whose content is not laid out as boxes.

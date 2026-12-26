@@ -344,6 +344,10 @@ pub fn restyle(page: *Page, was: walk.UserStates) Error!Outcome {
         }
     }
     if (targets.len == 0) return .unseen;
+    // A scroll marker or button their rules reach - `#s:hover
+    // ::scroll-button(right)` -, which only a whole build makes again
+    // (since 1.77).
+    if (page.scroll_subjects.len > 0 and scrollReached(page, &flags)) return .whole;
     return walkTo(page, &b, &flags, &targets, true);
 }
 
@@ -386,6 +390,10 @@ pub fn builderFor(page: *Page, cascade: *css.Cascade) build_mod.Builder {
     b.abort = &page.abort;
     b.initial_letter = page.options.initial_letter;
     b.box_reflect = page.options.box_reflect;
+    b.object_view_box = page.options.object_view_box;
+    b.scroll_markers = page.options.scroll_markers;
+    b.scroll_marks = &page.scroll_marks;
+    b.describer.scroll_marks = &page.scroll_marks;
     b.describer.user = page.user;
     b.describer.trees = &page.trees;
     b.describer.forms = &page.forms;
@@ -1043,6 +1051,20 @@ fn holds(n: *const Node, x: ?*const Node) bool {
 fn hasOwn(n: *const Node, x: ?*const Node, hosts: bool) bool {
     const y = x orelse return false;
     return n == y or (hosts and n.shadow != null and flat.inShadowOf(n, y));
+}
+
+/// Whether the element of a scroll marker or button is among those
+/// reached, or in one whose descendants are.
+fn scrollReached(page: *const Page, flags: *const PointerMap(u8)) bool {
+    for (page.scroll_subjects.items()) |s| {
+        if (s.kind == .link) continue;
+        if (flags.get(s.node)) |v| if (v.* & reached != 0) return true;
+        var at = flat.parentOf(s.node);
+        while (at) |n| : (at = flat.parentOf(n)) {
+            if (flags.get(n)) |v| if (v.* & reached_within != 0) return true;
+        }
+    }
+    return false;
 }
 
 fn mark(flags: *PointerMap(u8), targets: *List(*const Node), m: Memory, node: *const Node, flag: u8) Error!void {

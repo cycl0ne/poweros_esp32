@@ -36,6 +36,7 @@ const Error = memory_mod.Error;
 const seam = @import("seam.zig");
 const css = @import("sdk").css;
 const tree = @import("../tree.zig");
+const flow = @import("flow.zig");
 
 /// A picture as a box has it.
 pub const Picture = struct {
@@ -139,6 +140,38 @@ pub fn concrete(n: Natural, given_w: ?i32, given_h: ?i32, default: [2]i32) [2]i3
     if (n.height > 0) return .{ if (n.ratio) |r| through(n.height, r[0], r[1]) else default[0], n.height };
     if (n.ratio) |r| return fitted(r, default, false);
     return default;
+}
+
+/// The part of a picture `object-view-box` shows (CSS Images 5, since
+/// 1.77): left, top, width and height in 64ths from the corner of its
+/// natural size `natural`, as large as the style's insets leave it - a
+/// negative inset reaching past the picture, room with nothing in it.
+/// Null for `none`, a picture without a natural width or height, and a
+/// view box of no width or height, which Chrome 159 shows the whole
+/// picture for. A percentage is of the natural width across, the height
+/// down; `calc()` worked out by `styler` (null: none, where only
+/// whether there is a ratio is asked).
+pub fn viewBox(view: css.ObjectViewBox, natural: [2]i32, styler: ?*const seam.Styler) ?[4]i32 {
+    if (view.none or natural[0] <= 0 or natural[1] <= 0) return null;
+    const top = insetOf(view.inset[0], natural[1], styler);
+    const right = insetOf(view.inset[1], natural[0], styler);
+    const bottom = insetOf(view.inset[2], natural[1], styler);
+    const left = insetOf(view.inset[3], natural[0], styler);
+    const w = natural[0] -| left -| right;
+    const h = natural[1] -| top -| bottom;
+    if (w <= 0 or h <= 0) return null;
+    return .{ left, top, w, h };
+}
+
+/// An inset of `basis`, as `flow.Layout.length` works one out.
+fn insetOf(v: css.LengthPercentage, basis: i32, styler: ?*const seam.Styler) i32 {
+    if (v.kind == .expression) {
+        const e = v.expression orelse return 0;
+        const s = styler orelse return 0;
+        return seam.fromPx(s.vtable.calc(s.context, e, @as(f32, @floatFromInt(basis)) / seam.unit));
+    }
+    if (v.kind == .length) return seam.fromPx(v.px);
+    return seam.fromPx(v.px) +| flow.percentOf(v.percent, basis);
 }
 
 /// The most sizes a drawn picture is made at; past them it is shown at

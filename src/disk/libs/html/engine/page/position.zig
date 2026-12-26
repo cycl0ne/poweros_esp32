@@ -1362,7 +1362,7 @@ fn stretchedDown(l: *Layout, box: *Box, room: i32, W: i32, H: i32, size: [2]i32,
     if (flow.specifiedSize(l, box, st.box.min_height, H, bp_y)) |m| h = @max(h, m);
     var w = size[0];
     if (through and st.box.width.kind == .auto) {
-        if (flow.throughRatio(box, h, true)) |wide| {
+        if (flow.throughRatio(l, box, h, true)) |wide| {
             w = wide;
             if (st.box.max_width.kind != .none) {
                 if (flow.specifiedSize(l, box, st.box.max_width, W, bp_x)) |m| w = @min(w, m);

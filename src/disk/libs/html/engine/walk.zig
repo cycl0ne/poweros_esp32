@@ -19,6 +19,7 @@ const forms_mod = @import("page/forms.zig");
 const top_mod = @import("page/top.zig");
 const animate = @import("page/animate.zig");
 const media_mod = @import("page/media.zig");
+const scroll_boxes = @import("page/scroll_boxes.zig");
 const flat = @import("flat.zig");
 
 const Node = tree.Node;
@@ -377,6 +378,10 @@ pub const Describer = struct {
     /// media element's states (`:playing`, `:paused` ...) its player's.
     /// None, and each is paused.
     media: ?*const media_mod.Players = null,
+    /// What the page found of its scroll markers laid out last
+    /// (`page/scroll_boxes.zig`, since 1.77): a link of a `scroll-target-
+    /// group: auto` element `:target-current` where it is current.
+    scroll_marks: ?*const scroll_boxes.Marks = null,
     /// The page's shadow trees by their roots, numbered as their sheets
     /// were read (`CSSA_Tree`): a host is described with its tree's
     /// number. None, and no element hosts one the cascade knows.
@@ -420,6 +425,9 @@ pub const Describer = struct {
             state.target = n == node;
             state.target_within = flat.isInclusiveAncestor(node, n);
         }
+        if (d.scroll_marks) |marks| if (marks.count > 0) {
+            if (marks.get(node)) |m| state.target_current = m.link and m.current;
+        };
         return state;
     }
 

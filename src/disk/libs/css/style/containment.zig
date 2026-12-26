@@ -83,3 +83,25 @@ pub fn containerName(b: *Builder, s: Source) Error!void {
     b.containment.container_name_count = @intCast(n);
     b.containment.container_names = if (n == 0) null else try computed.keepSlice(b, [*:0]const u8, names[0..n]);
 }
+
+/// `scroll-marker-group` (CSS Overflow 5, 1.47): `none`, or `before` or
+/// `after` and `links` or `tabs` (`links` where it names neither).
+pub fn scrollMarkerGroup(b: *Builder, s: Source) Error!void {
+    var group = css.ScrollMarkerGroup{};
+    for (s.matches) |m| {
+        if (m.role != .leaf or m.node.kind != .keyword) continue;
+        const word = m.node.text;
+        if (eql(word, "before")) group.place = .before;
+        if (eql(word, "after")) group.place = .after;
+        if (eql(word, "tabs")) group.tabs = true;
+    }
+    b.containment.scroll_marker_group = group;
+}
+
+/// `scroll-target-group` (1.47): `none` or `auto`.
+pub fn scrollTargetGroup(b: *Builder, s: Source) Error!void {
+    b.containment.scroll_target_group_auto = false;
+    for (s.matches) |m| {
+        if (m.role == .leaf and m.node.kind == .keyword and eql(m.node.text, "auto")) b.containment.scroll_target_group_auto = true;
+    }
+}

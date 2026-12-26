@@ -205,7 +205,6 @@ css/css-color/parsing/color-computed-powerless.html	computed again	a round trip 
 css/css-overflow/parsing/overflow-computed.html	computed("overflow",	row 6: overflow's two values computed together
 
 # Not every browser: the scroll buttons of CSS Overflow 5.
-css/css-overflow/parsing/scroll-buttons-valid.html	*	not every browser: ::scroll-button()
 
 # The layout's properties (css.library 1.7), what they do not take yet.
 css/css-flexbox/parsing/flex-computed.html	cqw	row 13: container units
@@ -240,7 +239,6 @@ css/css-easing/linear-timing-functions-syntax.html	1.004	linear()'s inputs writt
 # drops ::slotted() holding :has() -; and the pseudo-classes and
 # pseudo-elements Blink alone has.
 css/selectors/parsing/parse-slotted.html	::slotted(:has(	Blink: ::slotted() holds no :has()
-css/css-shadow/slotted-parsing.html	::picker	not every browser: customizable select's pseudo-elements (Blink alone)
 css/css-shadow/slotted-parsing.html	::scroll-	not every browser: CSS Overflow 5's scroll markers and buttons
 css/css-shadow/part/pseudo-classes-after-part.html	:xr-overlay	not every browser: WebXR's :xr-overlay (Blink alone)
 css/css-shadow/part/pseudo-elements-after-part.html	::search-text	not every browser: ::search-text (Blink alone)
@@ -282,8 +280,6 @@ css/css-align/parsing/place-content-valid.html	last baseline	Chrome 159: place-c
 css/css-align/parsing/place-content-computed.html	last baseline	Chrome 159: place-content does not take last baseline (CSS.supports false)
 css/css-anchor-position/anchor-ident-function.html	*	CSS Values 5's ident(), which css.library does not read yet; the anchors' used values, which only the layout knows (row 4)
 css/css-anchor-position/position-anchor-match-parent.html	*	Chrome 159: position-anchor does not take match-parent (CSS.supports false)
-css/css-forms/parsing/checkmark-pseudo-element.html	*	customizable select: ::checkmark, which css.library does not read yet (round 33's proposal P11)
-css/css-forms/parsing/picker-icon-pseudo-element.html	*	customizable select: ::picker-icon, which css.library does not read yet (round 33's proposal P11)
 css/css-forms/parsing/picker-select-pseudo-element.html	*	customizable select: ::picker(select), which css.library does not read yet (round 33's proposal P11)
 
 # css.library 1.43: the test sets Ahem, whose ch is an em; the host tests

@@ -73,6 +73,7 @@ const top_mod = @import("top.zig");
 const box_mod = @import("box.zig");
 const frame_mod = @import("frame.zig");
 const scrolling = @import("scrolling.zig");
+const scroll_boxes = @import("scroll_boxes.zig");
 const paint = @import("paint.zig");
 const media_mod = @import("media.zig");
 const unicode = @import("sdk").unicode;
@@ -125,7 +126,7 @@ pub fn activate(page: *Page, target: ?*const Node, x: i32, y: i32) Error!u32 {
                 page.forms.picker = null;
                 return finish(page, true, NONE);
             }
-            if (s == select) {
+            if (s == select or selectButtonOf(s) == select) {
                 if (!within(page, select, x, y)) return NONE;
                 page.forms.picker = null;
                 return finish(page, true, NONE);
@@ -146,6 +147,22 @@ pub fn activate(page: *Page, target: ?*const Node, x: i32, y: i32) Error!u32 {
         start = null;
     };
     if (start == null and page.top.topModal() != null) return finish(page, changed, NONE);
+    // A press on a scroll marker or button: its scroller scrolled, as
+    // Chrome 159 does it (since 1.77); a button given the focus, a
+    // marker leaving it nowhere - Tab goes on from its target.
+    if (start != null) if (page.scrollBoxAt(x, y)) |sb| {
+        if (try scroll_boxes.press(page, sb)) changed = true;
+        if (scroll_boxes.focusOf(sb)) |f| {
+            if (try setFocus(page, null, false)) changed = true;
+            if (f.pseudo == .scroll_marker or f.pseudo == .column_scroll_marker) {
+                page.tab_from = f.node;
+            } else {
+                page.scroll_focus = f;
+                changed = true;
+            }
+        }
+        return finish(page, changed, NONE);
+    };
     const t = if (start) |s| targetOf(s) else Target{ .kind = .none };
     if (t.kind == .disabled) return finish(page, changed, NONE);
     // The focus: the field a label is for, else the nearest that takes
@@ -189,6 +206,10 @@ pub fn activate(page: *Page, target: ?*const Node, x: i32, y: i32) Error!u32 {
 }
 
 const Pressed = struct { changed: bool = false, answer: u32 = NONE };
+
+/// A place Tab goes to: an element, or a scroll marker or button
+/// (`scroll`, since 1.77) in its scroller's place.
+const Stop = struct { node: *const Node, scroll: ?scroll_boxes.Focus = null };
 
 /// A field or a button pressed (or its label).
 fn press(page: *Page, node: *const Node, x: i32, y: i32, labelled: bool) Error!Pressed {
@@ -420,7 +441,11 @@ fn targetOf(start: *const Node) Target {
                 if (mem.eql(u8, states.inputType(a), "hidden")) continue;
                 return control(a, false);
             },
-            .button, .select, .textarea => return control(a, false),
+            // A select's first child `<button>`: its button's content
+            // where its appearance is `base-select` (since 1.77) - a
+            // press on it is the select's.
+            .button => if (selectButtonOf(a) == null) return control(a, false),
+            .select, .textarea => return control(a, false),
             .option => if (selectOf(a)) |s| if (fields.isList(s)) {
                 return if (states.of(s).disabled) .{ .kind = .disabled } else .{ .kind = .option, .node = a };
             },
@@ -474,12 +499,7 @@ fn isDetailsSummary(summary: *const Node) bool {
 }
 
 fn selectOf(option: *const Node) ?*const Node {
-    var at = option.parent;
-    while (at) |a| : (at = a.parent) {
-        if (isHtml(a, .select)) return a;
-        if (!isHtml(a, .optgroup)) return null;
-    }
-    return null;
+    return fields.optionSelect(option);
 }
 
 /// A `<button>`'s type: `submit`, `reset` or `button`; with none, or
@@ -589,7 +609,12 @@ fn delegatesFocus(node: *const Node) bool {
 /// field it comes to - at its end, its text marked where it came by the
 /// keyboard. Whether that changed anything.
 fn setFocus(page: *Page, node: ?*const Node, by_keyboard: bool) Error!bool {
-    if (page.user.focus == node) return showFocus(page);
+    // A scroll marker's or button's focus given up (since 1.77).
+    const had_scroll = page.scroll_focus != null;
+    page.scroll_focus = null;
+    page.tab_from = null;
+    page.tab_ghost = null;
+    if (page.user.focus == node) return showFocus(page) or had_scroll;
     // A textarea's caret and mark kept as it loses the focus.
     if (page.forms.caret_field) |was| if (isHtml(was, .textarea)) {
         try page.forms.keep(was, page.forms.caret, page.forms.anchor);
@@ -642,12 +667,16 @@ pub fn showFocus(page: *Page) bool {
 /// the owner, where it takes the focus itself; a host whose shadow root
 /// delegates the focus never does. None with a `tabindex` below 0 - nor
 /// what a scope it owns holds -, none without a box.
-fn tabOrder(page: *Page, out: *List(*const Node)) Error!void {
+fn tabOrder(page: *Page, out: *List(Stop)) Error!void {
     const m = page.memory;
     const none = std.math.maxInt(u32);
     // Each element of a scope that is gone to, or owns a scope: its
-    // scope, its rank, its place in the walk, and the scope it owns.
-    const Entry = struct { scope: u32, rank: i32, order: u32, node: *const Node, focused: bool, owns: u32 };
+    // scope, its rank, its place in the walk, and the scope it owns; a
+    // scroll marker or button (since 1.77) in its scroller's place,
+    // before it.
+    const Entry = struct { scope: u32, rank: i32, order: u32, node: *const Node, focused: bool, owns: u32, scroll: ?scroll_boxes.Focus = null };
+    var scroll_stops: List(scroll_boxes.Focus) = .{};
+    defer scroll_stops.deinit(m);
     var entries: List(Entry) = .{};
     defer entries.deinit(m);
     // The scopes the walk is in, the innermost last, with the element
@@ -667,6 +696,14 @@ fn tabOrder(page: *Page, out: *List(*const Node)) Error!void {
         },
         .enter => |e| {
             const n = e.node;
+            if (page.scroll_subjects.len > 0) {
+                scroll_stops.clear();
+                try scroll_boxes.stopsOf(page, n, &scroll_stops);
+                const shut = if (modal) |md| !page.top.holds(md, n) else false;
+                if (!shut) for (scroll_stops.items()) |f| {
+                    try entries.append(m, .{ .scope = open.items()[open.len - 1].scope, .rank = std.math.maxInt(i32), .order = @intCast(entries.len), .node = n, .focused = true, .owns = none, .scroll = f });
+                };
+            }
             const index = tabIndex(n);
             const owner = delegatesFocus(n) or n.shadow != null or (tree.isHtml(n, .slot) and flat.treeHost(n) != null);
             if (index != null and index.? < 0) {
@@ -723,7 +760,7 @@ fn tabOrder(page: *Page, out: *List(*const Node)) Error!void {
         }
         const entry = all[top.at];
         top.at += 1;
-        if (entry.focused) try out.append(m, entry.node);
+        if (entry.focused) try out.append(m, .{ .node = entry.node, .scroll = entry.scroll });
         if (entry.owns != none) {
             const first = starts.items()[entry.owns];
             if (first != none) try stack.append(m, .{ .at = first, .scope = entry.owns });
@@ -760,21 +797,74 @@ fn tabStep(page: *Page, back: bool, wrap: bool) Error!Tabbed {
         try frameFocused(page, inner);
         if (went == .moved) return .moved;
     };
-    var order: List(*const Node) = .{};
+    var order: List(Stop) = .{};
     defer order.deinit(page.memory);
     try tabOrder(page, &order);
     const list = order.items();
     var index: ?usize = null;
-    if (page.user.focus) |f| for (list, 0..) |n, i| {
-        if (n == f) index = i;
+    if (page.scroll_focus) |sf| {
+        for (list, 0..) |st, i| {
+            if (st.scroll) |f| if (f.node == sf.node and f.pseudo == sf.pseudo and f.nth == sf.nth) {
+                index = i;
+            };
+        }
+    } else if (page.user.focus) |f| for (list, 0..) |st, i| {
+        if (st.node == f and st.scroll == null) index = i;
     };
     const last = list.len -| 1;
+    // None with the focus, a marker pressed: on from its target, as
+    // Blink's sequential focus navigation starting point is (since
+    // 1.77).
+    var from_target: ?usize = null;
+    // A button that lost the focus, disabled: on from its place among
+    // its scroller's stops, before the scroller's own and what it holds.
+    if (index == null and list.len > 0) if (page.tab_ghost) |g| {
+        const rank = scroll_boxes.stopRank(g);
+        for (list, 0..) |st, i| {
+            const before = if (st.node == g.node)
+                (if (st.scroll) |f| scroll_boxes.stopRank(f) < rank else false)
+            else
+                flat.precedes(st.node, g.node);
+            if (back) {
+                if (before) from_target = i;
+            } else if (!before) {
+                from_target = i;
+                break;
+            }
+        }
+        if (from_target == null) {
+            if (!wrap) return tabOff(page);
+            from_target = if (back) last else 0;
+        }
+    };
+    if (from_target == null and index == null and list.len > 0) if (page.tab_from) |t| {
+        for (list, 0..) |st, i| {
+            if (back) {
+                if (flat.precedes(st.node, t)) from_target = i;
+            } else if (st.node != t and flat.precedes(t, st.node)) {
+                from_target = i;
+                break;
+            }
+        }
+        if (from_target == null) {
+            if (!wrap) return tabOff(page);
+            from_target = if (back) last else 0;
+        }
+    };
     const next: usize = if (list.len == 0)
         return if (wrap) .none else tabOff(page)
+    else if (from_target) |i|
+        i
     else if (index) |i|
         (if (back) (if (i > 0) i - 1 else if (wrap) last else return tabOff(page)) else (if (i < last) i + 1 else if (wrap) 0 else return tabOff(page)))
     else if (back) last else 0;
-    const target = list[next];
+    // A scroll marker or button: the focus its, none of the elements'.
+    if (list[next].scroll) |f| {
+        _ = try setFocus(page, null, true);
+        page.scroll_focus = f;
+        return .moved;
+    }
+    const target = list[next].node;
     if (page.nested.of(target)) |f| if (f.page) |inner| if (inner.laid) {
         _ = try setFocus(inner, null, true);
         inner.keyboard_used = true;
@@ -846,6 +936,17 @@ fn keyOn(page: *Page, k: u32) Error!u32 {
         }
         const closed = try closeRequest(page);
         return if (closed) finish(page, true, NONE) else NONE;
+    }
+    // A scroll marker or button pressed by Space or Enter (since 1.77):
+    // a marker gives up the focus, Tab going on from its target.
+    if (page.scroll_focus) |f| {
+        if (!(code == ' ' or code == sdk_html.HTMLKEY_ENTER) or control_held) return NONE;
+        _ = try scroll_boxes.pressFocus(page, f);
+        if (f.pseudo == .scroll_marker or f.pseudo == .column_scroll_marker) {
+            _ = try setFocus(page, null, true);
+            page.tab_from = f.node;
+        }
+        return finish(page, true, NONE);
     }
     const focus = page.user.focus orelse return NONE;
     if (states.of(focus).disabled and isControl(focus)) return NONE;
@@ -1816,6 +1917,22 @@ pub fn setFieldValue(page: *Page, node: *const Node, value: []const u8) Error!bo
     }
     _ = try finish(page, true, NONE);
     return true;
+}
+
+/// The select whose first child element `node` is in, where that is a
+/// `<button>`: the button a select of `appearance: base-select` shows
+/// (since 1.77).
+fn selectButtonOf(node: *const Node) ?*const Node {
+    var at: ?*const Node = node;
+    while (at) |a| : (at = a.parent) {
+        if (!isHtml(a, .button)) continue;
+        const select = a.parent orelse return null;
+        if (!isHtml(select, .select)) return null;
+        var first = select.first;
+        while (first) |f| : (first = f.next) if (f.kind == tree.ELEMENT) break;
+        return if (first == a) select else null;
+    }
+    return null;
 }
 
 /// What a press at `node` in the open list of `select` is on: an

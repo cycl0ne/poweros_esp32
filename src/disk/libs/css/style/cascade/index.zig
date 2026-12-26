@@ -99,6 +99,9 @@ pub const Entry = struct {
     /// The states the element its subject compound is matched at must
     /// have (`requiredStates`): one that lacks any is passed over.
     states: u64 = 0,
+    /// `::scroll-button(*)` or a physical one (1.47): filed as the
+    /// first button, matched as each of the four.
+    any_button: bool = false,
 };
 
 /// The `element.State` bits a selector's subject compound asks of the
@@ -252,6 +255,13 @@ pub const Index = struct {
     /// A list asks `:host()` with a compound or `:host-context()`: the
     /// host's own tree and the elements above it are made out for them.
     host_args: bool = false,
+    /// A rule's subject is `::scroll-button(*)` or a physical one
+    /// (1.47): a button of a container in another writing mode is
+    /// matched again with it.
+    any_buttons: bool = false,
+    /// The scroll pseudo-elements a rule not the system's names (1.47),
+    /// one bit for each by its code less the first's (`scrollBit`).
+    scroll_named: u32 = 0,
     rule_count: u32 = 0,
     /// Registered custom properties by their number.
     registered: List(?Registered) = .{},
@@ -735,7 +745,14 @@ pub fn file(c: *Cascade, occurrence: u32, rule_index: u32, rule: *const sheet_mo
             .reach = subject.reach,
             .ancestors = complex.ancestors,
             .states = requiredStates(list, complex),
+            .any_button = subject.any_button,
         };
+        if (subject.any_button) c.index.any_buttons = true;
+        // A scroll pseudo-element (1.47) a rule of the page's or the
+        // user's names: one no such rule names makes no box.
+        if (o.origin != .user_agent and entry.pseudo != 0) {
+            if (subject.any_button) c.index.scroll_named |= scroll_button_bits else if (scrollBit(entry.pseudo)) |bit| c.index.scroll_named |= bit;
+        }
         if (!c.index.entries.append(m, entry)) return error.OutOfMemory;
         const number: u32 = @intCast(c.index.entries.len - 1);
         // Filed where its tree's are: its origin's for the user
@@ -978,3 +995,19 @@ pub fn counts(c: *const Cascade) struct { styles: usize, groups: usize } {
     }
     return .{ .styles = c.groups.style.count(), .groups = groups };
 }
+
+/// The bit of `Index.scroll_named` for a pseudo-element's code (1.47),
+/// none for one that is not a scroll pseudo-element.
+pub fn scrollBit(code: u8) ?u32 {
+    const first: u8 = @intFromEnum(css.Pseudo.scroll_marker) + 1;
+    const last: u8 = @intFromEnum(css.Pseudo.column_scroll_marker) + 1;
+    if (code < first or code > last) return null;
+    return @as(u32, 1) << @intCast(code - first);
+}
+
+/// The bits of the four scroll buttons (1.47).
+const scroll_button_bits: u32 = blk: {
+    var bits: u32 = 0;
+    for ([_]css.Pseudo{ .scroll_button_block_start, .scroll_button_inline_start, .scroll_button_inline_end, .scroll_button_block_end }) |p| bits |= @as(u32, 1) << (@intFromEnum(p) - @intFromEnum(css.Pseudo.scroll_marker));
+    break :blk bits;
+};

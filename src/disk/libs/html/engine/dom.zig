@@ -109,6 +109,7 @@ pub fn isText(text: []const u8) bool {
 /// memory.
 pub fn setAttribute(doc: *Doc, node: *Node, name: []const u8, value: []const u8) bool {
     if (node.kind != tree.ELEMENT or !isAttributeName(name) or !isText(value)) return false;
+    doc.changes +%= 1;
     if (getAttribute(node, name)) |found| {
         const copy = doc.dupeZ(value) orelse return false;
         const editable: *Attribute = @constCast(found);
@@ -126,6 +127,7 @@ pub fn setAttribute(doc: *Doc, node: *Node, name: []const u8, value: []const u8)
 /// `name` taken away; nothing where there is none.
 pub fn removeAttribute(node: *Node, name: []const u8) void {
     const found = getAttribute(node, name) orelse return;
+    changed(node);
     const list = tree.attributesOf(node);
     const editable: [*]Attribute = @constCast(list.ptr);
     var i: usize = (@intFromPtr(found) - @intFromPtr(list.ptr)) / @sizeOf(Attribute);
@@ -257,6 +259,7 @@ fn findRoot(node: *const Node) void {
 /// in order. False where the DOM refuses it (`mayInsert`).
 pub fn insertBefore(parent: *Node, node: *Node, before: ?*Node) bool {
     if (!mayInsert(parent, node, before)) return false;
+    changed(parent);
     var reference = before;
     if (reference == node) reference = node.next;
     if (node.kind == tree.FRAGMENT) {
@@ -277,8 +280,15 @@ pub fn insertBefore(parent: *Node, node: *Node, before: ?*Node) bool {
 /// `remove()`: `node` taken out of its parent, with what it holds.
 pub fn remove(node: *Node) void {
     const parent = node.parent orelse return;
+    changed(parent);
     tree.detach(node);
     findRoot(parent);
+}
+
+/// A change made in `node`'s document counted (`Doc.changes`).
+fn changed(node: *const Node) void {
+    const document = node.document orelse return;
+    Doc.of(document).changes +%= 1;
 }
 
 // --- tests ---------------------------------------------------------------------

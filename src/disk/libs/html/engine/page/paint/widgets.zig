@@ -551,7 +551,10 @@ pub fn fieldFrame(p: *Painter, box: *const Box, st: *const css.Style, own: Area)
     // 1.57) - a field's ground its lighter layer under its white, a
     // button's under its fill, their lines faded; in the dark scheme
     // grey -; a list in the sheet's, its faded line over its ground.
-    if (box.node) |node| if (fields.isDisabled(node)) {
+    // A scroll button (since 1.77) disabled at its scroller's end: by
+    // its sheet's faded ground, `::scroll-button(*):disabled`'s.
+    const disabled = if (box.pseudo.scrollButton()) ground >> 24 == 0x4D else if (box.node) |node| fields.isDisabled(node) else false;
+    if (disabled) {
         if (box.field == .list) {
             frame = laidOver(frame, ground);
         } else {
@@ -560,7 +563,7 @@ pub fn fieldFrame(p: *Painter, box: *const Box, st: *const css.Style, own: Area)
             ground = if (dark) (if (field) 0xFF3B3B3B else 0xFF363636) else (if (field) 0xADF5F5F5 else 0x70D8D8D8);
             frame = if (dark) (if (field) 0xFF626262 else 0xFF363636) else (if (field) 0x5E7F7F7F else 0x75999999);
         }
-    };
+    }
     if (box.field == .text or box.field == .textarea or box.field == .menu) {
         const u = seam.unit;
         const x0 = snapped(own.x);
@@ -1739,14 +1742,26 @@ pub fn backdropRoot(st: *const css.Style) bool {
     return false;
 }
 
-/// The root's `body` box, if it is the HTML one.
+/// The root's `body` box, if it is the HTML one: in the boxes the root
+/// makes around it too - its table's parts and anonymous cell where it
+/// is a table -, as Chrome 159 finds the body element (abspos-
+/// containing-block-initial-004e; since html.library 1.77).
 pub fn bodyOf(root: *const Box) ?*const Box {
     const n = root.node orelse return null;
     if (!tree.isHtml(n, .html)) return null;
-    var child = root.first;
+    return bodyIn(root, n);
+}
+
+fn bodyIn(b: *const Box, html: *const tree.Node) ?*const Box {
+    var child = b.first;
     while (child) |c| : (child = c.next) {
-        const cn = c.node orelse continue;
-        if (c.pseudo == .none and tree.isHtml(cn, .body)) return c;
+        if (c.pseudo != .none) continue;
+        if (c.node) |cn| {
+            if (tree.isHtml(cn, .body)) return c;
+            if (cn != html and !c.flags.anonymous) continue;
+        }
+        if (c.first == null) continue;
+        if (bodyIn(c, html)) |found| return found;
     }
     return null;
 }

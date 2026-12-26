@@ -226,6 +226,23 @@ pub const FRAME_SIZING_REVISION = 45;
 /// `-webkit-cross-fade()` (`css.ImageKind.cross_fade`, 1.45); one before
 /// keeps the picture it shows more of.
 pub const CROSS_FADE_REVISION = 45;
+/// The first css.library with scroll markers and buttons
+/// (`css.Pseudo.scroll_marker` and the rest, `ElementState.target_current`,
+/// `css.UI.scroll_marker_group`, 1.47); one before ends its enum and
+/// structs before them, and no scroll container gets markers or buttons.
+pub const SCROLL_MARKERS_REVISION = 47;
+/// The first css.library that styles a `<select>` with `appearance:
+/// base-select` (`css.Pseudo.picker_select`, `picker_icon`, `checkmark`,
+/// 1.47); one before draws every `<select>` as auto.
+pub const BASE_SELECT_REVISION = 47;
+/// The first css.library with `::permission-icon`
+/// (`css.Pseudo.permission_icon`, 1.47); one before draws a permission
+/// element's icon as its UA style says.
+pub const PERMISSION_ICON_REVISION = 47;
+/// The first css.library whose styles keep `object-view-box`
+/// (`css.Effects.object_view_box`, 1.47); one before ends its struct
+/// before it, and every picture shows whole.
+pub const OBJECT_VIEW_BOX_REVISION = 47;
 /// The first exec that tells how many cores it runs on (`CoreCount`).
 pub const EXEC_CORES_REVISION = 33;
 pub const DISKFONT_REVISION = 19;
@@ -1816,6 +1833,34 @@ pub fn textSecurity(h: *const Held) bool {
 pub fn boxReflect(h: *const Held) bool {
     const cb = h.cb.lib();
     return !(cb.version == css.CSS_VERSION and cb.revision < BOX_REFLECT_REVISION);
+}
+
+/// Whether the styles of `h`'s css.library keep `object-view-box`
+/// (`OBJECT_VIEW_BOX_REVISION`).
+pub fn objectViewBox(h: *const Held) bool {
+    const cb = h.cb.lib();
+    return !(cb.version == css.CSS_VERSION and cb.revision < OBJECT_VIEW_BOX_REVISION);
+}
+
+/// Whether `h`'s css.library knows `appearance: base-select`'s pseudo-
+/// elements (`BASE_SELECT_REVISION`).
+pub fn baseSelect(h: *const Held) bool {
+    const cb = h.cb.lib();
+    return !(cb.version == css.CSS_VERSION and cb.revision < BASE_SELECT_REVISION);
+}
+
+/// Whether `h`'s css.library knows the scroll markers and buttons
+/// (`SCROLL_MARKERS_REVISION`).
+pub fn scrollMarkers(h: *const Held) bool {
+    const cb = h.cb.lib();
+    return !(cb.version == css.CSS_VERSION and cb.revision < SCROLL_MARKERS_REVISION);
+}
+
+/// Whether `h`'s css.library knows `::permission-icon`
+/// (`PERMISSION_ICON_REVISION`).
+pub fn permissionIcon(h: *const Held) bool {
+    const cb = h.cb.lib();
+    return !(cb.version == css.CSS_VERSION and cb.revision < PERMISSION_ICON_REVISION);
 }
 
 /// Whether the styles of `h`'s css.library keep `frame-sizing`

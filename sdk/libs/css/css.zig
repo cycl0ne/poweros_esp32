@@ -301,7 +301,13 @@ pub const ElementState = packed struct(u64) {
     /// A node of a WebVTT cue whose time the film has yet to reach
     /// (`:future`). Since 1.31.
     future: bool = false,
-    _: u24 = 0,
+    /// `:target-current`: a scroll marker whose target is the one now
+    /// scrolled to. For `StylePseudo` with a marker, set on the element
+    /// the marker belongs to (a column's marker: on the container while
+    /// that column is asked for); a link inside `scroll-target-group:
+    /// auto` has it as its own. Since 1.47.
+    target_current: bool = false,
+    _: u23 = 0,
 };
 
 /// An element as `StyleElement` is told of it.
@@ -428,6 +434,39 @@ pub const Pseudo = enum(u32) {
     /// (`::cue`). Since 1.31; the rules of a track's own sheets with
     /// them since 1.33 (`AttachCueSheets`).
     cue,
+    /// `::scroll-marker`: the marker of an element in a scroll container
+    /// whose `scroll-marker-group` is not none, laid out in that
+    /// container's `::scroll-marker-group`. Since 1.47.
+    scroll_marker,
+    /// `::scroll-marker-group`: the box a scroll container's markers are
+    /// laid out in, before or after the container. Since 1.47.
+    scroll_marker_group,
+    /// A scroll container's four `::scroll-button()`s, in Chrome 159's
+    /// order. A physical name (`up`, `down`, `left`, `right`) styles the
+    /// one it is under the container's writing mode and direction, and
+    /// `::scroll-button(*)` styles all four. The program sets `disabled`
+    /// in `ElementState` for a button that cannot scroll any further.
+    /// Since 1.47.
+    scroll_button_block_start,
+    scroll_button_inline_start,
+    scroll_button_inline_end,
+    scroll_button_block_end,
+    /// `::column::scroll-marker`: the marker of each column of a
+    /// multi-column scroll container. Since 1.47.
+    column_scroll_marker,
+    /// `::picker(select)`: the drop-down of a `<select>` whose
+    /// `appearance` is `base-select`, while it is open. Since 1.47.
+    picker_select,
+    /// `::picker-icon`: the arrow in such a `<select>`'s button. Since 1.47.
+    picker_icon,
+    /// `::checkmark`: the mark before the chosen `<option>` of such a
+    /// `<select>` (its picker or its listbox). Since 1.47.
+    checkmark,
+    /// `::permission-icon`: the icon of a permission element
+    /// (`<geolocation>`, `<usermedia>`, `<install>`, `<camera>`,
+    /// `<microphone>`); its `fill`, `stroke`, `stroke-width` and
+    /// `fill-rule` paint the icon, its size and margin place it. Since 1.47.
+    permission_icon,
 };
 
 pub const CSSPE_BEFORE: u32 = @intFromEnum(Pseudo.before);
@@ -449,6 +488,17 @@ pub const CSSPE_GRAMMAR_ERROR: u32 = @intFromEnum(Pseudo.grammar_error);
 /// it is of - its file's `STYLE` blocks - are cascaded with the page's
 /// where `AttachCueSheets` attached them (1.33).
 pub const CSSPE_CUE: u32 = @intFromEnum(Pseudo.cue);
+pub const CSSPE_SCROLL_MARKER: u32 = @intFromEnum(Pseudo.scroll_marker);
+pub const CSSPE_SCROLL_MARKER_GROUP: u32 = @intFromEnum(Pseudo.scroll_marker_group);
+pub const CSSPE_SCROLL_BUTTON_BLOCK_START: u32 = @intFromEnum(Pseudo.scroll_button_block_start);
+pub const CSSPE_SCROLL_BUTTON_INLINE_START: u32 = @intFromEnum(Pseudo.scroll_button_inline_start);
+pub const CSSPE_SCROLL_BUTTON_INLINE_END: u32 = @intFromEnum(Pseudo.scroll_button_inline_end);
+pub const CSSPE_SCROLL_BUTTON_BLOCK_END: u32 = @intFromEnum(Pseudo.scroll_button_block_end);
+pub const CSSPE_COLUMN_SCROLL_MARKER: u32 = @intFromEnum(Pseudo.column_scroll_marker);
+pub const CSSPE_PICKER_SELECT: u32 = @intFromEnum(Pseudo.picker_select);
+pub const CSSPE_PICKER_ICON: u32 = @intFromEnum(Pseudo.picker_icon);
+pub const CSSPE_CHECKMARK: u32 = @intFromEnum(Pseudo.checkmark);
+pub const CSSPE_PERMISSION_ICON: u32 = @intFromEnum(Pseudo.permission_icon);
 /// `StyleOver`'s: the element itself, no pseudo-element of it. Since 1.7.
 pub const CSSPE_NONE: u32 = 0xFFFF_FFFF;
 
@@ -2325,6 +2375,24 @@ pub const Effects = extern struct {
     border_shape: BorderShape = .{},
     /// `-webkit-box-reflect`. Not inherited. Since 1.44.
     box_reflect: BoxReflect = .{},
+    /// `object-view-box`. Not inherited. Since 1.47.
+    object_view_box: ObjectViewBox = .{},
+};
+
+/// `object-view-box` (CSS Images 5): none, or the part of a replaced
+/// element's picture it shows, as `inset()` from the edges of its
+/// natural size: top, right, bottom, left, a percentage of the natural
+/// height or width. `xywh()` and `rect()` are stored as the insets
+/// Chrome computes them to. The view box is the picture's natural size
+/// for sizing and `object-fit`. Since 1.47.
+pub const ObjectViewBox = extern struct {
+    none: bool = true,
+    inset: [4]LengthPercentage = .{ .{}, .{}, .{}, .{} },
+    /// The `round` radii, corners top left, top right, bottom right,
+    /// bottom left, as `BasicShape.round` keeps them: written back by
+    /// the computed value, never drawn (Chrome 159 doesn't round the
+    /// picture). Since 1.47.
+    round: [4]Radius = .{ .{}, .{}, .{}, .{} },
 };
 
 /// `-webkit-box-reflect` (Blink's): none, or the box drawn again
@@ -2699,6 +2767,24 @@ pub const Containment = extern struct {
     /// it which of its `position-try-fallbacks` it was laid out by.
     /// Since 1.42.
     container_anchored: bool = false,
+    /// `scroll-marker-group`. Not inherited. Since 1.47.
+    scroll_marker_group: ScrollMarkerGroup = .{},
+    /// `scroll-target-group: auto`: the links inside it are scroll
+    /// markers, `:target-current` where their target is scrolled to.
+    /// Not inherited. Since 1.47.
+    scroll_target_group_auto: bool = false,
+};
+
+/// Where `scroll-marker-group` puts a scroll container's
+/// `::scroll-marker-group`. Since 1.47.
+pub const ScrollMarkerPlace = enum(u8) { none, before, after };
+
+/// `scroll-marker-group` (CSS Overflow 5): none, or where a scroll
+/// container's `::scroll-marker-group` goes (before or after it), and
+/// whether its markers are links or tabs (`after` alone is links). Since 1.47.
+pub const ScrollMarkerGroup = extern struct {
+    place: ScrollMarkerPlace = .none,
+    tabs: bool = false,
 };
 
 // --- columns and breaks (1.16) ---------------------------------------------------------

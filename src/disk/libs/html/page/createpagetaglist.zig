@@ -330,7 +330,16 @@ pub fn CreatePageTagList(hb: *HTMLBase, document: *html.Document, tags: ?[*]cons
         // css.library keeps them (since 1.74).
         .text_security = _page.textSecurity(h),
         .box_reflect = _page.boxReflect(h),
+        // `object-view-box` where css.library keeps it (since 1.77).
+        .object_view_box = _page.objectViewBox(h),
         .frame_sizing = _page.frameSizing(h),
+        // `appearance: base-select` and `::permission-icon` where
+        // css.library knows their pseudo-elements (since 1.77).
+        .base_select = _page.baseSelect(h),
+        .permission_icon = _page.permissionIcon(h),
+        // Scroll markers and buttons where css.library knows them (since
+        // 1.77).
+        .scroll_markers = _page.scrollMarkers(h),
         // Both pictures of a `-webkit-cross-fade()` blended where
         // css.library keeps them (since 1.75).
         .cross_fade = _page.crossFade(h),

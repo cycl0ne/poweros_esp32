@@ -337,6 +337,11 @@ pub const Scale = struct {
         try s.pair(&e.perspective_origin);
         // `clip`'s edges (1.42).
         for (&e.clip.edges) |*v| v.* = s.px(v.*);
+        // `object-view-box`'s insets (1.47), of the zoomed natural size
+        // the layout takes, as Chrome 159 zooms them
+        // (object-view-box-zoom).
+        for (&e.object_view_box.inset) |*v| try s.lp(v);
+        for (&e.object_view_box.round) |*v| try s.radius(v);
     }
 
     pub fn gridGroup(s: *const Scale, g: *css.Grid) Error!void {

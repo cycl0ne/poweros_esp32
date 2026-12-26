@@ -881,8 +881,54 @@ pub const LIBRARY_VERSION = 1;
 /// flex items' heights measured once per width and measure, as Blink's
 /// layout result cache keeps them (nested columns no longer blow up).
 /// Needs css.library 1.46.
-pub const LIBRARY_REVISION = 76;
-const BUILD_DATE = "25.12.2026";
+/// 77: object-view-box: the view box as a picture's natural size and
+/// ratio for sizing, object-fit and object-position, also under size
+/// containment, for img/svg/video/canvas, calc() insets worked out in
+/// the natural size by the layout's styler; only img, video, canvas
+/// and svg let overflow paint outside the content box, as Chrome 159
+/// does. appearance: base-select selects as Chrome 159 lays them out:
+/// the closed button with its picker icon, the listbox with checkmarks
+/// as high as attr(size)'s rows, and the picker opened by a click;
+/// their least sizes in flex as Chrome's calc-size; contained selects
+/// sized as empty; an optgroup's label a block with padding-inline
+/// 0.5em; base-select sizing only for the boxes the builder made as
+/// base-select's. The permission elements (geolocation, usermedia,
+/// microphone, camera, install) by name, with our own icons and
+/// English labels, ::permission-icon fill, fill-rule, stroke, size,
+/// margin and display, their elliptical radii clamped as Chrome does;
+/// fx.Icon even-odd fill and stroke. Scroll markers, marker groups and
+/// scroll buttons as Chrome 159 makes them: the group beside its
+/// scroller, markers as links, buttons with the button look, :disabled
+/// at the scroll ends, :target-current as Blink's chooser picks it,
+/// scroll-target-group: auto links, column markers in multi-column
+/// scrollers; presses scroll (a button by 87.5 % of the scrollport);
+/// they take the focus as Chrome's do: Tab goes through a scroller's
+/// markers, then its enabled buttons, before what it holds, Space and
+/// Enter press them, a marker leaving the focus nowhere and Tab going
+/// on from its target, Tab going on from the place of a button that
+/// turned disabled while focused; :hover and :active of the marker or
+/// button under the pointer; they are restyled when a state of their
+/// element reaches them; no time spent looking for a group on pages
+/// with none. A vertical-rl or vertical-lr scroll container whose
+/// lines run right to left, flex containers included, starts at its
+/// bottom with an upward scroll range, its ellipsis following. A
+/// program's DOM changes (SetHTMLAttribute, InsertHTMLNode,
+/// RemoveHTMLNode) make the next LayoutPage style the page again, also
+/// a stale page at the same size. Layout: calc and percentage margins
+/// and padding of nothing in content contributions (block and flex);
+/// no break before a space after an inline block; a new formatting
+/// context below adjoining floats parted from them; min/max-height
+/// content keywords hold boxes that are not flow roots to their
+/// content; min-height and max-height clamping keeps the last child's
+/// bottom margin from collapsing through, and a block's last bottom
+/// margin is lost where max-height makes it lower than its content, as
+/// Chrome 159 has it; zero-width floats overlap nothing; an auto-width
+/// BFC narrowed to the room a lower float leaves; a monolithic rest
+/// overflowing a nested column row moved to the next row; the body
+/// found through the root's table boxes for the canvas background.
+/// Needs css.library 1.47.
+pub const LIBRARY_REVISION = 77;
+const BUILD_DATE = "26.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++

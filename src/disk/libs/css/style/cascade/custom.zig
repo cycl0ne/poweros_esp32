@@ -14,6 +14,7 @@ const properties = @import("../properties.zig");
 const computed = @import("../computed.zig");
 const custom = @import("../custom.zig");
 const intern = @import("../intern.zig");
+const element_mod = @import("../element.zig");
 const cascade_mod = @import("../cascade.zig");
 const Error = cascade_mod.Error;
 const Walk = cascade_mod.Walk;
@@ -230,11 +231,14 @@ pub fn customProperties(w: *Walk, parent: *const CustomMap, builder: ?*computed.
         if (parent.find(number) != null) break true;
     } else false;
     if (w.custom_decided.len == 0 and !resets) return parent;
+    // One whose value may read the element's attributes (`attr()`,
+    // 1.47) is worked out against its element, and not kept.
+    const reads_attributes = ownMentionsAttr(w);
     // Worked out before of the same parent's map and the same
     // declarations, as an element is styled again: that map. Not
     // with the builder, whose element's font and colour the
     // registered properties compute by.
-    const keyed = builder == null;
+    const keyed = builder == null and !reads_attributes;
     const h = if (keyed) try w.ownKey(parent) else 0;
     if (keyed and w.cascade.shortcuts) if (w.cascade.custom_maps.find(h, parent, w.own_key.items())) |map| {
         // While several walks style, a map is kept once its group is
@@ -260,6 +264,7 @@ pub fn customProperties(w: *Walk, parent: *const CustomMap, builder: ?*computed.
     if (!list.reserve(w.memory, own.len)) return error.OutOfMemory;
     for (own) |number| w.ownCustom(&list, parent, number);
     var work = CustomWork{ .walk = w, .list = list.items(), .parent = parent, .builder = builder };
+    if (reads_attributes and w.depth > 0) work.element = w.open.items()[w.depth - 1];
     for (0..list.len) |i| _ = try work.resolve(@intCast(i), 0);
     // The parent's, those that do not inherit left off, and the
     // element's own over them, the invalid ones left off.
@@ -331,6 +336,19 @@ pub fn customProperties(w: *Walk, parent: *const CustomMap, builder: ?*computed.
         if (w.cascade.lock == null) try w.cascade.custom_maps.put(w.cascade.tables, null, map);
     }
     return map;
+}
+
+/// Whether a custom property the element declares may name `attr()`
+/// (1.47): its value then the element's own.
+pub fn ownMentionsAttr(w: *const Walk) bool {
+    const parts = w.parts.items();
+    const decisions = w.custom_decisions.items();
+    for (w.custom_decided.items()) |number| {
+        const d = decisions[number];
+        const part = &parts[d.part];
+        if (custom.mentionsAttr(part.declared.customsOf(part.block)[d.index].value)) return true;
+    }
+    return false;
 }
 
 /// The declarations that decide the element's custom properties, in
@@ -694,6 +712,9 @@ pub const CustomWork = struct {
     stack: [custom_work_depth]u32 = undefined,
     depth: usize = 0,
     in_cycle: [custom_work_depth]bool = undefined,
+    /// The element whose attributes `attr()` reads (1.47); null where
+    /// its declarations name none.
+    element: ?*const element_mod.Element = null,
 
     fn indexOf(w: *const CustomWork, number: u32) ?usize {
         var low: usize = 0;
@@ -743,7 +764,7 @@ pub const CustomWork = struct {
         w.stack[w.depth] = entry.number;
         w.in_cycle[w.depth] = false;
         w.depth += 1;
-        const ok = try custom.substituteIn(c.memory, room, entry.value.text, .{ .context = w, .variable = variable }, depth);
+        const ok = try custom.substituteIn(c.memory, room, entry.value.text, .{ .context = w, .variable = variable, .attribute = if (w.element != null) attribute else null }, depth);
         const out = &room.out;
         w.depth -= 1;
         const cycle = w.in_cycle[w.depth];
@@ -783,6 +804,12 @@ pub const CustomWork = struct {
         return value;
     }
 
+    fn attribute(context: *anyopaque, name: []const u8) ?[]const u8 {
+        const w: *CustomWork = @ptrCast(@alignCast(context));
+        const a = w.element.?.attribute(name, "") orelse return null;
+        return a.value;
+    }
+
     fn variable(context: *anyopaque, name: []const u8, depth: u32) Error!?custom.Value {
         const w: *CustomWork = @ptrCast(@alignCast(context));
         const c = w.walk.cascade;
@@ -820,6 +847,9 @@ pub const Substituted = struct {
     store: grammar.Store = .{},
     out: List(properties.Declaration) = .{},
     valid: bool = false,
+    /// An `attr()` in it read the element's attributes (1.47): it is
+    /// that element's, not found again for another.
+    read_attribute: bool = false,
 
     pub fn clear(s: *Substituted, m: Memory) void {
         m.free(u8, s.written);
@@ -836,9 +866,22 @@ pub const Substituted = struct {
 pub const MapResolver = struct {
     walk: *Walk,
     map: *const CustomMap,
+    /// The element styled, whose attributes `attr()` reads (1.47); null
+    /// where none is.
+    element: ?*const element_mod.Element = null,
+    /// An `attr()` read one of its attributes: what was put in is the
+    /// element's own.
+    read_attribute: bool = false,
 
     pub fn resolver(r: *MapResolver) custom.Resolver {
-        return .{ .context = r, .variable = variable };
+        return .{ .context = r, .variable = variable, .attribute = if (r.element != null) attribute else null };
+    }
+
+    fn attribute(context: *anyopaque, name: []const u8) ?[]const u8 {
+        const r: *MapResolver = @ptrCast(@alignCast(context));
+        r.read_attribute = true;
+        const a = r.element.?.attribute(name, "") orelse return null;
+        return a.value;
     }
 
     fn variable(context: *anyopaque, name: []const u8, depth: u32) Error!?custom.Value {

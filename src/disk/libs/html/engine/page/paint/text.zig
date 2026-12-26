@@ -1238,8 +1238,9 @@ pub fn cutIn(layout: *flow.Layout, block: *const Box, st: *const css.Style, ls: 
     const far = std.math.maxInt(i32) / 4;
     // Its lines moved right by as far as they reach left past its
     // scrollport, for it to be scrolled back to (`Scroll.lead`,
-    // since 1.49): measured from where they were.
-    const shift: i32 = if (column == null) (if (block.scroll) |s| s.lead else 0) else 0;
+    // since 1.49): measured from where they were. A vertical one's
+    // lines running up moved down so (`Scroll.lead_down`, since 1.77).
+    const shift: i32 = if (block.scroll) |s| (if (column == null) s.lead else s.lead_down) else 0;
     const cut = Cut{ .at = 0, .x = 0, .text = mark, .face = face, .width = mark_width, .rtl = rtl, .shift = shift };
     // Each fragment measured from the line's start side's edge - the
     // left, or the right where the line reads from right to left -:
@@ -1830,7 +1831,9 @@ pub fn textColourOf(style: *const css.Style) u32 {
 /// counter, and no string of it the triangle, which is the font's
 /// character.
 pub fn counterSymbol(b: *const Box, text: []const u8) bool {
-    if (b.pseudo != .before and b.pseudo != .after) return false;
+    // A select's `::picker-icon` and an option's `::checkmark` are
+    // generated content too (since 1.77).
+    if (b.pseudo != .before and b.pseudo != .after and b.pseudo != .picker_icon and b.pseudo != .checkmark) return false;
     if (disclosureOf(text) == null) return false;
     const g = b.style.generated;
     const items = g.content_items orelse return false;

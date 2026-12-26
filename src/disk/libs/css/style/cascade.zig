@@ -376,6 +376,11 @@ fn zoomOf(kept: *const element.Element, parent: ?*const element.Element, parent_
     return parent_zoom * (if (style) |st| st.box.zoom else 1);
 }
 
+/// An HTML `<select>` (1.47's base-select).
+fn isSelect(kept: *const element.Element) bool {
+    return std.mem.eql(u8, kept.namespace, element.html_namespace) and std.ascii.eqlIgnoreCase(kept.name, "select");
+}
+
 /// Whether `kept`, its parent `parent`, is an SVG element in an
 /// `<svg>` - not one straight in a `<foreignObject>`, nor the outermost
 /// `<svg>` -: its lengths are user units, the outermost svg's zoom its
@@ -1182,6 +1187,10 @@ pub const Walk = struct {
     /// styled with (`stylePositionTry`, 1.42): its `@position-try` rule's
     /// declarations a part of their own, its tactics' flip, its area.
     position_try: ?PositionTry = null,
+    /// The writing mode and whether right to left of the scroll
+    /// container whose buttons are matched again (1.47); null for
+    /// horizontal and left to right.
+    button_axes: ?[2]u8 = null,
     /// The element entered last as it was given, for `styleOver` to read
     /// its `style` and hints again; null once an element is left.
     last_given: ?*const css.Element = null,
@@ -1318,6 +1327,7 @@ pub const Walk = struct {
     pub const keyframeBuilder = cascade_compute.keyframeBuilder;
     pub const stylePseudo = cascade_compute.stylePseudo;
     pub const pseudoMatched = cascade_compute.pseudoMatched;
+    pub const scrollPseudoMatched = cascade_compute.scrollPseudoMatched;
     pub const styleOver = cascade_compute.styleOver;
     pub const styleCue = cascade_compute.styleCue;
     pub const attachCueSheets = cascade_compute.attachCueSheets;
@@ -1537,6 +1547,9 @@ pub const Walk = struct {
         level.element = kept;
         level.mark = w.stack.mark();
         w.open.items()[d] = kept;
+        // Inside a base-select `<select>` as its parent is (1.47); a
+        // select itself is told so below, once its style says so.
+        kept.base_select = w.baseSelectAbove(d);
         if (w.cascade.settings.mark_walk or w.cascade.ahead.gathering) {
             if (w.cascade.settings.mark_walk and w.cascade.index.uses_look_ahead) {
                 const t = try w.treeOf(&w.rooms[0], d, false, &w.rooms[1]);
@@ -1563,7 +1576,21 @@ pub const Walk = struct {
             break :blk &host;
         } else if (w.depth >= 2) &w.levels.items()[w.depth - 2] else null;
         if (shadow == null and w.depth == 1) w.root_style = null;
-        const style = try w.styleOf(given, kept, parent, w.matched.items(), 0);
+        var style = try w.styleOf(given, kept, parent, w.matched.items(), 0);
+        if (!kept.base_select and isSelect(kept)) if (style) |s| if (s.ui.appearance == .base_select) {
+            // Its own `appearance` is `base-select` (1.47): cascaded a
+            // second time, as Blink does, with the system's rules for
+            // it (`:-internal-base-select`) matching.
+            kept.base_select = true;
+            try w.match(d);
+            const again = &w.levels.items()[d];
+            again.firsts.clear();
+            for (w.pseudo_matched.items()) |found| {
+                if (found.pseudo != first_line_code and found.pseudo != first_letter_code) continue;
+                if (!again.firsts.append(m, found)) return error.OutOfMemory;
+            }
+            style = try w.styleOf(given, kept, parent, w.matched.items(), 0);
+        };
         w.levels.items()[w.depth - 1].style = style;
         w.levels.items()[w.depth - 1].zoom = zoomOf(kept, if (parent) |p| p.element else null, if (parent) |p| p.zoom else 1, style);
         if (shadow == null and w.depth == 1) w.root_style = style;
@@ -1663,6 +1690,15 @@ pub const Walk = struct {
         }
         w.last_given = null;
         w.matched_at = unmatched;
+    }
+
+    /// Whether the element at depth `d` is inside a base-select
+    /// `<select>` (1.47): its parent is one or inside one, in its own
+    /// tree.
+    fn baseSelectAbove(w: *Walk, d: usize) bool {
+        if (d == 0) return false;
+        if (w.shadowAt(d)) |shadow| if (shadow.base == d) return false;
+        return w.levels.items()[d - 1].element.base_select;
     }
 
     /// The element left, once its children are done.
@@ -1937,4 +1973,9 @@ test {
     _ = @import("tests/legacy36_selectors.zig");
     _ = @import("tests/review36a.zig");
     _ = @import("tests/calc_r38.zig");
+    _ = @import("tests/object_view_box.zig");
+    _ = @import("tests/review39a.zig");
+    _ = @import("tests/base_select.zig");
+    _ = @import("tests/review39b.zig");
+    _ = @import("tests/scroll_markers.zig");
 }

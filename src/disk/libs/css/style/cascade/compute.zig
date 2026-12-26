@@ -45,6 +45,7 @@ const makeKey = cascade_mod.makeKey;
 const Walk = cascade_mod.Walk;
 const pseudoCode = cascade_mod.pseudoCode;
 const unmatched = cascade_mod.unmatched;
+const index_mod = @import("index.zig");
 const cascade_custom = @import("custom.zig");
 const CustomEntry = cascade_custom.CustomEntry;
 const CustomMap = cascade_custom.CustomMap;
@@ -649,6 +650,7 @@ pub fn styleOf(w: *Walk, given: ?*const css.Element, kept: *const element.Elemen
         .parent_script = if (parent) |p| w.scriptOf(p.element) else .none,
         .root_script = if (root_style != null) w.scriptOf(w.levels.items()[0].element) else .none,
     };
+    if (index_mod.scrollBit(pseudo) != null) context.laid_elsewhere = true;
     if (pseudo == 0) {
         const e = w.open.items()[w.depth - 1];
         context.sibling_index = @floatFromInt(e.index);
@@ -702,6 +704,9 @@ pub fn workOut(w: *Walk, given: ?*const css.Element, parent_customs: *const Cust
     if ((pseudo == before_code or pseudo == after_code) and !w.decided.isSet(content_id)) return null;
     customs.* = try w.customProperties(parent_customs, null);
     if (own_level) w.levels.items()[w.depth - 1].customs = customs.*;
+    // Custom properties that may read its attributes (`attr()`, 1.47):
+    // its style its own, not shared.
+    if (w.custom_decided.len > 0 and cascade_custom.ownMentionsAttr(w)) b.sibling_read = true;
     // The writing mode and direction, which the logical properties
     // are mapped by.
     try w.decide(.horizontal_tb, .ltr, &flow, false);
@@ -788,6 +793,8 @@ pub fn computePending(w: *Walk, b: *computed.Builder, property: properties.Id, d
     const inherited = properties.get(property).inherited;
     const text = declared.textOf(.{ .start = pending.start, .end = pending.end });
     const read = try w.substitutedOf(text, pending.from, pending.unitless, customs);
+    // Its value is the element's own: not shared with another (1.47).
+    if (read.read_attribute) b.sibling_read = true;
     if (read.valid) {
         for (read.out.items()) |d| {
             if (d.property != property and !(properties.get(d.property).logical != null and physicalOf(d.property, b.text.writing_mode, b.text.direction) == property)) continue;
@@ -830,14 +837,17 @@ pub fn substitutedOf(w: *Walk, text: []const u8, from: properties.Id, unitless: 
         at.* = made;
         break :made made;
     };
-    if (slot.customs == customs and slot.from == from and slot.unitless == unitless and std.mem.eql(u8, slot.written, text)) {
+    if (!slot.read_attribute and slot.customs == customs and slot.from == from and slot.unitless == unitless and std.mem.eql(u8, slot.written, text)) {
         return slot;
     }
     slot.clear(m);
     errdefer slot.clear(m);
     w.text.clear();
-    var resolver = MapResolver{ .walk = w, .map = customs };
+    // `attr()` reads the element entered last, a pseudo-element's
+    // originating element too (1.47).
+    var resolver = MapResolver{ .walk = w, .map = customs, .element = if (w.depth > 0) w.open.items()[w.depth - 1] else null };
     const ok = try custom.substitute(m, text, resolver.resolver(), &w.text, 0);
+    slot.read_attribute = resolver.read_attribute;
     slot.written = m.alloc(u8, text.len) orelse return error.OutOfMemory;
     @memcpy(slot.written, text);
     if (ok) {
@@ -1065,6 +1075,7 @@ pub fn stylePseudo(w: *Walk, pseudo: css.Pseudo) Error!?*const css.Style {
     const code: u8 = @intCast(@intFromEnum(pseudo) + 1);
     // A cue's root with a track's sheets attached (1.33) is styled
     // here: what was styled ahead knew none.
+    if (scrollPseudo(pseudo)) return w.scrollPseudoMatched(level, pseudo, code);
     if (level.answer) |a| if (w.last_given != null and a.knows(code) and !(code == cue_code and w.cueSheetsHere())) {
         const answered = a.pseudoOf(code);
         if (!w.cascade.ahead.check) return answered;
@@ -1073,6 +1084,74 @@ pub fn stylePseudo(w: *Walk, pseudo: css.Pseudo) Error!?*const css.Style {
         return fresh;
     };
     return w.pseudoMatched(level, pseudo, code);
+}
+
+/// A scroll marker, marker group or button (1.47).
+fn scrollPseudo(pseudo: css.Pseudo) bool {
+    return switch (pseudo) {
+        .scroll_marker, .scroll_marker_group, .scroll_button_block_start, .scroll_button_inline_start, .scroll_button_inline_end, .scroll_button_block_end, .column_scroll_marker => true,
+        else => false,
+    };
+}
+
+/// A scroll marker's, marker group's or button's style (1.47): what
+/// follows the pseudo-element matched with the states the element has
+/// as it is now given - the caller sets `target_current`, `disabled`,
+/// `focus`, `hover` and `active` while it asks for the marker or the
+/// button they are of -, what comes before it with the element's own; a
+/// physical `::scroll-button()` by the
+/// element's writing mode and direction. Null for a marker and a button
+/// no rule of the page or the user names, which makes no box; the
+/// group always has a style.
+pub fn scrollPseudoMatched(w: *Walk, level: *const Level, pseudo: css.Pseudo, code: u8) Error!?*const css.Style {
+    // None that no rule of the page's names makes a box: not matched
+    // again for it.
+    if (pseudo != .scroll_marker_group) {
+        const bit = index_mod.scrollBit(code) orelse return null;
+        if (w.cascade.index.scroll_named & bit == 0) return null;
+    }
+    // The states given now the marker's or the button's own, the
+    // element's kept for what comes before the pseudo-element.
+    const kept = level.element;
+    const was = kept.pseudo_state;
+    const given: element.State = if (w.last_given) |g| @bitCast(g.state) else kept.state;
+    const now: element.State = .{
+        .hover = given.hover,
+        .active = given.active,
+        .focus = given.focus,
+        .focus_visible = given.focus_visible,
+        .disabled = given.disabled,
+        .target_current = given.target_current,
+    };
+    var axes: ?[2]u8 = null;
+    const button = switch (pseudo) {
+        .scroll_button_block_start, .scroll_button_inline_start, .scroll_button_inline_end, .scroll_button_block_end => true,
+        else => false,
+    };
+    if (button and w.cascade.index.any_buttons) if (level.style) |s| {
+        if (s.text.writing_mode != .horizontal_tb or s.text.direction == .rtl) axes = .{ @intFromEnum(s.text.writing_mode), @intFromBool(s.text.direction == .rtl) };
+    };
+    const again = @as(u64, @bitCast(now)) != @as(u64, @bitCast(was)) or axes != null;
+    if (again) {
+        kept.pseudo_state = now;
+        w.button_axes = axes;
+        w.matched_at = unmatched;
+    }
+    defer if (again) {
+        kept.pseudo_state = was;
+        w.button_axes = null;
+        w.matched_at = unmatched;
+    };
+    try w.ensureMatched();
+    if (pseudo != .scroll_marker_group) {
+        const occurrences = w.cascade.index.occurrences.items();
+        const any = for (w.pseudo_matched.items()) |found| {
+            if (found.pseudo == code and occurrences[found.occurrence].origin != .user_agent) break true;
+        } else false;
+        if (!any) return null;
+    }
+    const as_parent = Level{ .element = level.element, .style = level.style, .customs = level.customs, .mark = level.mark, .zoom = level.zoom };
+    return w.styleOf(null, level.element, &as_parent, w.pseudo_matched.items(), code);
 }
 
 /// `stylePseudo` worked out from the element's rules.

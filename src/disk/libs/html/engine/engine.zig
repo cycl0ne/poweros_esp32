@@ -198,5 +198,10 @@ test {
     _ = @import("tests/paint_r38.zig");
     _ = @import("tests/review38a.zig");
     _ = @import("tests/review38b.zig");
+    _ = @import("tests/permission_r39.zig");
+    _ = @import("tests/review39b.zig");
+    _ = @import("tests/scroll_r39.zig");
+    _ = @import("tests/review39a.zig");
+    _ = @import("tests/review39c.zig");
     _ = @import("tests/page.zig");
 }

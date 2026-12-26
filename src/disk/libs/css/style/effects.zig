@@ -1062,6 +1062,24 @@ pub fn boxReflect(b: *Builder, s: Source) Error!void {
     b.effects.box_reflect = reflect;
 }
 
+/// `object-view-box` (approved 2026-12-25, since 1.47): none, or the
+/// insets of `inset()`; `xywh()` and `rect()` as the insets Chrome 159
+/// computes them to (`computed.shapeFunction`'s), with their `round`
+/// radii, kept for the computed value alone (Chrome 159 draws no
+/// rounding).
+pub fn objectViewBox(b: *Builder, s: Source) Error!void {
+    var view = css.ObjectViewBox{};
+    var i: usize = 0;
+    while (i < s.matches.len) : (i += 1) {
+        const m = s.matches[i];
+        if (m.role != .function) continue;
+        const shape = try computed.shapeFunction(b, s, m, s.matches[i + 1 ..][0..m.inner]);
+        if (shape.kind == .inset) view = .{ .none = false, .inset = shape.lengths, .round = shape.round };
+        i += m.inner;
+    }
+    b.effects.object_view_box = view;
+}
+
 /// Whether two basic shapes are the same, their paths' data compared.
 fn sameShape(a: css.ShapeOutside, z: css.ShapeOutside) bool {
     var x = a;

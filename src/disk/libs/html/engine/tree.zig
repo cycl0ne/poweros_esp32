@@ -104,6 +104,11 @@ pub const Doc = struct {
     public: Document,
     pool: Pool,
     memory: Memory,
+    /// Counted up by each change a program makes through the DOM's
+    /// calls (`dom.zig`) - an attribute set or taken away, a node put in
+    /// or taken out -: a page styled at another count is styled again
+    /// (`Page.layOutAsked`, since 1.77).
+    changes: u32 = 0,
 
     pub fn of(document: *const Document) *Doc {
         return @constCast(@as(*const Doc, @fieldParentPtr("public", document)));

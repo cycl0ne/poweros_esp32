@@ -12,6 +12,7 @@ const memory_mod = @import("../../memory.zig");
 const tree = @import("../../tree.zig");
 const seam = @import("../seam.zig");
 const box_mod = @import("../box.zig");
+const permission_mod = @import("../permission.zig");
 const flow = @import("../flow.zig");
 const pictures_mod = @import("../pictures.zig");
 const sources = @import("../sources.zig");
@@ -1020,9 +1021,16 @@ pub fn roundOf(p: *Painter, box: *const Box, st: *const css.Style, own: Area, si
         // A corner with a radius of nothing either way is square
         // whatever the box's size.
         if (isNothing(r.horizontal) or isNothing(r.vertical)) continue;
-        const across = toPx(p.layout.length(r.horizontal, own.width));
-        const down = toPx(p.layout.length(r.vertical, own.height));
+        var across = toPx(p.layout.length(r.horizontal, own.width));
+        var down = toPx(p.layout.length(r.vertical, own.height));
         if (across <= 0 or down <= 0) continue;
+        // A permission element's corner not as round one way as the
+        // other: at most a quarter of its width across, half its height
+        // down, as Chrome 159 has it (`permission.zig`, since 1.77).
+        if (!std.meta.eql(r.horizontal, r.vertical) and permission_mod.isElementBox(box)) {
+            across = @min(across, toPx(p.layout.length(.{ .percent = 25 }, own.width)));
+            down = @min(down, toPx(p.layout.length(.{ .percent = 50 }, own.height)));
+        }
         radii[i] = .{ across, down };
         any = true;
     }

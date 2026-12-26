@@ -28,6 +28,7 @@ const syntax = @import("syntax.zig");
 const tokens = @import("tokens.zig");
 const grammar = @import("grammar.zig");
 const values_module = @import("values.zig");
+const properties = @import("properties.zig");
 
 pub const Error = error{OutOfMemory};
 
@@ -234,6 +235,11 @@ pub const Resolver = struct {
     variable: *const fn (context: *anyopaque, name: []const u8, depth: u32) Error!?Value,
     /// An environment variable's value; null for one not known.
     environment: *const fn (context: *anyopaque, name: []const u8) ?Value = defaultEnvironment,
+    /// The value of the styled element's attribute of no namespace named
+    /// `name`, for `attr()` (CSS Values 5's 7.7, 1.47); null for one it
+    /// does not have. Null where no element is styled: `attr()` is then
+    /// left as it is written.
+    attribute: ?*const fn (context: *anyopaque, name: []const u8) ?[]const u8 = null,
 };
 
 /// The environment variables of a screen with square corners and no
@@ -316,7 +322,7 @@ fn substituteRange(values: *const syntax.Values, range: syntax.Range, from: u32,
     var i = range.start;
     while (i < range.end) {
         const v = &items[i];
-        if (v.kind == .function and isSubstitution(values.string(v.value))) {
+        if (v.kind == .function and (isSubstitution(values.string(v.value)) or (resolver.attribute != null and isAttr(values.string(v.value))))) {
             // What it names and its fallback stand one deeper.
             if (depth >= max_depth) return false;
             try copyText(values, at, v.from, w);
@@ -340,12 +346,39 @@ fn mayName(text: []const u8) bool {
     while (std.mem.indexOfScalarPos(u8, text, at, '(')) |paren| : (at = paren + 1) {
         const name = text[paren - 3 .. paren];
         if (std.ascii.eqlIgnoreCase(name, "var") or std.ascii.eqlIgnoreCase(name, "env")) return true;
+        if (paren >= 4 and isAttr(text[paren - 4 .. paren])) return true;
     }
     return false;
 }
 
 fn isSubstitution(name: []const u8) bool {
     return std.ascii.eqlIgnoreCase(name, "var") or std.ascii.eqlIgnoreCase(name, "env");
+}
+
+/// `attr()` (1.47).
+pub fn isAttr(name: []const u8) bool {
+    return std.ascii.eqlIgnoreCase(name, "attr");
+}
+
+/// Whether a text may have an `attr()` in it (1.47): `attr(` in any
+/// case, or an escape, which may spell one.
+pub fn mentionsAttr(text: []const u8) bool {
+    if (std.mem.indexOfScalar(u8, text, '\\') != null) return true;
+    var at: usize = 4;
+    while (std.mem.indexOfScalarPos(u8, text, at, '(')) |paren| : (at = paren + 1) {
+        if (isAttr(text[paren - 4 .. paren])) return true;
+    }
+    return false;
+}
+
+/// Whether a range has an `attr()` in it, at any depth (1.47).
+pub fn hasAttr(values: *const syntax.Values, range: syntax.Range) bool {
+    const items = values.items();
+    var i = range.start;
+    while (i < range.end) : (i += 1) {
+        if (items[i].kind == .function and isAttr(values.string(items[i].value))) return true;
+    }
+    return false;
 }
 
 /// Text written as it is, from `from` to `to`; its edges are those of
@@ -359,6 +392,7 @@ fn copyText(values: *const syntax.Values, from: u32, to: u32, w: *Writer) Error!
 fn substituteCall(values: *const syntax.Values, index: u32, resolver: Resolver, w: *Writer, depth: u32) Error!bool {
     const items = values.items();
     const call = &items[index];
+    if (isAttr(values.string(call.value))) return substituteAttr(values, index, resolver, w, depth);
     const is_var = std.ascii.eqlIgnoreCase(values.string(call.value), "var");
     const inner = syntax.inside(values, index);
     var cursor = syntax.Cursor.of(values, inner);
@@ -383,9 +417,16 @@ fn substituteCall(values: *const syntax.Values, index: u32, resolver: Resolver, 
     }
     if (!has_fallback) return false;
     cursor.skip();
+    return substituteFallback(values, inner, cursor.at, resolver, w, depth);
+}
+
+/// A `var()`'s, `env()`'s or `attr()`'s fallback, from `after` (past
+/// its comma) to the end of `inner`, the call's arguments.
+fn substituteFallback(values: *const syntax.Values, inner: syntax.Range, after: u32, resolver: Resolver, w: *Writer, depth: u32) Error!bool {
+    const items = values.items();
     // The fallback: everything after the comma, white space at its ends
     // left off.
-    var start = cursor.at;
+    var start = after;
     while (start < inner.end and items[start].kind == .whitespace) start += 1;
     var end = inner.end;
     var last_value: ?u32 = null;
@@ -414,6 +455,132 @@ fn substituteCall(values: *const syntax.Values, index: u32, resolver: Resolver, 
     const from = items[start].from;
     const to = items[last_value.?].to;
     return substituteRange(values, .{ .start = start, .end = end }, from, to, resolver, w, depth + 1);
+}
+
+/// What an `attr()` reads its attribute as (1.47): a `<string>` where
+/// it names no type (or `raw-string`), the syntax `type()` names, or a
+/// number in the unit it names.
+const AttrType = union(enum) { string, typed: []const u8, unit: []const u8 };
+
+/// One `attr()` (CSS Values 5's 7.7, 1.47), `depth` deep: the styled
+/// element's attribute's value - a string where it names no type, else
+/// read as its type, which it must be -, else its fallback; with none,
+/// an empty string where it names no type, else nothing (invalid at
+/// computed-value time). What an attribute's value holds is not
+/// substituted again.
+fn substituteAttr(values: *const syntax.Values, index: u32, resolver: Resolver, w: *Writer, depth: u32) Error!bool {
+    const items = values.items();
+    const inner = syntax.inside(values, index);
+    var cursor = syntax.Cursor.of(values, inner);
+    cursor.skipWhitespace();
+    if (cursor.kind() != .ident) return false;
+    const name = values.string(cursor.value().value);
+    cursor.skip();
+    cursor.skipWhitespace();
+    var kind: AttrType = .string;
+    if (!cursor.done() and cursor.kind() != .comma) {
+        const v = cursor.value();
+        switch (v.kind) {
+            .function => {
+                if (!std.ascii.eqlIgnoreCase(values.string(v.value), "type")) return false;
+                const open = std.mem.indexOfScalarPos(u8, values.text, v.from, '(') orelse return false;
+                if (v.to <= open + 1 or v.flags.unclosed) return false;
+                kind = .{ .typed = values.text[open + 1 .. v.to - 1] };
+            },
+            .ident => {
+                const word = values.string(v.value);
+                if (!std.ascii.eqlIgnoreCase(word, "raw-string")) {
+                    const unit = values_module.unitOf(word) orelse return false;
+                    _ = unit;
+                    kind = .{ .unit = word };
+                }
+            },
+            .delim => {
+                if (values.text[v.from] != '%') return false;
+                kind = .{ .unit = "%" };
+            },
+            else => return false,
+        }
+        cursor.skip();
+        cursor.skipWhitespace();
+    }
+    const has_fallback = cursor.kind() == .comma;
+    if (!has_fallback and !cursor.done()) return false;
+    const read = resolver.attribute orelse return false;
+    if (read(resolver.context, name)) |text| {
+        if (try writeAttr(w, kind, text)) return true;
+    }
+    if (!has_fallback) {
+        if (kind != .string) return false;
+        try w.raw("\"\"", .other, .other);
+        return true;
+    }
+    cursor.skip();
+    _ = items;
+    return substituteFallback(values, inner, cursor.at, resolver, w, depth);
+}
+
+/// An attribute's value written as an `attr()` reads it (1.47); false
+/// where it is not of its type.
+fn writeAttr(w: *Writer, kind: AttrType, text: []const u8) Error!bool {
+    const m = w.memory;
+    switch (kind) {
+        .string => {
+            var quoted: List(u8) = .{};
+            defer quoted.deinit(m);
+            if (!quoted.append(m, '"')) return error.OutOfMemory;
+            for (text) |c| {
+                const ok = switch (c) {
+                    '"', '\\' => quoted.append(m, '\\') and quoted.append(m, c),
+                    '\n' => quoted.appendSlice(m, "\\a "),
+                    0 => quoted.appendSlice(m, "\u{FFFD}"),
+                    else => quoted.append(m, c),
+                };
+                if (!ok) return error.OutOfMemory;
+            }
+            if (!quoted.append(m, '"')) return error.OutOfMemory;
+            try w.raw(quoted.items(), .other, .other);
+            return true;
+        },
+        .unit => |unit| {
+            var values = syntax.read(m, text, .{}) catch return error.OutOfMemory;
+            defer values.deinit(m);
+            var cursor = syntax.Cursor.of(&values, values.all());
+            cursor.skipWhitespace();
+            if (cursor.done() or cursor.kind() != .number) return false;
+            const number = cursor.value();
+            const written = values.text[number.from..number.to];
+            cursor.skip();
+            cursor.skipWhitespace();
+            if (!cursor.done()) return false;
+            // A number then its unit: one dimension (or percentage), as
+            // `1e3` and `px` make `1e3px`.
+            try w.raw(written, .number, .number);
+            w.last = .none;
+            try w.bytes(unit);
+            w.last = if (unit[0] == '%') .percentage else .dimension;
+            return true;
+        },
+        .typed => |written| {
+            var syntax_of = (try parseSyntax(m, written)) orelse return false;
+            defer syntax_of.deinit(m);
+            var values = syntax.read(m, text, .{}) catch return error.OutOfMemory;
+            defer values.deinit(m);
+            const trimmed = trim(text);
+            if (trimmed.len == 0 and !syntax_of.universal) return false;
+            // No `var()`, `env()` nor `attr()` in it: what it holds is
+            // taken as it is, not substituted (CSS Values 5's
+            // attr-tainting, kept simple).
+            for (values.items()) |*v| if (v.kind == .function and (isSubstitution(values.string(v.value)) or isAttr(values.string(v.value)))) return false;
+            var store: grammar.Store = .{};
+            defer store.deinit(m);
+            if (!try matchesSyntax(m, &syntax_of, &values, values.all(), &store, properties.grammars)) return false;
+            const from: u32 = @intCast(std.mem.indexOf(u8, text, trimmed) orelse 0);
+            const to: u32 = from + @as(u32, @intCast(trimmed.len));
+            try w.raw(trimmed, firstEdge(&values, from, to), lastEdge(&values, from, to));
+            return true;
+        },
+    }
 }
 
 // --- names --------------------------------------------------------------------------

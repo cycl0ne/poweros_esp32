@@ -287,12 +287,50 @@ pub fn firstOption(select: *const Node) ?*const Node {
     return nextOptionOf(select, null);
 }
 
+/// Its options as HTML's select's new content model has them, as
+/// Chrome 159 does (since 1.77): those anywhere under it whose nearest
+/// select it is (`optionSelect`) - in a `<div>` too -, none under
+/// another option, a `<datalist>`, an `<hr>` or another select.
 pub fn nextOptionOf(select: *const Node, after: ?*const Node) ?*const Node {
     var at: ?*const Node = if (after) |a| tree.nextSkipping(a, select) else select.first;
     while (at) |n| {
-        if (isHtml(n, .option)) return n;
-        // Into a group's options, past anything else's.
-        at = if (isHtml(n, .optgroup)) tree.nextInTree(n, select) else tree.nextSkipping(n, select);
+        if (isHtml(n, .option)) {
+            if (optionSelect(n) == select) return n;
+            at = tree.nextSkipping(n, select);
+            continue;
+        }
+        const past = n.kind != tree.ELEMENT or isHtml(n, .select) or isHtml(n, .datalist) or isHtml(n, .hr);
+        at = if (past) tree.nextSkipping(n, select) else tree.nextInTree(n, select);
+    }
+    return null;
+}
+
+/// An option's nearest select (HTML's "option element's nearest
+/// ancestor select", since 1.77): none past a `<datalist>`, an `<hr>`,
+/// another option or a second group.
+pub fn optionSelect(option: *const Node) ?*const Node {
+    var group = false;
+    var at = option.parent;
+    while (at) |a| : (at = a.parent) {
+        if (a.kind != tree.ELEMENT) return null;
+        if (isHtml(a, .select)) return a;
+        if (isHtml(a, .datalist) or isHtml(a, .hr) or isHtml(a, .option)) return null;
+        if (isHtml(a, .optgroup)) {
+            if (group) return null;
+            group = true;
+        }
+    }
+    return null;
+}
+
+/// A group's nearest select, as an option's (`optionSelect`): none past
+/// a `<datalist>`, an `<hr>`, an option or another group.
+pub fn groupSelect(group: *const Node) ?*const Node {
+    var at = group.parent;
+    while (at) |a| : (at = a.parent) {
+        if (a.kind != tree.ELEMENT) return null;
+        if (isHtml(a, .select)) return a;
+        if (isHtml(a, .datalist) or isHtml(a, .hr) or isHtml(a, .option) or isHtml(a, .optgroup)) return null;
     }
     return null;
 }

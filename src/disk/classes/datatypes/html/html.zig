@@ -346,8 +346,8 @@ const TagItem = utility.TagItem;
 pub const Library = gadgets.ClassLibrary(.{
     .name = hdc.HTMLDTCLASS,
     .version = 2,
-    .revision = 25,
-    .date = "25.12.2026",
+    .revision = 26,
+    .date = "26.12.2026",
     .super = dtc.DATATYPESCLASS,
     .opens = &.{ datatypes.DATATYPESNAME, html.HTMLNAME, iffparse.IFFPARSENAME, dos.DOSNAME },
     .Instance = Data,
@@ -422,6 +422,9 @@ const POINT_REVISION = 62;
 /// html.library 1.67: the user's settings of captions read again
 /// (`PagePrefsChanged`, since 2.23).
 const PREFS_REVISION = 67;
+/// html.library 1.77: scroll markers and buttons, `:hover` and `:active`
+/// theirs where the pointer is over them.
+const SCROLL_BOXES_REVISION = 77;
 /// The first exec that tells how many cores it runs on (`CoreCount`),
 /// and posts jobs to their workers (`PostWork`, 1.27).
 const EXEC_CORES_REVISION = 33;
@@ -667,6 +670,12 @@ pub const Data = extern struct {
     /// those that have `:hover` and `:active`, by the layout process.
     hover_asked: ?*const html.Node = null,
     hovered: ?*const html.Node = null,
+    /// The box that scrolls where `:hover` was last asked, by the input
+    /// task: a scroll marker or button is outside the scroller its
+    /// element or its own content is in, and asked again for as the
+    /// pointer moves onto it (html.library 1.77).
+    hover_scroller: ?*const html.Node = null,
+    scroll_boxes: bool = false,
     /// The titles found under the pointer (`HTMLDTA_Title`, since 2.25),
     /// by the input task: two, the one told and the one the next is
     /// found in, so that what the program reads is not written into as
@@ -844,6 +853,7 @@ fn make(base: *Base, cl: *Class, o: *Object, dl: *DosBase, given: ?[*]const TagI
     own.media = hb.lib().revision >= MEDIA_REVISION or hb.lib().version > html.HTML_VERSION;
     own.points = hb.lib().revision >= POINT_REVISION or hb.lib().version > html.HTML_VERSION;
     own.prefs = own.media and (hb.lib().revision >= PREFS_REVISION or hb.lib().version > html.HTML_VERSION);
+    own.scroll_boxes = hb.lib().revision >= SCROLL_BOXES_REVISION or hb.lib().version > html.HTML_VERSION;
     if (sys.lib().revision >= EXEC_CORES_REVISION or sys.lib().version > 1) own.cores = @max(sys.CoreCount(), 1);
     // Told of the pointer's moves over it, for the pointer the page asks
     // and its `:hover` (intuition 1.124; an older one does not look).
@@ -2763,7 +2773,12 @@ fn hover(base: *Base, cl: *Class, o: *Object, h: *gc.GpHover) usize {
     // Over a film or a sound that plays, `:hover` given again as the
     // pointer moves: its controls shown 2.5 seconds more (since 2.20).
     const on_media = own.media and target != null and mediaOf(htmlOf(base), target) != null;
-    const again = own.moving and on_media;
+    // Onto a scroll marker or button from its element, or off it: the
+    // same element, but out of the scroller it is in - or in it -, its
+    // `:hover` given again for the marker's or the button's own.
+    const scroller_moved = own.scroll_boxes and target != null and target == own.hover_asked and hit.scroller != own.hover_scroller;
+    own.hover_scroller = hit.scroller;
+    const again = (own.moving and on_media) or scroller_moved;
     askHover(base, o, own, target, again, h.gadget_info);
     // Over a film's or a sound's controls, the page told where the
     // pointer is - and once more as it leaves them -: the part under it

@@ -2301,6 +2301,38 @@ fn objectPosition(out: *Writer, style: *const css.Style) Error!Written {
     return .written;
 }
 
+/// `object-view-box` (since 1.47): none, or its insets as `inset()`,
+/// as Chrome 159 computes `xywh()` and `rect()`.
+fn objectViewBox(out: *Writer, style: *const css.Style) Error!Written {
+    const view = style.effects.object_view_box;
+    if (view.none) {
+        try out.writeAll("none");
+        return .written;
+    }
+    // Its `round` too, but where all four corners are 0, as Chrome 159
+    // writes it.
+    try shapeText(out, .{ .kind = .inset, .lengths = view.inset, .round = view.round, .round_given = true });
+    return .written;
+}
+
+/// `scroll-marker-group` (since 1.47): none, or its place and its kind
+/// both, as Chrome 159 computes `before` to `before links`.
+fn scrollMarkerGroup(out: *Writer, style: *const css.Style) Error!Written {
+    const g = style.containment.scroll_marker_group;
+    if (g.place == .none) {
+        try out.writeAll("none");
+        return .written;
+    }
+    try keyword(out, g.place);
+    try out.writeAll(if (g.tabs) " tabs" else " links");
+    return .written;
+}
+
+fn scrollTargetGroup(out: *Writer, style: *const css.Style) Error!Written {
+    try out.writeAll(if (style.containment.scroll_target_group_auto) "auto" else "none");
+    return .written;
+}
+
 fn imageOrientation(out: *Writer, style: *const css.Style) Error!Written {
     try out.writeAll(if (style.effects.image_orientation_none) "none" else "from-image");
     return .written;
@@ -3062,7 +3094,10 @@ const writers = std.StaticStringMap(Fn).initComptime(.{
     .{ "border-image-repeat", &borderImageRepeat },
     .{ "object-fit", &objectFit },
     .{ "object-position", &objectPosition },
+    .{ "object-view-box", &objectViewBox },
     .{ "image-orientation", &imageOrientation },
+    .{ "scroll-marker-group", &scrollMarkerGroup },
+    .{ "scroll-target-group", &scrollTargetGroup },
     .{ "backdrop-filter", &backdropFilter },
     .{ "mask-mode", effectsList(css.MaskMode, "mask_mode_count", "mask_modes", "match-source", keywordItem(css.MaskMode)) },
     .{ "mask-repeat", effectsList(css.BackgroundRepeat, "mask_repeat_count", "mask_repeats", "repeat", backgroundRepeat) },

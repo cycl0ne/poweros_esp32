@@ -455,8 +455,28 @@ pub const LIBRARY_VERSION = 1;
 /// 46: calc percentages in conic gradients; percentages inside
 /// min/max/clamp in lengths wait for their basis, which may be
 /// negative.
-pub const LIBRARY_REVISION = 46;
-const BUILD_DATE = "25.12.2026";
+/// 47: object-view-box read: none, inset(), xywh() and rect() computed
+/// to insets, filling css.Effects.object_view_box, its insets and
+/// round radii zoomed with the element and its round kept in the
+/// computed value, as Chrome 159 has them; ::picker(select),
+/// ::picker-icon, ::checkmark and ::permission-icon parsed and styled
+/// (StylePseudo), also after ::slotted(), the UA-only
+/// :-internal-base-select worked out in a second cascade of a select
+/// whose appearance is base-select; typed attr() outside content
+/// (type(), raw-string, units, fallback, invalid at computed-value
+/// time), also in custom properties, resolved on the element that
+/// declares them, such styles and custom maps not shared or kept, so a
+/// changed attribute is read again on restyle; ::scroll-marker,
+/// ::scroll-marker-group, ::scroll-button() (four logical values, the
+/// physical names and *, :disabled/:enabled), ::column::scroll-marker,
+/// :target-current (:target-before/:target-after parsed, never
+/// matching), the scroll-marker-group and scroll-target-group
+/// properties, StylePseudo for them; :focus, :focus-visible, :hover
+/// and :active after ::scroll-marker, ::column::scroll-marker and
+/// ::scroll-button(), the part of the selector before the
+/// pseudo-element matching the element's own states.
+pub const LIBRARY_REVISION = 47;
+const BUILD_DATE = "26.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++

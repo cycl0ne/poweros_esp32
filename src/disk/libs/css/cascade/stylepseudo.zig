@@ -24,8 +24,10 @@ const CSSBase = _base.CSSBase;
 ///   `CSSPE_FIRST_LINE`, `CSSPE_FIRST_LETTER`, `CSSPE_PLACEHOLDER`,
 ///   `CSSPE_SELECTION`, `CSSPE_BACKDROP`, `CSSPE_FILE_SELECTOR_BUTTON`,
 ///   `CSSPE_DETAILS_CONTENT`, `CSSPE_TARGET_TEXT`,
-///   `CSSPE_SPELLING_ERROR`, `CSSPE_GRAMMAR_ERROR` or (since 1.31)
-///   `CSSPE_CUE`.
+///   `CSSPE_SPELLING_ERROR`, `CSSPE_GRAMMAR_ERROR`, (since 1.31)
+///   `CSSPE_CUE` or (since 1.47) `CSSPE_PICKER_SELECT`,
+///   `CSSPE_PICKER_ICON`, `CSSPE_CHECKMARK`, `CSSPE_PERMISSION_ICON`
+///   and the scroll markers' and buttons' numbers.
 ///
 /// RESULT:
 /// The pseudo-element's computed style; null for `::before` and

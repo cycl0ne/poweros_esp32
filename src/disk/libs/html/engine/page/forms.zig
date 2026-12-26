@@ -436,12 +436,7 @@ fn isCheckbox(node: *const Node) bool {
 
 /// The select an option is chosen in.
 fn selectOf(option: *const Node) ?*const Node {
-    var at = option.parent;
-    while (at) |a| : (at = a.parent) {
-        if (isHtml(a, .select)) return a;
-        if (!isHtml(a, .optgroup)) return null;
-    }
-    return null;
+    return fields.optionSelect(option);
 }
 
 /// The form a control belongs to: the one its `form` attribute names,

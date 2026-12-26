@@ -474,6 +474,43 @@ pub const standard =
     \\  border-color: light-dark(rgba(118, 118, 118, 0.3), rgba(195, 195, 195, 0.3));
     \\  color: light-dark(rgba(16, 16, 16, 0.3), rgba(255, 255, 255, 0.3));
     \\}
+    \\/* A scroll container's markers and buttons (CSS Overflow 5's 3 and
+    \\   4), as Chrome 159 styles them: its group a block of its own size
+    \\   and layout containment, a marker a link, a button a `<button>`,
+    \\   greyed where it cannot scroll (since 1.77). Rules of their own:
+    \\   a css.library before 1.47 drops them, not the rules above. */
+    \\::scroll-marker-group { display: block; contain: size layout; }
+    \\::scroll-marker, ::column::scroll-marker {
+    \\  color: #0000EE;
+    \\  text-decoration: underline;
+    \\  cursor: pointer;
+    \\}
+    \\::scroll-button(*) {
+    \\  letter-spacing: initial;
+    \\  word-spacing: initial;
+    \\  line-height: initial;
+    \\  text-transform: initial;
+    \\  text-indent: initial;
+    \\  text-shadow: initial;
+    \\  appearance: auto;
+    \\  display: inline-block;
+    \\  text-align: center;
+    \\  padding-block: 1px;
+    \\  padding-inline: 6px;
+    \\  border: 2px outset ButtonBorder;
+    \\  background-color: ButtonFace;
+    \\  color: ButtonText;
+    \\  font: 13.333333px sans-serif;
+    \\  cursor: default;
+    \\  box-sizing: border-box;
+    \\}
+    \\::scroll-marker:focus-visible, ::column::scroll-marker:focus-visible { outline: auto 1px light-dark(#101010, #EEEEEE); outline-offset: 1px; }
+    \\::scroll-button(*):focus-visible { outline: auto 1px light-dark(#101010, #EEEEEE); }
+    \\::scroll-button(*):disabled {
+    \\  background-color: light-dark(rgba(239, 239, 239, 0.3), rgba(19, 1, 1, 0.3));
+    \\  border-color: light-dark(rgba(118, 118, 118, 0.3), rgba(195, 195, 195, 0.3));
+    \\  color: light-dark(rgba(16, 16, 16, 0.3), rgba(255, 255, 255, 0.3));
+    \\}
     \\select {
     \\  display: inline-block;
     \\  border: 1px solid light-dark(rgb(118, 118, 118), rgb(133, 133, 133));
@@ -521,6 +558,129 @@ pub const standard =
     \\select:is([multiple], [size]):disabled option:checked,
     \\select:is([multiple], [size]) option:checked:disabled {
     \\  color: light-dark(gray, #aaa);
+    \\}
+    \\/* A select of `appearance: base-select` (since 1.77), as Chrome 159's
+    \\   sheet has it: what `:-internal-base-select` matches, the select
+    \\   and what is in it, the cascade works out - the select's own
+    \\   appearance cascaded first. Its button a box of its content, its
+    \\   first child `<button>` that content, its picker below it while it
+    \\   is open; a list of `size` or `multiple` lists what it holds. */
+    \\select:-internal-base-select {
+    \\  display: inline-flex;
+    \\  box-sizing: border-box;
+    \\  border: 1px solid currentColor;
+    \\  border-radius: 0.5em;
+    \\  padding-block: 0.25em;
+    \\  padding-inline: 0.5em;
+    \\  gap: 0.5em;
+    \\  background-color: transparent;
+    \\  color: inherit;
+    \\  font: inherit;
+    \\  text-align: inherit;
+    \\  white-space: normal;
+    \\  cursor: auto;
+    \\  user-select: none;
+    \\  min-inline-size: 24px;
+    \\  min-block-size: max(24px, 1lh);
+    \\}
+    \\select:-internal-base-select:disabled {
+    \\  color: color-mix(currentColor 50%, transparent);
+    \\  border-color: currentColor;
+    \\  opacity: 1;
+    \\}
+    \\select:-internal-base-select:enabled:hover { background-color: color-mix(currentColor 10%, transparent); }
+    \\select:-internal-base-select:enabled:active { background-color: color-mix(currentColor 20%, transparent); }
+    \\select:-internal-base-select:is([multiple], [size]:not([size="0"], [size="1"])) {
+    \\  display: inline-block;
+    \\  overflow: auto;
+    \\  border: 1px solid;
+    \\  border-radius: 0;
+    \\  padding: 0;
+    \\  gap: normal;
+    \\  vertical-align: baseline;
+    \\  white-space: normal;
+    \\  field-sizing: content;
+    \\  box-sizing: content-box;
+    \\  block-size: calc(max(24px, 1lh) * attr(size type(<integer>), 4));
+    \\}
+    \\select:-internal-base-select > button:first-child {
+    \\  display: contents;
+    \\  appearance: none;
+    \\  color: inherit;
+    \\  font: inherit;
+    \\}
+    \\select:-internal-base-select::picker-icon {
+    \\  display: block;
+    \\  content: counter(fake-counter-name, disclosure-open);
+    \\  margin-inline-start: auto;
+    \\}
+    \\select:-internal-base-select::picker(select) {
+    \\  display: none;
+    \\  position: fixed;
+    \\  box-sizing: border-box;
+    \\  border: 1px solid;
+    \\  padding: 0;
+    \\  margin: 0;
+    \\  inset: auto;
+    \\  color: CanvasText;
+    \\  background-color: Canvas;
+    \\  min-block-size: 1lh;
+    \\  overflow: auto;
+    \\  width: fit-content;
+    \\  height: fit-content;
+    \\  user-select: none;
+    \\}
+    \\select:-internal-base-select:open::picker(select) { display: block; }
+    \\select:-internal-base-select option {
+    \\  display: flex;
+    \\  align-items: center;
+    \\  gap: 0.5em;
+    \\  padding-block: 0;
+    \\  padding-inline: 0.5em;
+    \\  min-inline-size: 24px;
+    \\  min-block-size: max(24px, 1lh);
+    \\  white-space: nowrap;
+    \\  user-select: none;
+    \\}
+    \\select:-internal-base-select option:checked { background-color: transparent; color: inherit; }
+    \\select:-internal-base-select option::checkmark { content: "\2713" / ""; }
+    \\select:-internal-base-select option:not(:checked)::checkmark { visibility: hidden; }
+    \\select:-internal-base-select optgroup option::before { content: none; }
+    \\select:-internal-base-select:disabled option,
+    \\select:-internal-base-select:disabled option:checked,
+    \\select:-internal-base-select optgroup:disabled { color: inherit; }
+    \\select:-internal-base-select:enabled option:disabled,
+    \\select:-internal-base-select:enabled optgroup:disabled > legend {
+    \\  color: color-mix(currentColor 50%, transparent);
+    \\}
+    \\select:-internal-base-select option:enabled:hover { background-color: color-mix(currentColor 10%, transparent); }
+    \\select:-internal-base-select option:enabled:active { background-color: color-mix(currentColor 20%, transparent); }
+    \\select:-internal-base-select optgroup { display: block; font-weight: bolder; }
+    \\select:-internal-base-select legend {
+    \\  font-weight: bolder;
+    \\  padding-inline: 0.5em;
+    \\  min-block-size: 1lh;
+    \\}
+    \\geolocation, usermedia, microphone, camera, install, permission {
+    \\  display: inline-block;
+    \\  vertical-align: middle;
+    \\  background-color: rgb(239, 239, 239);
+    \\  border: 1px solid black;
+    \\  border-radius: 3px;
+    \\  padding: 8px 16px;
+    \\  cursor: pointer;
+    \\}
+    \\geolocation, usermedia, microphone, camera, install {
+    \\  min-block-size: 1em;
+    \\  max-block-size: 3em;
+    \\  min-inline-size: fit-content;
+    \\}
+    \\geolocation::permission-icon, usermedia::permission-icon, microphone::permission-icon, camera::permission-icon, install::permission-icon {
+    \\  display: block;
+    \\  block-size: 1.3em;
+    \\  margin-inline-end: 5px;
+    \\  fill: currentColor;
+    \\  fill-rule: evenodd;
     \\}
     \\meter, progress {
     \\  box-sizing: border-box;

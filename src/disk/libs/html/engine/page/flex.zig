@@ -551,6 +551,15 @@ fn sizeItem(f: *Flex, it: *Item) Error!void {
         } else {
             it.least = flow.specifiedSize(l, c, least_prop, mainBasisOf(f, it), it.bp_main) orelse 0;
         }
+        // A customizable select's button no smaller than its content
+        // where its least size is the system sheet's: Chrome 159's is
+        // `calc-size(auto, max(size, 24px, 1lh))`, which css.library
+        // reads not (since 1.77).
+        if (least_prop.kind == .length_percentage and least_prop.value.expression == null and least_prop.value.percent == 0) {
+            if (try flow.baseSelectLeast(l, c, axes.horizontal)) |floor| {
+                if (@abs(seam.fromPx(least_prop.value.px) - floor) <= 1) it.least = @max(it.least, try automaticLeast(f, it, main_prop, measured));
+            }
+        }
     } else {
         it.least = if (f.box.style.layout.webkit_box) 0 else try automaticLeast(f, it, main_prop, measured);
     }
@@ -732,15 +741,15 @@ fn replacedMain(f: *Flex, it: *Item) i32 {
     const c = it.box;
     const horizontal = f.axes.horizontal;
     if (knownCross(f, it)) |x| {
-        if (flow.throughRatio(c, x, horizontal)) |v| return v;
+        if (flow.throughRatio(f.l, c, x, horizontal)) |v| return v;
     }
     const bp_w = c.border[left] +| c.border[right] +| c.padding[left] +| c.padding[right];
-    const n = flow.naturalSize(c, f.width, bp_w);
+    const n = flow.naturalSize(f.l, c, f.width, bp_w);
     var v = if (horizontal) n[0] else n[1];
     if (it.most_cross < infinite) {
-        if (flow.throughRatio(c, it.most_cross, horizontal)) |most| v = @min(v, most);
+        if (flow.throughRatio(f.l, c, it.most_cross, horizontal)) |most| v = @min(v, most);
     }
-    if (flow.throughRatio(c, it.least_cross, horizontal)) |least| v = @max(v, least);
+    if (flow.throughRatio(f.l, c, it.least_cross, horizontal)) |least| v = @max(v, least);
     return v;
 }
 
@@ -871,7 +880,7 @@ fn columnWidth(f: *Flex, it: *Item) Error!i32 {
     const c = it.box;
     if (definiteStretch(f, it)) |w| return w;
     if (c.flags.replaced) return replaced(f, it)[0];
-    if (f.measuring) return @max(0, (try flow.contributionOf(l, c)).max -| (if (c.flags.anonymous) 0 else lengthMargins(c.style)) -| it.bp_cross);
+    if (f.measuring) return @max(0, (try flow.contributionOf(l, c)).max -| (if (c.flags.anonymous) 0 else flow.marginsOf(l, c.style)) -| it.bp_cross);
     // A balanced column's lines share its width out between them, its
     // least number of them (Blink's `BuildSpaceForLayout`; since 1.73).
     const available = shared(f, f.width).?;
@@ -1308,7 +1317,7 @@ fn crossSizes(f: *Flex) Error!void {
                 // sets its width: its hypothetical size across, which a
                 // line it stretches in is as thick as.
                 if (c.style.box.width.kind == .auto and definiteStretch(f, it) == null) {
-                    const across = if (c.flags.replaced) flow.throughRatio(c, it.target, true) else byRatio(f, it, it.target, false);
+                    const across = if (c.flags.replaced) flow.throughRatio(f.l, c, it.target, true) else byRatio(f, it, it.target, false);
                     if (across) |w| it.cross = it.clampCross(w);
                 }
                 try layOutItem(f, it, it.cross +| it.bp_cross, it.target, f.percent_height != null or it.main_definite, false);
@@ -2015,8 +2024,8 @@ fn rowIntrinsic(l: *Layout, box: *Box, axes: Axes) Error!Sizes {
             // InlineSize`): a ratio makes its width of that height.
             const stretched: ?i32 = if (!axes.wraps and stretches(it)) if (height) |h| @max(0, h -| it.margin_cross[0] -| it.margin_cross[1]) else null else null;
             const contribution = try contributionStretched(l, c, height, stretched);
-            // `contributionOf`'s margins are its lengths alone.
-            const own = if (c.flags.anonymous) 0 else lengthMargins(c.style);
+            // `contributionOf`'s margins, their percentages of nothing.
+            const own = if (c.flags.anonymous) 0 else flow.marginsOf(l, c.style);
             const least = contribution.min -| own;
             const most = contribution.max -| own;
             const base = it.base +| it.bp_main;
@@ -2051,15 +2060,6 @@ fn contributionStretched(l: *Layout, c: *Box, basis: ?i32, stretched: ?i32) Erro
 
 /// An item's margins left and right given as lengths, which its
 /// contributions (`flow.contributionOf`) hold.
-fn lengthMargins(st: *const css.Style) i32 {
-    var v: i32 = 0;
-    for ([_]usize{ left, right }) |side| {
-        const mg = st.edges.margin[side];
-        if (mg.kind == .length_percentage and mg.value.kind == .length) v +|= seam.fromPx(mg.value.px);
-    }
-    return v;
-}
-
 /// Whether an item cannot flex from its flex base size `base` (its
 /// border box) to a contribution `size`: it may not grow to one larger,
 /// nor shrink to one smaller (Blink's `cant_move`).

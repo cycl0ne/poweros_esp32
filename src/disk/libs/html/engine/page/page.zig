@@ -54,6 +54,7 @@ const forms_mod = @import("forms.zig");
 const submit_mod = @import("submit.zig");
 const top_mod = @import("top.zig");
 pub const scrolling = @import("scrolling.zig");
+const scroll_boxes = @import("scroll_boxes.zig");
 pub const fragment = @import("fragment.zig");
 const act = @import("act.zig");
 const look = @import("look.zig");
@@ -233,6 +234,28 @@ pub const Options = struct {
     /// an older one, whose `css.Effects` ends before it: no box is
     /// reflected.
     box_reflect: bool = true,
+    /// Whether the styles keep `object-view-box` (`css.Effects.
+    /// object_view_box`, css.library 1.47 and later, since 1.77); false
+    /// for an older one, whose `css.Effects` ends before it: every
+    /// picture shows whole.
+    object_view_box: bool = true,
+    /// Whether the styles know `appearance: base-select`'s pseudo-
+    /// elements (`css.Pseudo.picker_select`, `picker_icon`, `checkmark`,
+    /// css.library 1.47 and later, since 1.77); false for an older one,
+    /// whose `css.Pseudo` ends before them: every `<select>` is drawn as
+    /// `auto`.
+    base_select: bool = true,
+    /// Whether the styles know `::permission-icon` (`css.Pseudo.
+    /// permission_icon`, css.library 1.47 and later, since 1.77); false
+    /// for an older one: a permission element's icon as the system's
+    /// sheet styles it.
+    permission_icon: bool = true,
+    /// Whether the styles know the scroll markers and buttons
+    /// (`css.Pseudo.scroll_marker` and the rest, `ElementState.
+    /// target_current`, css.library 1.47 and later, since 1.77); false
+    /// for an older one, whose enums and structs end before them: no
+    /// box gets markers or buttons (`scroll_boxes.zig`).
+    scroll_markers: bool = true,
     /// A frame's page (`nested.zig`, since 1.75): what its addresses are
     /// read against - its document's own address, read against its
     /// page's, or for a `srcdoc` document its page's `<base>` -, its own
@@ -420,6 +443,29 @@ pub const Page = struct {
     /// view, or held the focus or the target (CSS Contain 2's 4.1): what
     /// they hold is laid out from then on (`revealNear`).
     near: memory_mod.PointerMap(u8) = .{},
+    /// The elements the last walk made scroll markers or buttons of, and
+    /// what the page found of them laid out (`scroll_boxes.zig`, since
+    /// 1.77): which buttons are disabled, which markers current. A
+    /// scroll that changed those styles the page again as it is laid
+    /// out next (`scroll_restyle`).
+    scroll_subjects: List(scroll_boxes.Subject) = .{},
+    scroll_marks: scroll_boxes.Marks = .{},
+    scroll_restyle: bool = false,
+    /// The scroll marker or button with the focus, none of the elements
+    /// then having it; the element Tab goes on from where nothing has
+    /// it - a marker's target, once it was pressed (`act.zig`, since
+    /// 1.77).
+    scroll_focus: ?scroll_boxes.Focus = null,
+    tab_from: ?*const Node = null,
+    /// The button that lost the focus by being disabled: Tab goes on
+    /// from its place, as Chrome 159's does.
+    tab_ghost: ?scroll_boxes.Focus = null,
+    /// The marker or button the last `HitPage` found (`hitDeep`), and
+    /// the ones `:hover` and `:active` were given to with its element:
+    /// theirs, as Chrome 159 matches `::scroll-marker:hover`.
+    hit_scroll: ?scroll_boxes.Focus = null,
+    scroll_hover: ?scroll_boxes.Focus = null,
+    scroll_active: ?scroll_boxes.Focus = null,
     /// The styles made for checkboxes and radio buttons the system draws
     /// (`Builder.checkStyle`), each by the style the cascade gave: in
     /// `boxes`, forgotten with them (since 1.57).
@@ -438,6 +484,9 @@ pub const Page = struct {
     /// A part skipped came near the view since the page was laid out
     /// (`scrollNode`): `layOutAsked` at the size it has lays it out.
     stale: bool = false,
+    /// The document's count of changes (`tree.Doc.changes`) when it was
+    /// styled: another, and `layOutAsked` styles it again (since 1.77).
+    styled_changes: u32 = 0,
     /// A scroll moved an animation on a scroll or view timeline since
     /// the page was laid out (`scrollNode`): `layOutAsked` at the size
     /// it has styles it again (1.14).
@@ -563,6 +612,8 @@ pub const Page = struct {
         page.mask_types.deinit(page.memory);
         page.containers.deinit(page.memory);
         page.near.deinit(page.memory);
+        page.scroll_subjects.deinit(page.memory);
+        page.scroll_marks.deinit(page.memory);
         page.themed.deinit(page.memory);
         page.lang_fonts.deinit(page.memory);
         page.memory.free(u32, page.has_marks);
@@ -824,6 +875,18 @@ pub const Page = struct {
         b.abort = &page.abort;
         b.initial_letter = page.options.initial_letter;
         b.box_reflect = page.options.box_reflect;
+        b.object_view_box = page.options.object_view_box;
+        b.base_select = page.options.base_select;
+        b.permission_icon = page.options.permission_icon;
+        b.scroll_markers = page.options.scroll_markers;
+        page.scroll_subjects.clear();
+        b.scroll_subjects = &page.scroll_subjects;
+        b.scroll_marks = &page.scroll_marks;
+        b.describer.scroll_marks = &page.scroll_marks;
+        b.scroll_focus = page.scroll_focus;
+        b.scroll_focus_shown = page.keyboard_used;
+        b.scroll_hover = page.scroll_hover;
+        b.scroll_active = page.scroll_active;
         b.anchors = page.options.anchors;
         b.media = &page.media;
         b.describer.media = &page.media;
@@ -887,6 +950,16 @@ pub const Page = struct {
     pub fn layOutAsked(page: *Page, width: u32, height: u32) Error!void {
         // The user's settings of captions changed (1.67): styled again.
         if (page.captions_changed) return page.layOutAs(width, height, true);
+        // A program changed the document - an attribute, a node - since
+        // it was styled (since 1.77): styled again, as a stale page is
+        // not.
+        if (tree.Doc.of(page.document).changes != page.styled_changes) return page.layOutAs(width, height, true);
+        // A scroll changed its scroll buttons' or markers' states (since
+        // 1.77): styled again.
+        if (page.scroll_restyle) {
+            page.scroll_restyle = false;
+            return page.layOutAs(width, height, true);
+        }
         const same = if (page.viewport) |v| v[0] == width and v[1] == height else false;
         // Only timelines moved by a scroll: what they animate styled
         // again, painted again where only what is drawn changed.
@@ -933,7 +1006,10 @@ pub const Page = struct {
         page.viewport = .{ width, height };
         const clock = page.options.clock;
         const started = if (clock) |c| c() else 0;
-        if (styled_again) try page.style(width, height) else page.forget();
+        if (styled_again) {
+            page.styled_changes = tree.Doc.of(page.document).changes;
+            try page.style(width, height);
+        } else page.forget();
         const styled = if (clock) |c| c() else 0;
         const w = @as(i32, @intCast(@min(width, 1 << 20))) * seam.unit;
         const h = @as(i32, @intCast(@min(height, 1 << 20))) * seam.unit;
@@ -1266,9 +1342,20 @@ pub const Page = struct {
         var above: List(Grown) = .{};
         defer above.deinit(page.memory);
         var rounds: u32 = 0;
+        var marked: u32 = 0;
         while (true) : (rounds += 1) {
             root = (try page.queryContainers(root, width, height)) orelse return null;
             page.restoreScrolls(root);
+            // Its scroll buttons' ends and markers' targets found where
+            // it is laid out: styled again where they changed (since
+            // 1.77).
+            if (try scroll_boxes.update(page) and marked < max_marker_rounds) {
+                marked += 1;
+                try page.style(width, height);
+                root = page.root orelse return null;
+                try page.layOutRoot(root, page.width, page.height);
+                continue;
+            }
             if (rounds == max_reveal_rounds) return root;
             above.clear();
             if (!try page.revealNear(root, &above)) return root;
@@ -2004,6 +2091,7 @@ pub const Page = struct {
             };
             if (to[0] == page.view[0] and to[1] == page.view[1]) return null;
             page.view = to;
+            try page.scrollMarksMoved();
             if (page.lazy and !page.stale) page.stale = page.anyNear(null);
             // A lazy frame come near the view: laid out again, which
             // fetches it (since 1.75).
@@ -2034,10 +2122,22 @@ pub const Page = struct {
             return page.drawnArea(box);
         };
         try page.keepScroll(n, to[0] - s.lead, to[1] - s.lead_down);
+        try page.scrollMarksMoved();
         if (page.lazy and !page.stale) page.stale = page.anyNear(null);
         if (page.layout.anchored_scrolls) page.stale = true;
         if (timelines.follow(page)) page.timelines_moved = true;
         return page.drawnArea(box);
+    }
+
+    /// A scroll that changed which scroll buttons are disabled or which
+    /// markers are current: the page styled again as it is laid out
+    /// next (`layOutAsked`, since 1.77).
+    fn scrollMarksMoved(page: *Page) Error!void {
+        if (page.scroll_subjects.len == 0) return;
+        if (try scroll_boxes.update(page)) {
+            page.scroll_restyle = true;
+            page.stale = true;
+        }
     }
 
     /// Where `node`'s box that scrolls is scrolled to and how far it may
@@ -2313,6 +2413,19 @@ pub const Page = struct {
         top.changed = .all;
     }
 
+    /// A marker's or button's state `bit` (`slot`) as `setStateOwn` gives
+    /// `node` it, or takes it away: `own` where it is the marker or button
+    /// found under the pointer; whether that changed.
+    fn scrollState(slot: *?scroll_boxes.Focus, bit: u32, which: u32, set: u32, node: *const Node, own: ?scroll_boxes.Focus) bool {
+        if (which & bit == 0) return false;
+        const was = slot.*;
+        const now: ?scroll_boxes.Focus = if (set & bit != 0) own else if (was != null and was.?.node == node) null else was;
+        const same = if (now) |n| (if (was) |w| n.eql(w) else false) else was == null;
+        if (same) return false;
+        slot.* = now;
+        return true;
+    }
+
     fn setStateOwn(page: *Page, node: *const Node, which: u32, set: u32) Error!bool {
         const was = page.user;
         var changed = false;
@@ -2342,6 +2455,18 @@ pub const Page = struct {
             s.slot.* = now;
             changed = true;
         }
+        // The marker or button the pointer is over, or presses: its own
+        // `:hover` and `:active` with its element's, its boxes made
+        // again (since 1.77).
+        var scroll_states = false;
+        if (which & (sdk_html.HTMLSTATE_HOVER | sdk_html.HTMLSTATE_ACTIVE) != 0 and
+            (page.scroll_subjects.len > 0 or page.scroll_hover != null or page.scroll_active != null))
+        {
+            const own: ?scroll_boxes.Focus = if (page.hit_scroll) |f| (if (f.node == node) f else null) else null;
+            if (scrollState(&page.scroll_hover, sdk_html.HTMLSTATE_HOVER, which, set, node, own)) scroll_states = true;
+            if (scrollState(&page.scroll_active, sdk_html.HTMLSTATE_ACTIVE, which, set, node, own)) scroll_states = true;
+            if (scroll_states) changed = true;
+        }
         // Its frames' elements hold them no more (since 1.75).
         const frames_cleared = changed and page.nested.list.len > 0 and try page.clearFrameStates(which & frame_states);
         // A media element held no more, or another held: what a press
@@ -2366,7 +2491,7 @@ pub const Page = struct {
         // with it shown (CSS Contain 2's 4.1).
         const shown = page.lazy and page.laid and set & which & (sdk_html.HTMLSTATE_FOCUS | sdk_html.HTMLSTATE_TARGET) != 0 and
             page.anyNear(node);
-        const outcome: restyle.Outcome = if (shown or revealed) .whole else restyle.restyle(page, was) catch .whole;
+        const outcome: restyle.Outcome = if (shown or revealed or scroll_states) .whole else restyle.restyle(page, was) catch .whole;
         switch (outcome) {
             .unseen => page.redrawn = .nothing,
             .painted => {
@@ -2756,7 +2881,13 @@ pub const Page = struct {
     /// that scrolls, where nothing in its page does and the frame
     /// scrolls. `HitPage`'s.
     pub fn hitDeep(page: *Page, x: i32, y: i32) ?sdk_html.Hit {
-        var found = page.hitFound(x, y) orelse return null;
+        var found = page.hitFound(x, y) orelse {
+            page.hit_scroll = null;
+            return null;
+        };
+        // The marker or button found, for the `:hover` and `:active`
+        // given its element next (`setStateOwn`, since 1.77).
+        page.hit_scroll = if (found.scroll_box) |sb| scroll_boxes.focusOf(sb) else null;
         var out = found.hit;
         var depth: u32 = 0;
         while (found.frame) |fb| : (depth += 1) {
@@ -2772,7 +2903,14 @@ pub const Page = struct {
         return out;
     }
 
-    const Found = struct { hit: sdk_html.Hit, frame: ?*const Box, frame_at: [2]i32 };
+    const Found = struct { hit: sdk_html.Hit, frame: ?*const Box, frame_at: [2]i32, scroll_box: ?*const Box = null };
+
+    /// The scroll marker or button at (`x`, `y`), in 64ths, on top of
+    /// what is there; null for none (since 1.77).
+    pub fn scrollBoxAt(page: *Page, x: i32, y: i32) ?*const Box {
+        const found = page.hitFound(x, y) orelse return null;
+        return found.scroll_box;
+    }
 
     fn hitFound(page: *Page, x: i32, y: i32) ?Found {
         if (!page.laid) return null;
@@ -2869,7 +3007,7 @@ pub const Page = struct {
         if (out.link) |l| if (tree.isHtml(l, .area) and h.part == sdk_html.HTMLHP_CONTENT) if (h.style) |st| if (st.ui.cursor == .auto) {
             out.cursor = @intFromEnum(css.Cursor.pointer);
         };
-        return .{ .hit = out, .frame = h.frame, .frame_at = h.frame_at };
+        return .{ .hit = out, .frame = h.frame, .frame_at = h.frame_at, .scroll_box = h.scroll_box };
     }
 
     /// The text of the page from `from` to `to` as it reads - its white
@@ -3182,6 +3320,9 @@ const max_container_rounds = 4;
 /// `content-visibility: auto` that come near the view: once for each
 /// depth of them in each other.
 const max_reveal_rounds = 8;
+/// How many times a page is styled again for its scroll buttons' and
+/// markers' states as it is laid out (`scroll_boxes.update`).
+const max_marker_rounds = 3;
 
 /// No view at all: nothing is near it.
 const nowhere = [4]i32{ std.math.maxInt(i32), std.math.maxInt(i32), std.math.minInt(i32), std.math.minInt(i32) };
@@ -3747,6 +3888,9 @@ fn elementOf(box: *const Box) ?*const Node {
         // A `::backdrop` is its element's, which it is not in; so is a
         // select's list.
         if (b.pseudo == .backdrop or b.pseudo == .picker) return b.node;
+        // A scroll marker is its target's, a button and a group their
+        // scroller's, as Chrome 159 hits them (since 1.77).
+        if (b.pseudo.scrollPressed() or b.pseudo == .scroll_marker_group) return b.node;
         if (!b.flags.anonymous and b.pseudo == .none) {
             if (b.node) |n| {
                 if (n.kind == tree.ELEMENT) return n;
@@ -3814,6 +3958,9 @@ const Hitter = struct {
     /// 1.75): `Page.hitDeep` looks on in its page.
     frame: ?*const Box = null,
     frame_at: [2]i32 = .{ 0, 0 },
+    /// The innermost scroll marker or button the point is on (since
+    /// 1.77): a press there scrolls (`scroll_boxes.press`).
+    scroll_box: ?*const Box = null,
 
     fn inside(h: *const Hitter, x: i32, y: i32, w: i32, height: i32) bool {
         return h.x >= x and h.x < x +| w and h.y >= y and h.y < y +| height;
@@ -3851,10 +3998,17 @@ const Hitter = struct {
         part: u32,
         frame: ?*const Box,
         frame_at: [2]i32,
+        scroll_box: ?*const Box,
     };
 
     fn state(h: *const Hitter) State {
-        return .{ .node = h.node, .text = h.text, .offset = h.offset, .style = h.style, .on_text = h.on_text, .scroller = h.scroller, .part = h.part, .frame = h.frame, .frame_at = h.frame_at };
+        return .{ .node = h.node, .text = h.text, .offset = h.offset, .style = h.style, .on_text = h.on_text, .scroller = h.scroller, .part = h.part, .frame = h.frame, .frame_at = h.frame_at, .scroll_box = h.scroll_box };
+    }
+
+    /// The point found in `box`: kept where it is a scroll marker or
+    /// button, the innermost.
+    fn inScrollBox(h: *Hitter, box: *const Box) void {
+        if (h.scroll_box == null and box.pseudo.scrollPressed()) h.scroll_box = box;
     }
 
     fn restore(h: *Hitter, s: State) void {
@@ -3867,6 +4021,7 @@ const Hitter = struct {
         h.part = s.part;
         h.frame = s.frame;
         h.frame_at = s.frame_at;
+        h.scroll_box = s.scroll_box;
     }
 
     /// The point on `box` itself, its border box at (`x`, `y`): on an
@@ -4009,10 +4164,14 @@ const Hitter = struct {
             }
             const found = h.children(box, x, y, phase);
             h.cols = was_cols;
-            if (found) return true;
+            if (found) {
+                h.inScrollBox(box);
+                return true;
+            }
             if (self) {
                 h.markSelf(box, x, y);
                 if (box.lines) |ls| h.lines(box, ls, x, y);
+                h.inScrollBox(box);
                 return true;
             }
         }
@@ -4031,6 +4190,7 @@ const Hitter = struct {
         if (!self) return false;
         h.markSelf(box, x, y);
         if (box.scroll) |s| _ = h.onBars(box, s, x, y, true);
+        h.inScrollBox(box);
         return true;
     }
 
@@ -4241,6 +4401,8 @@ const Hitter = struct {
                         h.style = item.box.style;
                         h.on_text = false;
                     }
+                    // An inline scroll marker pressed (since 1.77).
+                    h.inScrollBox(item.box);
                 },
                 .atomic => {
                     const b = item.box;
@@ -4341,6 +4503,8 @@ const Hitter = struct {
                         h.style = item.box.style;
                         h.on_text = false;
                     }
+                    // An inline scroll marker pressed (since 1.77).
+                    h.inScrollBox(item.box);
                 },
                 .atomic => {
                     const b = item.box;

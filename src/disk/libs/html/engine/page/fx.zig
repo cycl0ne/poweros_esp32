@@ -1035,13 +1035,19 @@ fn laid(down: bool, a: f32, c: f32, along: f32, across: f32) Laid {
 
 /// An icon (`controls.icons`): its path data, in a 24 by 24 box, drawn
 /// `size` pixels square from (`x`, `y`) - from the item's corner -,
-/// filled with `pen` (since 1.58).
+/// filled with `pen` (since 1.58); by the even-odd rule where
+/// `evenodd`, and stroked with `stroke` `stroke_width` pixels wide
+/// over that - a permission element's icon (`permission.zig`, since
+/// 1.77).
 pub const Icon = struct {
     data: []const u8,
     x: f32,
     y: f32,
     size: f32,
     pen: Pen,
+    evenodd: bool = false,
+    stroke: Pen = 0,
+    stroke_width: f32 = 0,
 };
 
 pub const Effect = union(enum) {
@@ -2011,12 +2017,15 @@ pub fn draw(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, store: *con
 
 /// An icon's path filled where it is drawn (since 1.58).
 pub fn drawIcon(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, i: Icon, ox: f32, oy: f32) void {
-    if (i.size <= 0 or i.pen >> 24 == 0) return;
+    const stroked = i.stroke >> 24 != 0 and i.stroke_width > 0;
+    if (i.size <= 0 or (i.pen >> 24 == 0 and !stroked)) return;
     vb.ClearPath(path);
     if (vb.AddPathData(path, i.data.ptr, @intCast(i.data.len)) < 0) return;
     const k = i.size / 24;
     const m = vector.Matrix.translate(i.x - ox, i.y - oy).then(vector.Matrix.scale(k, k));
-    _ = vb.FillPath(canvas, path, &m, &.{ .colour = colourOf(i.pen) }, vector.RULE_NONZERO);
+    if (i.pen >> 24 != 0) _ = vb.FillPath(canvas, path, &m, &.{ .colour = colourOf(i.pen) }, if (i.evenodd) vector.RULE_EVENODD else vector.RULE_NONZERO);
+    // Its width in the page's pixels, as the path is drawn scaled.
+    if (stroked) _ = vb.StrokePath(canvas, path, &m, &.{ .colour = colourOf(i.stroke) }, &.{ .width = i.stroke_width / k });
 }
 
 // --- fields ---------------------------------------------------------------------------
