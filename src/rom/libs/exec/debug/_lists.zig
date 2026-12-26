@@ -224,6 +224,9 @@ fn eachTask(reader: Reader, base: *const ExecBase, sink: anytype, comptime take:
 pub const tasks = struct {
     pub const Row = struct {
         address: usize,
+        /// Its number (`Task.id`), which `kill`, `memowners` and `locks`
+        /// name it by.
+        id: u32,
         name: [17]u8,
         node_type: sdk.exec.NodeType,
         pri: i8,
@@ -239,7 +242,7 @@ pub const tasks = struct {
         except_data: usize,
     };
 
-    pub const header = "task        name             type     pri  state  core  pin  wait      recvd     except    userdata  excdata\n";
+    pub const header = "task           id  name             type     pri  state  core  pin  wait      recvd     except    userdata  excdata\n";
 
     pub fn each(reader: Reader, base: *const ExecBase, sink: anytype) void {
         eachTask(reader, base, sink, add);
@@ -248,6 +251,7 @@ pub const tasks = struct {
     fn add(reader: Reader, task: *const Task, core: u8, sink: anytype) void {
         var row: Row = .{
             .address = @intFromPtr(task),
+            .id = task.id,
             .name = undefined,
             .node_type = task.node.type,
             .pri = task.node.pri,
@@ -272,8 +276,9 @@ pub const tasks = struct {
         var pin_text: [12:0]u8 = @splat(0);
         if (row.pinned != sdk.exec.ANY_CORE) decimalInto(&pin_text, row.pinned);
         const pin: [*:0]const u8 = &pin_text;
-        out.print("0x%08zx  %-16s %-7s %4d  %-6s %-4s  %-3s  %08x  %08x  %08x  %08zx  %08zx\n", .{
-            row.address,                                @as([*:0]const u8, @ptrCast(&row.name)),
+        out.print("0x%08zx %5u  %-16s %-7s %4d  %-6s %-4s  %-3s  %08x  %08x  %08x  %08zx  %08zx\n", .{
+            row.address,                                row.id,
+            @as([*:0]const u8, @ptrCast(&row.name)),
             enumName(sdk.exec.NodeType, row.node_type), row.pri,
             enumName(sdk.exec.TaskState, row.state),    core,
             pin,                                        row.sig_wait,
