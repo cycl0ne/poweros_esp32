@@ -804,8 +804,12 @@ pub const Pictures = struct {
     /// in a dark one (svg.datatype 1.26's `PDTA_Dark`; since 1.74); `cors`
     /// for one fetched in CORS mode - a `shape-outside` image -: one of
     /// another origin than the page's had only where its server allows
-    /// the page's (`HPA_CorsFetch`; since 1.74).
-    pub const Size = struct { width: i32 = 0, height: i32 = 0, orientation: u8 = 1, ratio: u32 = 0, drawn: bool = false, hit_boxes: bool = false, dark: bool = false, cors: bool = false };
+    /// the page's (`HPA_CorsFetch`; since 1.74); `fetches` for the
+    /// picture of the document Chrome makes of one shown in a frame,
+    /// an SVG document then, which fetches what it names in other files
+    /// through the page's hook (svg.datatype 1.28's `DTA_FetchHook`;
+    /// since 1.79) - a page's picture never does.
+    pub const Size = struct { width: i32 = 0, height: i32 = 0, orientation: u8 = 1, ratio: u32 = 0, drawn: bool = false, hit_boxes: bool = false, dark: bool = false, cors: bool = false, fetches: bool = false };
 
     pub const VTable = struct {
         /// The picture at `address` - read against the page's own

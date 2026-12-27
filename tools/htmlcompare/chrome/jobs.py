@@ -51,7 +51,8 @@ for f in files:
         if only is not None and p[3] not in only: continue
         tests.append((p[3], p[0], folder))
 
-tag_re = re.compile(r'<(link|meta)\b[^>]*>', re.I)
+# `<html:link>` too: an SVG document's links are XHTML's under a prefix.
+tag_re = re.compile(r'<(?:[A-Za-z_][\w.-]*:)?(link|meta)\b[^>]*>', re.I)
 
 def attr(tag, name):
     m = re.search(r'[\s<]' + name + r'\s*=\s*("([^"]*)"|\'([^\']*)\'|([^\s>]+))', tag, re.I)

@@ -82,7 +82,9 @@ const Rect = [4]f32;
 /// the svg's content box `content` - width, height - in pixels, its
 /// effective zoom `zoom` (`outerView`): its size and matrix, and the
 /// viewports that cut it off in `clips`.
-pub fn place(root: *const Node, chain: []const box_mod.SvgAncestor, fo: *const Node, fo_style: *const css.Style, content: [2]f32, zoom: f32, clips: *[max_clips]box_mod.SvgClip) Placed {
+/// `geometry`: its style has the geometry properties (`Foreign.
+/// geometry`, since 1.79), its `x` and `y` theirs.
+pub fn place(root: *const Node, chain: []const box_mod.SvgAncestor, fo: *const Node, fo_style: *const css.Style, content: [2]f32, zoom: f32, clips: *[max_clips]box_mod.SvgClip, geometry: bool) Placed {
     var placed = Placed{};
     const outer = outerView(root, content, zoom);
     var m = outer.matrix;
@@ -115,8 +117,9 @@ pub fn place(root: *const Node, chain: []const box_mod.SvgAncestor, fo: *const N
     const em = fo_style.font.size;
     placed.width = sizeOf(fo_style.box.width, viewport[0]);
     placed.height = sizeOf(fo_style.box.height, viewport[1]);
-    const x = lengthAttribute(fo, "x", .x, viewport, em) orelse 0;
-    const y = lengthAttribute(fo, "y", .y, viewport, em) orelse 0;
+    const at = cornerOf(fo, fo_style, viewport, em, geometry);
+    const x = at[0];
+    const y = at[1];
     const own = transformOf(fo, fo_style, viewport, .{ x, y, placed.width, placed.height });
     placed.matrix = m.then(own).then(Matrix.translate(x, y));
     return placed;
@@ -139,7 +142,7 @@ pub const Space = struct {
 /// takes them -, or of `fo` itself where `k` is `chain.len`; the svg's
 /// content box `content` - width, height - in pixels, its effective
 /// zoom `zoom`.
-pub fn userSpace(root: *const Node, chain: []const box_mod.SvgAncestor, k: usize, fo: *const Node, fo_style: *const css.Style, content: [2]f32, zoom: f32) Space {
+pub fn userSpace(root: *const Node, chain: []const box_mod.SvgAncestor, k: usize, fo: *const Node, fo_style: *const css.Style, content: [2]f32, zoom: f32, geometry: bool) Space {
     const outer = outerView(root, content, zoom);
     var m = outer.matrix;
     var viewport = outer.viewport;
@@ -165,10 +168,31 @@ pub fn userSpace(root: *const Node, chain: []const box_mod.SvgAncestor, k: usize
     const em = fo_style.font.size;
     const width = sizeOf(fo_style.box.width, viewport[0]);
     const height = sizeOf(fo_style.box.height, viewport[1]);
-    const x = lengthAttribute(fo, "x", .x, viewport, em) orelse 0;
-    const y = lengthAttribute(fo, "y", .y, viewport, em) orelse 0;
+    const at = cornerOf(fo, fo_style, viewport, em, geometry);
+    const x = at[0];
+    const y = at[1];
     const own = transformOf(fo, fo_style, viewport, .{ x, y, width, height });
     return .{ .matrix = m.then(own), .viewport = viewport, .box = .{ x, y, width, height } };
+}
+
+/// A foreignObject's `x` and `y` in user units: its style's where it
+/// has the geometry properties - a sheet's over the attribute's hint,
+/// as Chrome 159 places one -, its attributes' otherwise.
+fn cornerOf(fo: *const Node, fo_style: *const css.Style, viewport: [2]f32, em: f32, geometry: bool) [2]f32 {
+    if (geometry) {
+        const shape = fo_style.shape;
+        return .{ geometryOf(shape.x, viewport[0]), geometryOf(shape.y, viewport[1]) };
+    }
+    return .{ lengthAttribute(fo, "x", .x, viewport, em) orelse 0, lengthAttribute(fo, "y", .y, viewport, em) orelse 0 };
+}
+
+/// A geometry property's computed length in user units, a percentage
+/// of `basis`; below 0 too.
+fn geometryOf(lp: css.LengthPercentage, basis: f32) f32 {
+    return switch (lp.kind) {
+        .length, .expression => lp.px,
+        .percentage, .both => lp.px + lp.percent * basis / 100,
+    };
 }
 
 /// A viewport `rect` in `matrix` that cuts the foreignObject off; past
@@ -552,7 +576,7 @@ fn sideOf(word: []const u8) ?f32 {
 
 /// A `transform` attribute in SVG's syntax, its parts applied right to
 /// left; null for one in error, which is none.
-fn parseTransform(text: []const u8) ?Matrix {
+pub fn parseTransform(text: []const u8) ?Matrix {
     var s = Scanner{ .text = text };
     var m = Matrix{};
     while (true) {

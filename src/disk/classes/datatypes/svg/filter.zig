@@ -157,17 +157,21 @@ pub const Entries = struct {
     list: []const css.Filter,
     at: usize = 0,
     failed: bool = false,
+    /// Its filters are of this `css.Filter`; else of an older
+    /// css.library's, which end before `base`, 64 bytes apart.
+    wide: bool = true,
 
-    pub fn of(list: []const css.Filter) Entries {
-        for (list) |f| {
+    pub fn of(list: []const css.Filter, wide: bool) Entries {
+        for (0..list.len) |i| {
+            const f = filterAt(list, i, wide);
             if (f.kind == .url and idOf(f.url) == null) return .{ .list = &.{}, .failed = true };
         }
-        return .{ .list = list };
+        return .{ .list = list, .wide = wide };
     }
 
     pub fn next(entries: *Entries) ?Entry {
         if (entries.at == entries.list.len) return null;
-        const f = entries.list[entries.at];
+        const f = filterAt(entries.list, entries.at, entries.wide);
         entries.at += 1;
         const kind: FunctionKind = switch (f.kind) {
             .url => return .{ .url = idOf(f.url).? },
@@ -1070,6 +1074,22 @@ test "a filter of nothing, of no box, in error; a kernel of the wrong size clear
     try testing.expectEqual(Rect{ .x = 0, .y = 0, .width = 12, .height = 12 }, built.region);
 }
 
+/// The bytes of a css.library before 1.49's filter: this struct's up to
+/// `base`.
+const old_filter_size = @offsetOf(css.Filter, "base");
+
+/// Filter `i` of `list`: of this `css.Filter` where `wide`, else read
+/// as an older css.library lays them out (64 bytes apart), its `base`
+/// null.
+pub fn filterAt(list: []const css.Filter, i: usize, wide: bool) css.Filter {
+    if (wide) return list[i];
+    var f: css.Filter = .{ .kind = .blur };
+    const bytes: [*]const u8 = @ptrCast(list.ptr);
+    @memcpy(std.mem.asBytes(&f)[0..old_filter_size], bytes[i * old_filter_size ..][0..old_filter_size]);
+    f.base = null;
+    return f;
+}
+
 test "the list: urls and functions as css.library computed them; one of another file's in error" {
     const list = [_]css.Filter{
         .{ .kind = .url, .url = "#a" },
@@ -1079,7 +1099,7 @@ test "the list: urls and functions as css.library computed them; one of another 
         .{ .kind = .hue_rotate, .amount = 180 },
         .{ .kind = .grayscale, .amount = 0.5 },
     };
-    var entries = Entries.of(&list);
+    var entries = Entries.of(&list, true);
     try testing.expectEqualStrings("a", entries.next().?.url);
     try testing.expectEqual(@as(f32, 2), entries.next().?.function.deviation);
     const shadow = entries.next().?.function;
@@ -1093,7 +1113,18 @@ test "the list: urls and functions as css.library computed them; one of another 
     try testing.expect(entries.next() == null);
     try testing.expect(!entries.failed);
     const elsewhere = [_]css.Filter{ .{ .kind = .blur, .amount = 1 }, .{ .kind = .url, .url = "other.svg#a" } };
-    var bad = Entries.of(&elsewhere);
+    var bad = Entries.of(&elsewhere, true);
     try testing.expect(bad.next() == null);
     try testing.expect(bad.failed);
+    // An older css.library's, 64 bytes apart (since 1.28).
+    var old: [2 * old_filter_size]u8 align(8) = undefined;
+    const first = css.Filter{ .kind = .blur, .amount = 3 };
+    const second = css.Filter{ .kind = .url, .url = "#b" };
+    @memcpy(old[0..old_filter_size], std.mem.asBytes(&first)[0..old_filter_size]);
+    @memcpy(old[old_filter_size..], std.mem.asBytes(&second)[0..old_filter_size]);
+    const narrow: [*]const css.Filter = @ptrCast(@alignCast(&old));
+    var older = Entries.of(narrow[0..2], false);
+    try testing.expectEqual(@as(f32, 3), older.next().?.function.deviation);
+    try testing.expectEqualStrings("b", older.next().?.url);
+    try testing.expect(older.next() == null);
 }

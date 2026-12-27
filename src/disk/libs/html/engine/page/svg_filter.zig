@@ -49,6 +49,9 @@ const memory_mod = @import("../memory.zig");
 const box_mod = @import("box.zig");
 const fx_mod = @import("fx.zig");
 const svg_space = @import("svg_space.zig");
+const external_mod = @import("external.zig");
+const svg_clip = @import("svg_clip.zig");
+const css_lists = @import("css_lists.zig");
 
 const Node = tree.Node;
 const Memory = memory_mod.Memory;
@@ -86,9 +89,24 @@ pub const Element = struct {
 
 /// The `<filter>` element of the page `url` names - `#id` -, found by
 /// the page's index of ids where there is one (`Ids`); null where it
-/// names none, or one of another file.
+/// names none. One of another file - `other.svg#id` - is that file's
+/// (`external.zig`, since 1.79), where the page has its documents.
 pub fn filterNamed(ids: ?*Ids, top: *const Node, url: ?[*:0]const u8) ?*const Node {
+    return filterNamedAt(ids, top, url, null);
+}
+
+/// As `filterNamed`, another file's address read against `base` - the
+/// address of the sheet it was written in (`css.Filter.base`, since
+/// 1.79) -, the page's where null.
+pub fn filterNamedAt(ids: ?*Ids, top: *const Node, url: ?[*:0]const u8, base: ?[*:0]const u8) ?*const Node {
     const text = mem.span(url orelse return null);
+    if (text.len >= 2 and text[0] != '#') {
+        // Of another file (since 1.79): its `<filter>`, as Chrome runs.
+        const index = ids orelse return null;
+        const d = index.external orelse return null;
+        const found = d.elementAt(text, if (base) |b| mem.span(b) else null) orelse return null;
+        return if (tree.isNamed(found, tree.NS_SVG, "filter")) found else null;
+    }
     if (text.len < 2 or text[0] != '#') return null;
     const found = (if (ids) |index| index.find(top, text[1..]) else byId(top, text[1..])) orelse return null;
     return if (tree.isNamed(found, tree.NS_SVG, "filter")) found else null;
@@ -106,6 +124,18 @@ pub const Ids = struct {
     top: ?*const Node = null,
     /// By hash, those of a hash in the page's order.
     entries: memory_mod.List(Entry) = .{},
+    /// The SVG documents of other files the page's `url()`s name
+    /// (since 1.79); null for none to be had.
+    external: ?*external_mod.Documents = null,
+    /// Whether css.library's filters are of this `css.Filter` - 1.49
+    /// and later, since 1.79 -; an older one's end before `base`
+    /// (`css_lists`), and its `css.Box` before `clip_path_base`
+    /// (`svg_clip`).
+    wide_filters: bool = true,
+    /// The geometry the page's inline svgs' shapes are styled with, which
+    /// a clip of the page's and an `offset-path: url()` take (since 1.79,
+    /// `svg_clip.Shapes`).
+    shapes: svg_clip.Shapes = .{},
 
     const Entry = struct {
         hash: u64,
@@ -118,7 +148,10 @@ pub const Ids = struct {
     };
 
     pub fn deinit(ids: *Ids) void {
-        if (ids.memory) |memory| ids.entries.deinit(memory);
+        if (ids.memory) |memory| {
+            ids.entries.deinit(memory);
+            ids.shapes.deinit(memory);
+        }
         ids.top = null;
     }
 
@@ -207,11 +240,12 @@ pub fn takes(filter: *const Node, boxed: bool) bool {
 /// that names a `<filter>`: each entry a filter function, or a
 /// `<filter>` it takes (`takes`), and one at least of those; false for
 /// none, or one that names an address of another file or no filter.
-pub fn takesAll(ids: ?*Ids, top: *const Node, list: []const css.Filter, boxed: bool) bool {
+pub fn takesAll(ids: ?*Ids, top: *const Node, list: css_lists.Filters, boxed: bool) bool {
     var any = false;
-    for (list) |f| {
+    for (0..list.len) |i| {
+        const f = list.at(i);
         if (f.kind != .url) continue;
-        const filter = filterNamed(ids, top, f.url) orelse return false;
+        const filter = filterNamedAt(ids, top, f.url, f.base) orelse return false;
         if (!takes(filter, boxed)) return false;
         any = true;
     }
@@ -220,11 +254,12 @@ pub fn takesAll(ids: ?*Ids, top: *const Node, list: []const css.Filter, boxed: b
 
 /// The last `<filter>` an element's `filter` list names, whose region
 /// cuts what the list makes (`inline_svg`'s coverage); null for none.
-pub fn lastNamed(ids: ?*Ids, top: *const Node, list: []const css.Filter) ?*const Node {
+pub fn lastNamed(ids: ?*Ids, top: *const Node, list: css_lists.Filters) ?*const Node {
     var i = list.len;
     while (i > 0) {
         i -= 1;
-        if (list[i].kind == .url) return filterNamed(ids, top, list[i].url);
+        const f = list.at(i);
+        if (f.kind == .url) return filterNamedAt(ids, top, f.url, f.base);
     }
     return null;
 }

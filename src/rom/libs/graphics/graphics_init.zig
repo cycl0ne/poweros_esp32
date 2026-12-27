@@ -187,12 +187,16 @@ pub const LIBRARY_VERSION = 0;
 /// shapes, with the glyph of each character it lacks, as Chrome 159 draws
 /// it in its first font: the Armenian list marker of 10000, `ա` and
 /// U+0302, as Liberation Serif's .notdef and circumflex.
+/// 71: TilePixelArray mixes copies made larger that meet across their
+/// seams, as Chrome 159 filters a repeated background: in 16ths of a
+/// pixel where they meet both ways, not where copies are spaced, and
+/// not along a side one copy covers.
 /// The version stays 0 until there is something to demand of it.
-pub const LIBRARY_REVISION = 70;
+pub const LIBRARY_REVISION = 71;
 
 /// dd.mm.yyyy, the form every module's `$VER:` string uses so that
 /// `Version` reads them all the same way.
-const BUILD_DATE = "16.12.2026";
+const BUILD_DATE = "27.12.2026";
 
 /// The `$VER:` string, NUL first so that a scan of the image finds it and
 /// `id_string` can start one byte in as a plain C string.

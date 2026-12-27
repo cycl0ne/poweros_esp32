@@ -84,7 +84,19 @@ pub const State = packed struct(u64) {
     target_current: bool = false,
     /// A visited link (1.48): `:visited` in the visited pass.
     visited: bool = false,
-    _: u22 = 0,
+    /// The scroll bar part asked for (1.49): its pseudo-classes
+    /// `:horizontal` .. `:corner-present`, read in `pseudo_state` only.
+    bar_horizontal: bool = false,
+    bar_vertical: bool = false,
+    bar_decrement: bool = false,
+    bar_increment: bool = false,
+    bar_start: bool = false,
+    bar_end: bool = false,
+    bar_double_button: bool = false,
+    bar_single_button: bool = false,
+    bar_no_button: bool = false,
+    bar_corner_present: bool = false,
+    _: u12 = 0,
 };
 
 pub const Element = struct {

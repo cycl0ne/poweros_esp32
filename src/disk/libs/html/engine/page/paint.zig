@@ -108,6 +108,7 @@ pub const draws = paint_layers.draws;
 pub const most_groups = paint_layers.most_groups;
 pub const rasterScales = paint_layers.rasterScales;
 pub const zoomedItem = paint_layers.zoomedItem;
+pub const partOf = paint_layers.partOf;
 const meet = paint_layers.meet;
 pub const layersOf = paint_layers.layersOf;
 pub const LayersRoom = paint_layers.LayersRoom;
@@ -136,6 +137,7 @@ pub const endMark = paint_text.endMark;
 pub const culled = paint_text.culled;
 pub const most_in_order = paint_text.most_in_order;
 pub const visualOrder = paint_text.visualOrder;
+pub const columnOrder = paint_text.columnOrder;
 pub const spacingOf = paint_text.spacingOf;
 const paint_decorations = @import("paint/decorations.zig");
 const ColumnRun = paint_decorations.ColumnRun;
@@ -244,7 +246,10 @@ pub const Item = struct {
     tile: Tile = .{},
     /// The part of the picture each copy of `tiles` is made of: left,
     /// top, right and bottom as shares of its width and height, as
-    /// turned - a slice of a `border-image`; the whole of it otherwise.
+    /// turned - a slice of a `border-image`, what shows of a background
+    /// drawn once (since 1.79); the whole of it otherwise. Of a
+    /// `picture`, what shows of it where it is cut off (since 1.79),
+    /// drawn onto `tile` (`partOf`).
     source: [4]f32 = .{ 0, 0, 1, 1 },
     /// A run of a page's text: the lines it is on, and the fragment of
     /// them it draws - what a mark (`MarkPage`) is found in. Null for a
@@ -1394,6 +1399,10 @@ pub const Painter = struct {
     /// The page's index of ids, an svg's filters found by (since 1.62);
     /// none, and the tree is walked for each.
     svg_ids: ?*svg_filter.Ids = null,
+    /// Whether css.library's filters are of this `css.Filter` - 1.49
+    /// and later (`Options.filter_base`, since 1.79) -; an older one's
+    /// end before `base` (`css_lists`).
+    filter_base: bool = true,
     /// The inline `<svg>`s' `<mask>`s, whether each is styled
     /// `mask-type: luminance` (`Page.mask_types`, since 1.76): what an
     /// HTML box's `mask-image: url(#id)` takes; none, and the mask's

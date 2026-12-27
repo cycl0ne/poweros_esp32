@@ -44,8 +44,10 @@ const paint_borders = @import("borders.zig");
 const itemOf = paint_borders.itemOf;
 const paint_backgrounds = @import("backgrounds.zig");
 const svg_filter = @import("../svg_filter.zig");
+const css_lists = @import("../css_lists.zig");
 const tree = @import("../../tree.zig");
 const inline_svg = @import("../inline_svg.zig");
+const svg_clip = @import("../svg_clip.zig");
 const foreignViewBox = paint_backgrounds.foreignViewBox;
 const blendOf = paint_backgrounds.blendOf;
 const along = paint_backgrounds.along;
@@ -375,6 +377,98 @@ pub fn zoomedItem(z: fx_mod.Zoom, item: *const Item) Item {
     out.stroke = z.len64(item.stroke);
     out.glyph_origin = .{ z.len64(item.glyph_origin[0]), z.len64(item.glyph_origin[1]) };
     return out;
+}
+
+/// The pixels of a picture of `width` by `height` that a copy of `tiles`
+/// - or a cut-off `picture` - is drawn from (left, top, right, bottom),
+/// and where that copy is, in 64ths.
+pub const Part = struct { from: [4]i32, tile: paint.Tile };
+
+/// The part of a picture of `width` by `height` that `source` names
+/// (`Item.source`), drawn onto `given`, as Blink and Skia draw a part of
+/// a picture, within `area` - the item's: left, top, width, height, in
+/// 64ths. Where one copy covers the area - drawn once along a side, or
+/// repeated with the area within one copy - only what shows of it is
+/// drawn, as Blink draws a background its one tile covers
+/// (`DrawTiledBackground`, `ComputeSubsetForBackground`) and a picture
+/// cut off. A part drawn once (no steps) reaches out to the whole
+/// pixels it touches, and its copy grows with it, so its edges mix only
+/// with the pixels of that part: a pixel it shows a sliver of, and none
+/// past it (Chrome 159). A part repeated is rounded to the nearest
+/// pixels. Null where none of it is left.
+pub fn partOf(given: paint.Tile, given_source: [4]f32, width: u32, height: u32, area: [4]i32) ?Part {
+    const size = [2]f64{ @floatFromInt(width), @floatFromInt(height) };
+    var tile = given;
+    var source = given_source;
+    if (shownOf(given, given_source, area)) |s| {
+        tile = s.tile;
+        source = s.source;
+    }
+    const once = tile.step_x == 0 and tile.step_y == 0;
+    var from: [4]i32 = undefined;
+    var out = tile;
+    for (0..2) |axis| {
+        const lo = @as(f64, source[axis]) * size[axis];
+        const hi = @as(f64, source[axis + 2]) * size[axis];
+        // A 256th of a pixel's slack: a share's rounding is no sliver.
+        const slack = 1.0 / 256.0;
+        const a = std.math.clamp(if (once) @floor(lo + slack) else @round(lo), 0, size[axis]);
+        const b = std.math.clamp(if (once) @ceil(hi - slack) else @round(hi), 0, size[axis]);
+        if (b <= a) return null;
+        from[axis] = @intFromFloat(a);
+        from[axis + 2] = @intFromFloat(b);
+        if (!once or hi <= lo) continue;
+        const start = if (axis == 0) tile.x else tile.y;
+        const length: f64 = @floatFromInt(if (axis == 0) tile.width else tile.height);
+        const per = length / (hi - lo);
+        const most: f64 = std.math.maxInt(i32) / 2;
+        const moved: i32 = @intFromFloat(std.math.clamp(@round(@as(f64, @floatFromInt(start)) + (a - lo) * per), -most, most));
+        const grown: i32 = @intFromFloat(std.math.clamp(@round((b - a) * per), 1, most));
+        if (axis == 0) {
+            out.x = moved;
+            out.width = grown;
+        } else {
+            out.y = moved;
+            out.height = grown;
+        }
+    }
+    return .{ .from = from, .tile = out };
+}
+
+/// What shows of the one copy of `tile` that covers `area` (`partOf`):
+/// its part of `source` and where that part is, drawn once; null where
+/// two copies show, or all of the copy does.
+fn shownOf(tile: paint.Tile, source: [4]f32, area: [4]i32) ?struct { tile: paint.Tile, source: [4]f32 } {
+    if (tile.width <= 0 or tile.height <= 0 or area[2] <= 0 or area[3] <= 0) return null;
+    var at = [2]i64{ tile.x, tile.y };
+    const steps = [2]i64{ tile.step_x, tile.step_y };
+    const lengths = [2]i64{ tile.width, tile.height };
+    var from: [2]i64 = undefined;
+    var to: [2]i64 = undefined;
+    for (0..2) |axis| {
+        const start: i64 = area[axis];
+        const end = start + area[axis + 2];
+        if (steps[axis] > 0) {
+            // The copy the area starts in, which has to reach its end.
+            at[axis] += @divFloor(start - at[axis], steps[axis]) * steps[axis];
+            if (at[axis] + lengths[axis] < end) return null;
+        }
+        from[axis] = @max(at[axis], start);
+        to[axis] = @min(at[axis] + lengths[axis], end);
+        if (to[axis] <= from[axis]) return null;
+    }
+    if (from[0] == at[0] and from[1] == at[1] and to[0] == at[0] + lengths[0] and to[1] == at[1] + lengths[1]) return null;
+    var shares: [4]f32 = undefined;
+    for (0..2) |axis| {
+        const l: f64 = @floatFromInt(lengths[axis]);
+        const span = @as(f64, source[axis + 2]) - source[axis];
+        shares[axis] = @floatCast(source[axis] + @as(f64, @floatFromInt(from[axis] - at[axis])) / l * span);
+        shares[axis + 2] = @floatCast(source[axis] + @as(f64, @floatFromInt(to[axis] - at[axis])) / l * span);
+    }
+    return .{
+        .tile = .{ .x = @intCast(from[0]), .y = @intCast(from[1]), .width = @intCast(to[0] - from[0]), .height = @intCast(to[1] - from[1]) },
+        .source = shares,
+    };
 }
 
 /// A rectangle of the page in 64ths - left, top, right, bottom -; null
@@ -1169,17 +1263,12 @@ pub fn clipPathOf(p: *Painter, store: *fx_mod.Store, box: *const Box, x: i32, y:
 /// group's corner `corner` (64ths).
 fn clipPathAt(p: *Painter, store: *fx_mod.Store, box: *const Box, x: i32, y: i32, corner: [2]i32) Error!?fx_mod.ClipShape {
     const cp = box.style.effects.clip_path;
-    // An SVG `<clipPath>` of one shape (`motion.clipPathData`; since
-    // 1.73): its path data from the border box's corner, by the
-    // box's zoom.
+    // An SVG `<clipPath>` of one shape (since 1.73): its path data
+    // from the border box's corner, by the box's zoom.
+    // Since 1.79 any of the shapes, transformed, in the box's units too,
+    // and one of another file (`svg_clip.zig`).
     if (cp.kind == .url) {
-        var room: [512]u8 = undefined;
-        const data = @call(.never_inline, motion.clipPathData, .{ box, &room }) orelse return null;
-        const start: u32 = @intCast(store.texts.len);
-        try store.texts.appendSlice(p.memory, data.text);
-        const fx0 = toPx(x - corner[0]);
-        const fy0 = toPx(y - corner[1]);
-        return .{ .kind = .path, .text = .{ start, @intCast(data.text.len) }, .scale = box.zoom, .cx = fx0, .cy = fy0, .evenodd = data.evenodd, .bounds = .{ -1e5, -1e5, 2e5, 2e5 } };
+        return @call(.never_inline, svg_clip.clipOf, .{ p.memory, store, p.svg_ids, box, toPx(x - corner[0]), toPx(y - corner[1]) });
     }
     if (cp.kind != .shape and cp.kind != .box) return null;
     const which: css.ShapeBox = switch (cp.box) {
@@ -1417,8 +1506,26 @@ pub fn masksOf(p: *Painter, store: *fx_mod.Store, box: *const Box, x: i32, y: i3
                     };
                     layer.luminance = false;
                     var region: [4]f32 = undefined;
-                    if (try @call(.never_inline, svgMaskOf, .{ p, box, address[1..], luminance, &region })) |had| {
+                    if (try @call(.never_inline, svgMaskOf, .{ p, box, address[1..], luminance, &region, null })) |had| {
                         // Its user units zoomed, as the box's lengths are.
+                        const z = box.zoom;
+                        layer.tiles = .{ .x = toPx(x - gx) + region[0] * z, .y = toPx(y - gy) + region[1] * z, .width = region[2] * z, .height = region[3] * z, .picture = p.pictures.?.in(had, seam.fromPx(region[2] * z), seam.fromPx(region[3] * z)) };
+                    } else layer.none = true;
+                    try store.masks.append(p.memory, layer);
+                    continue;
+                } else if (externalMask(p, address, sheet)) |found| {
+                    // A `<mask>` of another file (since 1.79), as one of
+                    // the page's: Chrome 159's.
+                    const mode = itemOf(css.MaskMode, e.mask_modes, e.mask_mode_count, at, .match_source);
+                    const luminance: ?bool = switch (mode) {
+                        .match_source => null,
+                        .luminance => true,
+                        .alpha => false,
+                    };
+                    layer.luminance = false;
+                    var region: [4]f32 = undefined;
+                    const id = address[mem.lastIndexOfScalar(u8, address, '#').? + 1 ..];
+                    if (try @call(.never_inline, svgMaskOf, .{ p, box, id, luminance, &region, found })) |had| {
                         const z = box.zoom;
                         layer.tiles = .{ .x = toPx(x - gx) + region[0] * z, .y = toPx(y - gy) + region[1] * z, .width = region[2] * z, .height = region[3] * z, .picture = p.pictures.?.in(had, seam.fromPx(region[2] * z), seam.fromPx(region[3] * z)) };
                     } else layer.none = true;
@@ -1473,15 +1580,27 @@ pub fn masksOf(p: *Painter, store: *fx_mod.Store, box: *const Box, x: i32, y: i3
     return .{ start, @intCast(list.len) };
 }
 
+/// The `<mask>` of another file `address` names - `other.svg#id`, read
+/// against `sheet` -: null for one of the page's, or where it names no
+/// mask, which is then the file's picture (since 1.79).
+fn externalMask(p: *Painter, address: []const u8, sheet: ?[]const u8) ?*const box_mod.Node {
+    const hash = mem.lastIndexOfScalar(u8, address, '#') orelse return null;
+    if (hash == 0 or hash + 1 >= address.len) return null;
+    const ids = p.svg_ids orelse return null;
+    const d = ids.external orelse return null;
+    const found = d.elementAt(address, sheet) orelse return null;
+    return if (tree.isNamed(found, tree.NS_SVG, "mask")) found else null;
+}
+
 /// The picture of the SVG `<mask>` of the page whose id is `id` laid on
 /// `box` (`inline_svg.maskFile`): kept by the page as a picture it
 /// names; null where the page has no such mask, or it cannot be made.
-fn svgMaskOf(p: *Painter, box: *const Box, id: []const u8, luminance: ?bool, region: *[4]f32) Error!?*const pictures_mod.Picture {
+fn svgMaskOf(p: *Painter, box: *const Box, id: []const u8, luminance: ?bool, region: *[4]f32, external: ?*const box_mod.Node) Error!?*const pictures_mod.Picture {
     const pictures = p.pictures orelse return null;
     const node = box.node orelse return null;
     if (id.len == 0) return null;
     const top_node = inline_svg.topOf(node);
-    const found = (if (p.svg_ids) |index| index.find(top_node, id) else inline_svg.byId(top_node, id)) orelse return null;
+    const found = external orelse (if (p.svg_ids) |index| index.find(top_node, id) else inline_svg.byId(top_node, id)) orelse return null;
     if (!tree.isNamed(found, tree.NS_SVG, "mask")) return null;
     // In user units: the box's CSS pixels unzoomed.
     const z = if (box.zoom > 0) box.zoom else 1;
@@ -1493,7 +1612,8 @@ fn svgMaskOf(p: *Painter, box: *const Box, id: []const u8, luminance: ?bool, reg
     // `match-source`: the mask's `mask-type` as the page styles it,
     // which the file written alone has not (since 1.76).
     const typed = luminance orelse if (p.mask_types) |m| (if (m.get(found)) |l| l.* else null) else null;
-    const address = try inline_svg.maskFile(p.memory, p.svg_ids, found, id, region.*, typed);
+    // What one of another file names is its own file's, not the page's.
+    const address = try inline_svg.maskFile(p.memory, if (external == null) p.svg_ids else null, found, id, region.*, typed);
     defer p.memory.free(u8, address);
     return try pictures.find(address, null);
 }
@@ -1526,20 +1646,22 @@ pub fn viewBoxIn(box: *const Box, x: i32, y: i32, which: css.GeometryBox) ?Area 
 /// at - the whole list is then not run -, and for any of an inline
 /// box's parts (`box` null).
 pub fn filtersOf(p: *Painter, store: *fx_mod.Store, given: ?[*]const css.Filter, count: u32, st: *const css.Style, box: ?*const Box, backdrop: bool) Error![2]u32 {
-    const list = (given orelse return .{ 0, 0 })[0..count];
+    // As the css.library that made it lays it out (since 1.79).
+    const list = css_lists.Filters.of(given orelse return .{ 0, 0 }, count, p.filter_base);
     const start: u32 = @intCast(store.filters.len);
     // What the next `<filter>` of the list reads is tainted - made
     // from `currentcolor` - as Chrome has it; what is under a box
     // always is, a displacement map of it moving nothing.
     var tainted = backdrop;
-    for (list) |f| {
+    for (0..list.len) |i| {
+        const f = list.at(i);
         if (f.kind == .drop_shadow and (f.colour.current or f.colour.via_current)) tainted = true;
         if (f.kind == .url) {
             // A `<filter>` of the page run on the box (since 1.74), as
             // Chrome runs one on an HTML element: in the units of its
             // border box, from its corner. One that names no filter, or
             // one the page does not run, leaves the box unfiltered.
-            const made = (if (box) |b| try @call(.never_inline, boxFilterOf, .{ p, store, b, st, f.url, tainted }) else null) orelse {
+            const made = (if (box) |b| try @call(.never_inline, boxFilterOf, .{ p, store, b, st, f.url, f.base, tainted }) else null) orelse {
                 store.filters.len = start;
                 return .{ 0, 0 };
             };
@@ -1759,9 +1881,9 @@ fn reflectMask(p: *Painter, store: *fx_mod.Store, box: *const Box, x: i32, y: i3
 /// reads the box `tainted`. Null for an address that names no filter of
 /// the page, or one the page does not run (`svg_filter.takes`). Apart
 /// from `filtersOf`, whose frame does not hold a filter's builder.
-fn boxFilterOf(p: *Painter, store: *fx_mod.Store, box: *const Box, st: *const css.Style, url: ?[*:0]const u8, tainted: bool) Error!?fx_mod.Filter {
+fn boxFilterOf(p: *Painter, store: *fx_mod.Store, box: *const Box, st: *const css.Style, url: ?[*:0]const u8, base: ?[*:0]const u8, tainted: bool) Error!?fx_mod.Filter {
     const node = box.node orelse return null;
-    const filter = svg_filter.filterNamed(p.svg_ids, inline_svg.topOf(node), url) orelse return null;
+    const filter = svg_filter.filterNamedAt(p.svg_ids, inline_svg.topOf(node), url, base) orelse return null;
     if (!svg_filter.takes(filter, true)) return null;
     const w = toPx(box.width);
     const h = toPx(box.height);

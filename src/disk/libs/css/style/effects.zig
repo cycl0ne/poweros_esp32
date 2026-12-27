@@ -941,6 +941,7 @@ fn geometryBox(word: []const u8) ?css.GeometryBox {
 pub fn clipPath(b: *Builder, s: Source) Error!void {
     var clip = css.ClipPath{};
     b.box.clip_path = null;
+    b.box.clip_path_base = null;
     var i: usize = 0;
     while (i < s.matches.len) : (i += 1) {
         const m = s.matches[i];
@@ -955,6 +956,9 @@ pub fn clipPath(b: *Builder, s: Source) Error!void {
             clip.kind = .url;
             clip.url = try keep(b, grammar.urlText(s.values, m.start));
             b.box.clip_path = clip.url;
+            // Read against its sheet's address (since 1.49), as an
+            // image's.
+            b.box.clip_path_base = if (s.address) |a| try keep(b, a) else null;
         } else if (m.node.kind == .keyword) {
             if (geometryBox(m.node.text)) |box| {
                 clip.box = box;
@@ -1150,8 +1154,10 @@ pub fn maskPositions(b: *Builder, s: Source) Error!void {
 }
 
 pub fn maskSizes(b: *Builder, s: Source) Error!void {
-    var list: [most_layers]css.BackgroundSize = undefined;
-    const n = try computed.sizesOf(b, s, &list);
+    // In memory, not on the stack: the caller's 32 KB.
+    const list = b.context.memory.create([most_layers]css.BackgroundSize) orelse return error.OutOfMemory;
+    defer b.context.memory.destroy([most_layers]css.BackgroundSize, list);
+    const n = try computed.sizesOf(b, s, list);
     b.effects.mask_size_count = @intCast(n);
     b.effects.mask_sizes = if (n == 0) null else try keepSlice(b, css.BackgroundSize, list[0..n]);
 }

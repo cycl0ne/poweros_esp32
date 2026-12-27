@@ -60,7 +60,8 @@ wpt=08726d104863f84b97b28e4f83973e03442ca084 # web-platform-tests/wpt, 01.12.202
 # run but Chrome does where tools/htmlcompare/chrome/ asks it for its
 # verdicts (wpt-chrome-fail.txt). Round 36, quirks mode: the whole of
 # quirks/, its quirky margins and the rest of what a page without a
-# doctype does.
+# doctype does. Round 41, SVG's geometry properties: svg/geometry's and
+# svg/path's reftests (x, y, cx, cy, r, rx, ry and d set from CSS).
 paths="
 /LICENSE.md
 /css/support/
@@ -176,6 +177,8 @@ paths="
 /resources/testharness.js
 /resources/testharnessreport.js
 /resources/check-layout-th.js
+/svg/geometry/
+/svg/path/
 "
 
 root=$(cd "$(dirname "$0")/.." && pwd)

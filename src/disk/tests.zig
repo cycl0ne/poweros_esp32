@@ -231,6 +231,7 @@ test {
     _ = @import("libs/truetypeshaping/tests/column.zig");
     _ = @import("libs/truetypeshaping/tests/separators.zig");
     _ = @import("libs/vector/tests/vector.zig");
+    _ = @import("libs/vector/tests/transform.zig");
     _ = @import("libs/css/tests/css.zig");
     _ = @import("libs/html/tests/html.zig");
     _ = @import("libs/html/tests/page.zig");

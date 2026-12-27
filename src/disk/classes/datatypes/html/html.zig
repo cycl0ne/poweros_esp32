@@ -147,6 +147,11 @@
 //! content is. Since 2.27 too, `HPA_Visited` given among the object's
 //! tags is passed on to the page: the program says which of its links
 //! the user visited, and they take their `:visited` colours.
+//! Since 2.28, with html.library 1.79, the bar part and track piece
+//! under the pointer told to the page as hovered and the one it left
+//! as by itself, again when the pointer leaves the object or a held
+//! bar is let go, so bars styled with ::-webkit-scrollbar-*:hover draw
+//! as in Chrome.
 //!
 //! html.library does a press, a key and a state on a Process, laying the
 //! page out again, and the input task is none: they are handed to the
@@ -354,8 +359,8 @@ const TagItem = utility.TagItem;
 pub const Library = gadgets.ClassLibrary(.{
     .name = hdc.HTMLDTCLASS,
     .version = 2,
-    .revision = 27,
-    .date = "26.12.2026",
+    .revision = 28,
+    .date = "27.12.2026",
     .super = dtc.DATATYPESCLASS,
     .opens = &.{ datatypes.DATATYPESNAME, html.HTMLNAME, iffparse.IFFPARSENAME, dos.DOSNAME },
     .Instance = Data,
@@ -2778,6 +2783,12 @@ fn hover(base: *Base, cl: *Class, o: *Object, h: *gc.GpHover) usize {
         // drawn as without it (since 2.21).
         if (own.pointed) askPoint(base, o, own, -1, -1, h.gadget_info);
         own.pointed = false;
+        // Off the page: the bar's part it was over drawn as by itself.
+        if (own.held == null) if (own.hover_scroller) |was| if (onBar(own.hover_part)) {
+            if (h.gadget_info) |info| barState(base, o, own, info, was, own.hover_part, html.HTMLBS_NONE);
+            own.hover_scroller = null;
+            own.hover_part = html.HTMLHP_CONTENT;
+        };
         return 0;
     }
     const at = placeIn(base, cl, o, h.mouse);
@@ -2800,6 +2811,24 @@ fn hover(base: *Base, cl: *Class, o: *Object, h: *gc.GpHover) usize {
     // same element, but out of the scroller it is in - or in it -, its
     // `:hover` given again for the marker's or the button's own.
     const scroller_moved = own.scroll_boxes and target != null and target == own.hover_asked and (hit.scroller != own.hover_scroller or hit.part != own.hover_part);
+    // Onto a bar's part, or off one, the page told (`SetBarState`): a
+    // bar drawn by its parts' styles (`::-webkit-scrollbar-thumb:hover`,
+    // html.library 1.79) draws the part under the pointer hovered, and
+    // the one it left as by itself (since 2.28). Not while a bar is
+    // held: its part stays pressed.
+    if (own.held == null and (hit.scroller != own.hover_scroller or hit.part != own.hover_part)) {
+        if (h.gadget_info) |info| {
+            if (own.hover_scroller) |was| if (onBar(own.hover_part)) barState(base, o, own, info, was, own.hover_part, html.HTMLBS_NONE);
+            if (hit.scroller) |now| if (onBar(hit.part)) barState(base, o, own, info, now, hit.part, html.HTMLBS_HOVER);
+        }
+    } else if (own.held == null and (hit.part == html.HTMLHP_TRACK_V or hit.part == html.HTMLHP_TRACK_H)) {
+        // Along the same track, told again: the page finds which of its
+        // pieces, before or after the thumb, the pointer is on, and
+        // draws it hovered where that changed
+        // (`::-webkit-scrollbar-track-piece:hover`, html.library 1.79;
+        // nothing is drawn where it did not).
+        if (h.gadget_info) |info| if (hit.scroller) |now| barState(base, o, own, info, now, hit.part, html.HTMLBS_HOVER);
+    }
     own.hover_scroller = hit.scroller;
     own.hover_part = hit.part;
     const again = (own.moving and on_media) or scroller_moved;
@@ -2816,6 +2845,13 @@ fn hover(base: *Base, cl: *Class, o: *Object, h: *gc.GpHover) usize {
 /// resizer (since 2.18), the arrow over a scroll bar.
 fn pointerOf(hit: html.Hit) u32 {
     return if (onContent(hit.part) or hit.part == html.HTMLHP_RESIZER) pointerFor(hit.cursor) else wn.POINTERTYPE_NORMAL;
+}
+
+/// Whether `part` is of a scroll bar: its track, its thumb or an arrow
+/// (`HTMLHP_TRACK_V` ... `HTMLHP_ARROW_RIGHT`), not its corner nor its
+/// resizer.
+fn onBar(part: u32) bool {
+    return (part >= html.HTMLHP_TRACK_V and part <= html.HTMLHP_THUMB_H) or (part >= html.HTMLHP_ARROW_UP and part <= html.HTMLHP_ARROW_RIGHT);
 }
 
 /// Whether `part` is the page's content: a scroll marker or button is
@@ -3509,6 +3545,9 @@ fn letGo(base: *Base, o: *Object, own: *Data, info: *classusr.GadgetInfo) void {
     if (own.held) |held| barState(base, o, own, info, held, html.HTMLHP_CONTENT, html.HTMLBS_NONE);
     own.held = null;
     own.mode = .none;
+    // The part under the pointer told again as it next moves (since
+    // 2.28): drawn hovered once more.
+    own.hover_part = html.HTMLHP_CONTENT;
 }
 
 /// The button held on the page: the text marked where it is dragged; let

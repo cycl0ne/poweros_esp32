@@ -497,7 +497,7 @@ const Scene = struct {
             chain[i] = .{ .node = up, .style = styleOf(&kit, up, looks) };
         }
         var scene: Scene = undefined;
-        scene.placed = svg_space.place(root, chain[0..count], fo, styleOf(&kit, fo, looks), content, 1, &scene.clips);
+        scene.placed = svg_space.place(root, chain[0..count], fo, styleOf(&kit, fo, looks), content, 1, &scene.clips, false);
         const m = scene.placed.matrix;
         const w = scene.placed.width;
         const h = scene.placed.height;
@@ -736,7 +736,7 @@ test "no size (table 5, rule 7): auto, missing and negative are 0; x and y not l
     try negative.expectRect(.{ 0, 30, 0, 50 });
 }
 
-test "presentation hints (1.59): a foreignObject's width, height and text-overflow, as Blink maps them, its x and y not; pointer-events; an <svg> straight in a foreignObject outermost, its width and height hints; a nested one's not" {
+test "presentation hints (1.59): a foreignObject's width, height and text-overflow, as Blink maps them, and its x and y (1.79, geometry properties); pointer-events; an <svg> straight in a foreignObject outermost, its width and height hints; a nested one's not" {
     const doc = (try parse.parse(memory,
         \\<svg width=300 height=200><foreignObject id=f x=3 y=4 width=100 height=50% text-overflow=ellipsis overflow=visible transform="scale(2)" pointer-events=none><svg id=in width=10 height=20></svg></foreignObject><svg id=nested width=7 height=8 /></svg>
     , .{})).doc;
@@ -752,12 +752,14 @@ test "presentation hints (1.59): a foreignObject's width, height and text-overfl
     };
     var names: [8][]const u8 = undefined;
     const fo = Names.of(inline_svg.byId(top, "f").?, &names);
-    try testing.expectEqual(@as(usize, 5), fo.len);
-    try testing.expectEqualStrings("width", fo[0]);
-    try testing.expectEqualStrings("height", fo[1]);
-    try testing.expectEqualStrings("text-overflow", fo[2]);
-    try testing.expectEqualStrings("overflow", fo[3]);
-    try testing.expectEqualStrings("pointer-events", fo[4]);
+    try testing.expectEqual(@as(usize, 7), fo.len);
+    try testing.expectEqualStrings("x", fo[0]);
+    try testing.expectEqualStrings("y", fo[1]);
+    try testing.expectEqualStrings("width", fo[2]);
+    try testing.expectEqualStrings("height", fo[3]);
+    try testing.expectEqualStrings("text-overflow", fo[4]);
+    try testing.expectEqualStrings("overflow", fo[5]);
+    try testing.expectEqualStrings("pointer-events", fo[6]);
     const inner = Names.of(inline_svg.byId(top, "in").?, &names);
     try testing.expectEqual(@as(usize, 2), inner.len);
     try testing.expectEqualStrings("width", inner[0]);

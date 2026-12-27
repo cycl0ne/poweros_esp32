@@ -36,6 +36,7 @@ pub const page_seam = @import("page/seam.zig");
 pub const page_box = @import("page/box.zig");
 pub const page_position = @import("page/position.zig");
 pub const page_paint = @import("page/paint.zig");
+pub const page_custom_bars = @import("page/custom_bars.zig");
 pub const page_ink = @import("page/ink.zig");
 pub const page_fx = @import("page/fx.zig");
 pub const page_space = @import("page/space.zig");
@@ -186,6 +187,7 @@ test {
     _ = @import("tests/review40c.zig");
     _ = @import("tests/review36a.zig");
     _ = @import("tests/review36b.zig");
+    _ = @import("tests/svg_geometry.zig");
     _ = @import("tests/review36d.zig");
     _ = @import("tests/text_column_around.zig");
     _ = @import("tests/justify_order.zig");
@@ -214,5 +216,11 @@ test {
     _ = @import("tests/review40d.zig");
     _ = @import("page/visited.zig");
     _ = @import("tests/api_r40.zig");
+    _ = @import("tests/parts_r41.zig");
+    _ = @import("tests/custom_bars.zig");
+    _ = @import("tests/review41a.zig");
+    _ = @import("tests/left_r41.zig");
+    _ = @import("tests/review41b.zig");
+    _ = @import("tests/fix_r41.zig");
     _ = @import("tests/page.zig");
 }

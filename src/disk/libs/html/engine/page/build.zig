@@ -118,6 +118,7 @@ const walk = @import("../walk.zig");
 const seam = @import("seam.zig");
 const box_mod = @import("box.zig");
 const scroll_boxes = @import("scroll_boxes.zig");
+const custom_bars = @import("custom_bars.zig");
 const permission_mod = @import("permission.zig");
 const frame_mod = @import("frame.zig");
 const position_mod = @import("position.zig");
@@ -364,6 +365,10 @@ pub const Builder = struct {
     /// object_view_box`): a box of one shows that part of its picture
     /// (`Box.view_box`, since 1.77).
     object_view_box: bool = false,
+    /// Whether the styles keep the geometry properties (`page.Options.
+    /// svg_geometry`): an inline svg's shapes written by them (since
+    /// 1.79, `inline_svg.Out.geometry`).
+    svg_geometry: bool = false,
     /// Whether the styles know `appearance: base-select`'s pseudo-
     /// elements (`page.Options.base_select`): a select of it is drawn
     /// as its content (`baseSelectOf`, since 1.77).
@@ -386,6 +391,11 @@ pub const Builder = struct {
     scroll_markers: bool = true,
     scroll_marks: ?*const scroll_boxes.Marks = null,
     scroll_subjects: ?*List(scroll_boxes.Subject) = null,
+    /// Whether the styles know the scroll bars' parts
+    /// (`page.Options.scrollbar_parts`, since 1.79): a scroll
+    /// container's, the root's and the body's asked for
+    /// (`custom_bars.entered`).
+    scrollbar_parts: bool = true,
     /// How many open elements have a scroll marker group: none, and an
     /// element's marker is not looked for up the open ones.
     scroll_groups: u32 = 0,
@@ -824,7 +834,11 @@ pub const Builder = struct {
                     const rec = old.get(node);
                     before = if (rec != null and rec.?.style.box.display.box != .none) rec.?.style else b.startingStyle(element, parent);
                 } else if (b.first) before = b.startingStyle(element, parent);
-                if (before) |was| if (was != style) {
+                // A link visited, or no more, since: its colours changed
+                // with no transition, as Chrome 159 paints it (since
+                // 1.79).
+                const flipped = if (b.describer.visited) |v| v.flippedSince(node) else false;
+                if (before) |was| if (was != style and !flipped) {
                     if (start(s.context, b.cascade, element, was, style)) b.motion_started = true;
                 };
             }
@@ -1057,7 +1071,7 @@ pub const Builder = struct {
                 const name = if (tag == .embed) "src" else "data";
                 const asked = tree.attributeValue(node, "type");
                 const document = if (asked) |t| nested_mod.isDocumentType(t) else false;
-                if (!document) box.picture = try b.embeddedOf(node, name);
+                if (!document) box.picture = try b.embeddedOf(node, name, true);
                 if (box.picture != null) {
                     replaced = true;
                 } else if (b.nested_owner) |owner| {
@@ -1076,13 +1090,13 @@ pub const Builder = struct {
                 // its film's picture, where it has those (`media.zig`).
                 const player = if (b.media) |ms| ms.of(node) else null;
                 if (media_mod.posterShown(player, node)) {
-                    box.picture = try b.embeddedOf(node, "poster");
+                    box.picture = try b.embeddedOf(node, "poster", false);
                 } else if (player) |p| if (p.hasFilm()) {
                     box.picture = &p.film;
                 };
                 // In picture in picture (since 1.65): its poster, what
                 // Chrome's interstitial shows blurred behind its message.
-                if (player) |p| p.backdrop = if (p.pip) try b.embeddedOf(node, "poster") else null;
+                if (player) |p| p.backdrop = if (p.pip) try b.embeddedOf(node, "poster", false) else null;
             } else if (tag == .input and box.field == .none and node.space == tree.NS_HTML) {
                 // An image button: its picture (`src`); where that
                 // cannot be had, the fallback content an `<img>` shows,
@@ -1258,6 +1272,16 @@ pub const Builder = struct {
         // Its `::scroll-marker-group`, its columns' markers and its
         // `::scroll-button()`s (since 1.77).
         if (b.scroll_markers) try scroll_boxes.entered(b, &opened.scroll, node, &element, style, made, outer, parent == null);
+        // Its bars' parts' styles: a scroll container's, the root's and
+        // the body's - the viewport's (since 1.79).
+        if (b.scrollbar_parts) if (made) |box| {
+            const body_of: ?*Box = if (parent != null and b.open.len == 1 and tag == .body and node.space == tree.NS_HTML) b.open.items()[0].box else null;
+            const own = try custom_bars.entered(b, &element, box, parent == null, body_of);
+            if (b.record) |r| {
+                r.bars_asked = box.flags.scrolls or parent == null or body_of != null;
+                r.bars = own;
+            }
+        };
         // Its pseudo-elements' styles, on the first line too, while it is
         // the element the cascade entered last.
         const before = s.vtable.stylePseudo(s.context, b.cascade, .before);
@@ -2039,7 +2063,9 @@ pub const Builder = struct {
         var svg = try inline_svg.Svg.init(b.memory, node, style, b.settings.languages, zoom);
         defer svg.deinit();
         svg.ids = b.svg_ids;
+        svg.out.external = if (b.svg_ids) |i| i.external else null;
         svg.out.units = b.svgUnits(node);
+        svg.out.geometry = b.svg_geometry;
         var w = try walk.Walk.initUnder(b.memory, node);
         defer w.deinit();
         w.with_text = true;
@@ -2071,7 +2097,11 @@ pub const Builder = struct {
                     continue;
                 }
                 var element: css.Element = undefined;
-                const st = try b.styled(e.node, e.place, element_marks, &element, if (b.open.len > 0) b.open.items()[b.open.len - 1].style else null);
+                // Its declarations those the walk that looked ahead kept,
+                // not parsed again (since 1.79, whose geometry hints most
+                // shapes have); styled in this walk.
+                const kept_order = order +| @as(u32, @intCast(here));
+                const st = try b.styledKept(e.node, e.place, element_marks, kept_order, b.keptAt(kept_order), true, &element, if (b.open.len > 0) b.open.items()[b.open.len - 1].style else null);
                 b.entered += 1;
                 // Its animations run, as Chrome 159 runs them, a frame
                 // writing its svg's file again (`Page.frame`, since 1.62);
@@ -2086,6 +2116,14 @@ pub const Builder = struct {
                     };
                     if (started) b.motion_started = true;
                 }
+                // Its geometry, for a clip or a `url()` that names it
+                // (`svg_clip.Shapes`, since 1.79).
+                if (b.svg_geometry) if (b.svg_ids) |ids| if (ids.memory) |memory| {
+                    ids.shapes.keep(memory, e.node, st.style) catch |err| {
+                        b.drop(st);
+                        return err;
+                    };
+                };
                 if (b.mask_types) |types| if (tree.isNamed(e.node, tree.NS_SVG, "mask")) {
                     types.put(b.memory, e.node, st.style.box.mask_type == .luminance) catch |err| {
                         b.drop(st);
@@ -2227,7 +2265,7 @@ pub const Builder = struct {
         const kept = b.pool.alloc(box_mod.SvgAncestor, chain.len) orelse return error.OutOfMemory;
         @memcpy(kept, chain);
         const f = b.pool.create(box_mod.Foreign) orelse return error.OutOfMemory;
-        f.* = .{ .svg = svg, .chain = kept };
+        f.* = .{ .svg = svg, .chain = kept, .geometry = b.svg_geometry };
         box.foreign = f;
         svg.append(box);
 
@@ -2364,7 +2402,9 @@ pub const Builder = struct {
     /// - `src`, `data` -, where its `type` is none or a picture's; null
     /// where it names none, or what it names is no picture that can be
     /// had.
-    fn embeddedOf(b: *Builder, node: *const Node, name: []const u8) Error!?*const pictures_mod.Picture {
+    /// `document` for an `<object>`'s or `<embed>`'s: an SVG file's then
+    /// fetches what it names in other files (since 1.79).
+    fn embeddedOf(b: *Builder, node: *const Node, name: []const u8, document: bool) Error!?*const pictures_mod.Picture {
         const p = b.pictures orelse return null;
         const given = tree.attributeValue(node, name) orelse return null;
         const address = mem.trim(u8, given, " \t\n\r\x0C");
@@ -2372,7 +2412,7 @@ pub const Builder = struct {
         if (tree.attributeValue(node, "type")) |t| {
             if (t.len > 0 and !sources.knownType(t)) return null;
         }
-        return p.find(address, null);
+        return if (document) p.findDocument(address) else p.find(address, null);
     }
 
     fn text(b: *Builder, node: *const Node) Error!void {

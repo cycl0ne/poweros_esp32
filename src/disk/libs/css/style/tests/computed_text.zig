@@ -239,6 +239,28 @@ fn lpOf(comptime group: []const u8, comptime field: []const u8) Fn {
     }.f;
 }
 
+/// `rx` and `ry` (1.49): `auto`, or the length-percentage.
+fn radiusOf(comptime field: []const u8) Fn {
+    return struct {
+        fn f(out: *Writer, style: *const css.Style) Error!Written {
+            if (@field(style.shape.*, field ++ "_auto")) try out.writeAll("auto") else try lengthPercentage(out, @field(style.shape.*, field));
+            return .written;
+        }
+    }.f;
+}
+
+/// `d` (1.49): `none`, or `path()` of the data as kept.
+fn pathData(out: *Writer, style: *const css.Style) Error!Written {
+    const data = style.shape.d orelse {
+        try out.writeAll("none");
+        return .written;
+    };
+    try out.writeAll("path(");
+    try string(out, data);
+    try out.writeByte(')');
+    return .written;
+}
+
 fn urlOf(comptime group: []const u8, comptime field: []const u8) Fn {
     return struct {
         fn f(out: *Writer, style: *const css.Style) Error!Written {
@@ -2930,6 +2952,15 @@ const writers = std.StaticStringMap(Fn).initComptime(.{
     .{ "alignment-baseline", keywordOf("shape", "alignment_baseline") },
     .{ "baseline-shift", &baselineShift },
     .{ "vector-effect", keywordOf("shape", "vector_effect") },
+    // SVG 2's geometry properties (1.49).
+    .{ "x", lpOf("shape", "x") },
+    .{ "y", lpOf("shape", "y") },
+    .{ "cx", lpOf("shape", "cx") },
+    .{ "cy", lpOf("shape", "cy") },
+    .{ "r", lpOf("shape", "r") },
+    .{ "rx", radiusOf("rx") },
+    .{ "ry", radiusOf("ry") },
+    .{ "d", &pathData },
     // What is generated.
     .{ "content", &content },
     .{ "counter-reset", countersOf("reset_count", "counter_reset") },

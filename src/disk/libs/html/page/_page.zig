@@ -252,6 +252,21 @@ pub const NESTED_MARKER_REVISION = 48;
 /// says was visited (`css.ElementState.visited`, 1.48); one before
 /// matches it for none.
 pub const VISITED_REVISION = 48;
+/// The first css.library whose styles keep SVG 2's geometry properties
+/// (`css.Shape.x` ... `d`, 1.49); one before ends its struct before
+/// them, and an inline svg's shapes are drawn by their attributes alone.
+pub const SVG_GEOMETRY_REVISION = 49;
+/// The first css.library with the scroll bars' parts' pseudo-elements
+/// (`css.Pseudo.webkit_scrollbar` ... `webkit_resizer`, `ElementState.
+/// bar_horizontal` ..., 1.49); one before ends its enums before them,
+/// and every bar is drawn as the system's.
+pub const SCROLLBAR_PARTS_REVISION = 49;
+/// The first css.library whose filters keep the address of the sheet
+/// each was written in (`css.Filter.base`, 1.49), and a box's
+/// `clip-path` too (`css.Box.clip_path_base`); one before ends the
+/// structs before them - its lists' filters 64 bytes apart -, and such
+/// an address is read against the page's.
+pub const FILTER_BASE_REVISION = 49;
 /// The first exec that tells how many cores it runs on (`CoreCount`).
 pub const EXEC_CORES_REVISION = 33;
 pub const DISKFONT_REVISION = 19;
@@ -1934,6 +1949,27 @@ pub fn nestedMarker(h: *const Held) bool {
     return !(cb.version == css.CSS_VERSION and cb.revision < NESTED_MARKER_REVISION);
 }
 
+/// Whether the styles of `h`'s css.library keep the geometry properties
+/// (`SVG_GEOMETRY_REVISION`).
+pub fn svgGeometry(h: *const Held) bool {
+    const cb = h.cb.lib();
+    return !(cb.version == css.CSS_VERSION and cb.revision < SVG_GEOMETRY_REVISION);
+}
+
+/// Whether `h`'s css.library knows the scroll bars' parts
+/// (`SCROLLBAR_PARTS_REVISION`).
+pub fn scrollbarParts(h: *const Held) bool {
+    const cb = h.cb.lib();
+    return !(cb.version == css.CSS_VERSION and cb.revision < SCROLLBAR_PARTS_REVISION);
+}
+
+/// Whether `h`'s css.library's filters keep their sheets' addresses
+/// (`FILTER_BASE_REVISION`).
+pub fn filterBase(h: *const Held) bool {
+    const cb = h.cb.lib();
+    return !(cb.version == css.CSS_VERSION and cb.revision < FILTER_BASE_REVISION);
+}
+
 /// How the page asks the program's `HPA_Visited` hook which links were
 /// visited; null without the hook, or with a css.library before
 /// `VISITED_REVISION`, which matches `:visited` for none - an empty
@@ -3119,6 +3155,17 @@ pub const Picture = struct {
     /// Drawn as in a dark colour scheme, at every size it is made at
     /// (svg.datatype 1.26's `PDTA_Dark`, since 1.74).
     dark: bool = false,
+    /// The address of the picture of a frame's document, which fetches
+    /// what it names in other files through the program's hook, at
+    /// every size it is made at (`seam.Pictures.Size.fetches`, svg.
+    /// datatype 1.28's `DTA_FetchHook`, since 1.79), or of one whose
+    /// address names an element after its `#` (`x.svg#id`, whose
+    /// element svg.datatype 1.28 has match `:target`, since 1.79); null
+    /// for the rest.
+    source: ?[:0]u8 = null,
+    /// `source` also fetches through the program's hook: a frame's
+    /// document's picture (since 1.79).
+    fetches: bool = false,
 
     pub const View = struct { pixels: [*]const u8, pitch: u32, width: u32, height: u32 };
 
@@ -3355,7 +3402,28 @@ fn openPicture(context: *anyopaque, address: []const u8, base: ?[]const u8, size
     const bytes = (if (cors) fetchCors(h, address, base) else fetch(context, address, base)) orelse return null;
     defer if (cors) releaseCors(h, bytes) else release(context, bytes);
     if (bytes.len == 0) return null;
-    const picture = made(h, bytes, null, .{ .hit_boxes = size.hit_boxes, .dark = size.dark }) orelse return null;
+    // A frame's document's picture: what it names in other files read
+    // against its own address (since 1.79).
+    // One whose address names an element - `x.svg#id` -, read with it:
+    // that element matches `:target`, as in Chrome 159 (since 1.79).
+    var source: ?[:0]u8 = null;
+    const fetches = size.fetches and h.fetch != null and !cors;
+    const named = mem.indexOfScalar(u8, address, '#') != null;
+    if ((fetches or named) and engine.data.room(address) == null) {
+        var into: http.address.Location = .{};
+        if (locate(h, address, base, &into)) {
+            if (_base.memoryOf(h.hb).alloc(u8, into.len + 1)) |copy| {
+                @memcpy(copy, into.text[0 .. into.len + 1]);
+                source = copy[0..into.len :0];
+            }
+        }
+    }
+    const picture = made(h, bytes, null, .{ .hit_boxes = size.hit_boxes, .dark = size.dark, .source = source, .fetches = fetches }) orelse {
+        if (source) |kept| _base.memoryOf(h.hb).free(u8, kept[0 .. kept.len + 1]);
+        return null;
+    };
+    picture.source = source;
+    picture.fetches = fetches;
     // A drawn picture's natural size and ratio are the class's to say
     // (svg.datatype 1.10's PDTA_NaturalWidth ...); a picture of pixels
     // has the file's, a CSS pixel for each of its own.
@@ -3407,14 +3475,18 @@ fn openPictureIn(context: *anyopaque, handle: *anyopaque, width: i32, height: i3
     const from: *Picture = @ptrCast(@alignCast(handle));
     const bytes = from.bytes orelse return null;
     if (width <= 0 or height <= 0) return null;
-    return made(h, bytes, .{ @as(u32, @intCast(width)) << 10, @as(u32, @intCast(height)) << 10 }, .{ .hit_boxes = from.hit_boxes, .dark = from.dark });
+    return made(h, bytes, .{ @as(u32, @intCast(width)) << 10, @as(u32, @intCast(height)) << 10 }, .{ .hit_boxes = from.hit_boxes, .dark = from.dark, .source = from.source, .fetches = from.fetches });
 }
 
 /// How `made` makes a picture: its texts as their glyphs' cells with
 /// `hit_boxes` (`PDTA_HitBoxes`, which a class that draws no text passes
 /// by), as in a dark colour scheme with `dark` (`PDTA_Dark`, which a
-/// class whose pictures have none passes by).
-const MadeAs = struct { hit_boxes: bool = false, dark: bool = false };
+/// class whose pictures have none passes by), fetching what it names in
+/// other files through the program's hook, read against `source`, with
+/// one (`DTA_SourceAddress`) and `fetches` (`DTA_FetchHook`: a frame's
+/// document's picture; since 1.79). A `source` alone says the element
+/// its `#` names (`:target`).
+const MadeAs = struct { hit_boxes: bool = false, dark: bool = false, source: ?[:0]const u8 = null, fetches: bool = false };
 
 /// The picture datatypes.library makes of a file's `bytes`, as a page's
 /// picture is made (`PDTA_AsImage`: an SVG file reads no file it names);
@@ -3433,6 +3505,8 @@ fn made(h: *Held, bytes: []const u8, box: ?[2]u32, as: MadeAs) ?*Picture {
         if (box) |b| .{ .tag = pic.PDTA_ViewportHeight, .data = b[1] } else .{ .tag = utility.TAG_IGNORE, .data = 0 },
         .{ .tag = if (as.hit_boxes) pic.PDTA_HitBoxes else utility.TAG_IGNORE, .data = 1 },
         .{ .tag = if (as.dark) pic.PDTA_Dark else utility.TAG_IGNORE, .data = 1 },
+        if (as.source) |s| .{ .tag = dtc.DTA_SourceAddress, .data = @intFromPtr(s.ptr) } else .{ .tag = utility.TAG_IGNORE, .data = 0 },
+        if (as.source != null and as.fetches and h.fetch != null) .{ .tag = dtc.DTA_FetchHook, .data = @intFromPtr(h.fetch.?) } else .{ .tag = utility.TAG_IGNORE, .data = 0 },
         .{},
     };
     const object = dt.NewDTObjectA(null, &made_tags) orelse return null;
@@ -3512,6 +3586,7 @@ fn closePicture(context: *anyopaque, handle: *anyopaque) void {
         _base.memoryOf(h.hb).free(u32, copy[0 .. @as(usize, picture.width) * picture.height]);
     }
     if (picture.bytes) |copy| _base.memoryOf(h.hb).free(u8, copy);
+    if (picture.source) |kept| _base.memoryOf(h.hb).free(u8, kept[0 .. kept.len + 1]);
     _base.memoryOf(h.hb).destroy(Picture, picture);
 }
 

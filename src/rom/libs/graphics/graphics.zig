@@ -73,7 +73,7 @@ const fake = @import("../rtg_driver/fakeboard/fakeboard.zig");
 /// exec on its test RAM, then utility, unicode, rtg and graphics from
 /// their tags - the cold-start order, which is the order the init needs
 /// them in.
-fn setUp() !*GraphicsBase {
+pub fn setUp() !*GraphicsBase {
     try kexec.setUp();
     _ = try kunicode.makeForTests();
     _ = kexec.InitResident(kexec.SysBase, &kutility.utility_library_tag, null) orelse return error.NoUtility;
@@ -83,7 +83,7 @@ fn setUp() !*GraphicsBase {
 }
 
 /// The library through the SDK's interface, the way a caller reaches it.
-fn base(gb: *GraphicsBase) *interface.GraphicsBase {
+pub fn base(gb: *GraphicsBase) *interface.GraphicsBase {
     return @ptrCast(gb);
 }
 
@@ -167,6 +167,7 @@ test {
     _ = @import("blit/tilepixelarray.zig");
     _ = @import("blit/_blit.zig");
     _ = @import("blit/bitmapscale.zig");
+    _ = @import("blit/tile_seams_test.zig");
     _ = @import("blit/bltbitmap.zig");
     _ = @import("blit/bltbitmaprastport.zig");
     _ = @import("blit/bltmaskbitmaprastport.zig");
@@ -7609,12 +7610,14 @@ test "TilePixelArray: each copy as ScalePixelArray puts one down where the tilin
     var copied_surface = rtg.Surface{ .pixels = &copied, .width = 64, .height = 48, .pitch = pitch, .size_bytes = copied.len, .format = .bgra32 };
 
     const u = 64;
-    const Case = struct { tiling: graphics.Tiling, area: graphics.Rect };
+    // `seams`: copies made larger that meet, mixed across their seams
+    // when smooth (0.71; blit/tile_seams_test.zig), not as copies alone.
+    const Case = struct { tiling: graphics.Tiling, area: graphics.Rect, seams: bool = false };
     const cases = [_]Case{
         // At its own size both ways, from a corner off the rectangle.
         .{ .tiling = .{ .x = 3 * u + 20, .y = -5 * u + 7, .width = 7 * u, .height = 5 * u, .step_x = 7 * u, .step_y = 5 * u }, .area = .{ .min_x = 2, .min_y = 1, .max_x = 60, .max_y = 45 } },
         // Made larger by fractions of a pixel: two widths and two heights.
-        .{ .tiling = .{ .x = -37, .y = 11, .width = 10 * u + 23, .height = 7 * u + 50, .step_x = 10 * u + 23, .step_y = 7 * u + 50 }, .area = .{ .max_x = 64, .max_y = 48 } },
+        .{ .tiling = .{ .x = -37, .y = 11, .width = 10 * u + 23, .height = 7 * u + 50, .step_x = 10 * u + 23, .step_y = 7 * u + 50 }, .area = .{ .max_x = 64, .max_y = 48 }, .seams = true },
         // Made smaller, and spaced: room between the copies.
         .{ .tiling = .{ .x = 5 * u, .y = 3 * u + 40, .width = 4 * u + 10, .height = 3 * u, .step_x = 6 * u + 33, .step_y = 5 * u }, .area = .{ .min_x = 4, .min_y = 2, .max_x = 57, .max_y = 40 } },
         // One copy across; down, a step shorter than a copy is the copy.
@@ -7626,6 +7629,7 @@ test "TilePixelArray: each copy as ScalePixelArray puts one down where the tilin
     };
     const clips = [_]?graphics.Rect{ null, .{ .min_x = 9, .min_y = 4, .max_x = 41, .max_y = 30 } };
     for (cases) |case| for ([_]bool{ false, true }) |smooth| for (clips) |clip| {
+        if (smooth and case.seams) continue;
         prng.random().bytes(&tiled);
         copied = tiled;
         const shown = if (clip) |c| graphics.Rect.intersect(case.area, c) else case.area;

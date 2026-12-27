@@ -990,8 +990,42 @@ pub const LIBRARY_VERSION = 1;
 /// blocks, replaced boxes and tables; an inline svg takes clip-path
 /// and mask from the page's sheets over its attributes. Needs
 /// css.library 1.48.
-pub const LIBRARY_REVISION = 78;
-const BUILD_DATE = "26.12.2026";
+/// 79: Scroll bars styled by their parts, as Blink's CustomScrollbar
+/// draws them: a scroll container, or a frame's viewport (the body's
+/// ::-webkit-scrollbar over the root's), whose ::-webkit-scrollbar has
+/// a style draws its bars from that style's width and height (auto
+/// 15): the Linux theme's two outer buttons (all four with display:
+/// block), the track with its margins, track pieces, a thumb with a
+/// minimum length, the corner and the resizer, with their background
+/// colours, gradients, solid borders with radii, box shadows and
+/// outlines (opacity and filter ignored as in Chrome 159); the bars
+/// take that room in layout; the part and track piece under the
+/// pointer drawn :hover/:active (SetBarState), a colour change
+/// repainted without layout; parts hit as the plain bars' are;
+/// display: none hides the bars and keeps the box scrolling. The
+/// viewport takes no overflow from a contained root or body. An inline
+/// svg's geometry properties (x, y, cx, cy, r, rx, ry, d) from the
+/// page's sheets over its attributes, a rect's and an image's width
+/// and height too, and a foreignObject's x and y, written for
+/// svg.datatype as attributes; clip paths on the page and
+/// offset-path's SVG outlines take the shapes' computed geometry; a
+/// nested svg kept at its attributes' place, as Chrome 159. External
+/// url() of other SVG files for clip-path, mask, filter and
+/// fill/stroke fetched as Chrome 159 does (same origin, once per
+/// file); filter: and clip-path: url() read against their sheet; a
+/// clipPath of several shapes or transforms drawn as one path (with
+/// vector.library 1.11; before it such a clip clips nothing);
+/// <object>/<iframe> SVG documents given a fetch hook; a picture's
+/// address fragment sets its :target. The part of a picture or
+/// background that one copy covers drawn alone, rounded out to whole
+/// pixels as Chrome does (sprites, object-view-box, object-fit cover).
+/// An empty inline at a soft wrap goes with the text before the break;
+/// relatively positioned content in vertical multicol; a column with
+/// right-to-left text painted in its visual order; a link that becomes
+/// visited changes colour with no transition. Needs css.library 1.49,
+/// vector.library 1.11, svg.datatype 1.28.
+pub const LIBRARY_REVISION = 79;
+const BUILD_DATE = "27.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++

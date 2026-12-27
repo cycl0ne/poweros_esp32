@@ -243,6 +243,8 @@ pub const entity = @import("entity.zig");
 /// html.library with (since 1.18): for the datatype, and the host's
 /// tools, which do the same.
 pub const foreign = @import("foreign.zig");
+/// What a document names in other files, copied in (since 1.28).
+pub const external = @import("external.zig");
 const values = @import("values.zig");
 /// The styles of the elements, worked out by css.library (since 1.9).
 pub const styles = @import("styles.zig");
@@ -1769,7 +1771,7 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
             if (p.doc.nodes[node].tag == .symbol) return .{};
             const m = p.transformOf(node, delta, viewport);
             if (p.doc.nodes[node].tag != .use) return m;
-            return m.then(Matrix.translate(p.lengthOf(node, .x, .x, viewport, 0), p.lengthOf(node, .y, .y, viewport, 0)));
+            return m.then(Matrix.translate(p.geometry(node, delta, .x, viewport), p.geometry(node, delta, .y, viewport)));
         }
 
         const View = struct {
@@ -1878,7 +1880,7 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
             const t = p.through(node, &style, matrix, viewport);
             defer for (0..t.clips) |_| vb.PopClip(p.canvas);
             if (t.hidden) return;
-            if (!p.buildShape(node, viewport)) return;
+            if (!p.buildShape(node, top.delta, viewport)) return;
             const filled = p.doc.nodes[node].tag != .line and style.fill != .none;
             const stroked = style.stroke != .none and style.stroke_width.resolveAt(.other, viewport, style.font_size) > 0;
             if (!style.visible) {
@@ -1902,15 +1904,15 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
             const drawn = if (straight) |aside| aside.into.then(matrix) else matrix;
             // The first of fill and stroke, the markers between them
             // where they are, the second.
-            if (marked and style.markers_at == .first) p.drawMarkers(node, &style, drawn, viewport);
+            if (marked and style.markers_at == .first) p.drawMarkers(node, top.delta, &style, drawn, viewport);
             if (style.stroke_first) {
                 if (stroked) p.strokeShape(&style, &drawn, paint_opacity, viewport);
             } else if (filled) p.fillShape(&style, &drawn, paint_opacity, viewport);
-            if (marked and style.markers_at == .between) p.drawMarkers(node, &style, drawn, viewport);
+            if (marked and style.markers_at == .between) p.drawMarkers(node, top.delta, &style, drawn, viewport);
             if (style.stroke_first) {
                 if (filled) p.fillShape(&style, &drawn, paint_opacity, viewport);
             } else if (stroked) p.strokeShape(&style, &drawn, paint_opacity, viewport);
-            if (marked and style.markers_at == .last) p.drawMarkers(node, &style, drawn, viewport);
+            if (marked and style.markers_at == .last) p.drawMarkers(node, top.delta, &style, drawn, viewport);
             if (layered) {
                 if (straight) |aside| {
                     p.putStraight(aside, node, matrix, &style, viewport);
@@ -1932,30 +1934,47 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
             const mark = p.picture_count;
             defer p.freePictures(mark);
             if (p.paintOf(style.stroke, style.stroke_opacity * opacity, style, matrix, viewport)) |paint| {
-                var stroke = p.strokeOf(style, viewport);
-                // Not scaled by its transform: its widths that much
-                // larger in its units, as the transform's mean scale is.
+                const stroke = p.strokeOf(style, viewport);
+                // Not scaled by its transform (since 1.28): the path
+                // moved onto the screen first (vector.library 1.11's
+                // `TransformPath`) and stroked there, its widths and
+                // dashes the screen's under a skew or a scale that
+                // differs across and down, as Chrome strokes it; the
+                // paint moved with it, and the path put back for what
+                // comes after. A transform that flattens it strokes
+                // nothing, as Chrome's.
                 if (style.non_scaling) {
-                    const m = matrix.*;
-                    const k = @sqrt(@abs(m.a * m.d - m.b * m.c));
-                    if (k > 1e-6) {
-                        stroke.width /= k;
-                        stroke.dash_offset /= k;
-                        for (p.work.dashes[0..stroke.dash_count]) |*d| d.* /= k;
-                    }
+                    const back = matrix.invert() orelse return;
+                    p.vb.TransformPath(p.path, matrix);
+                    var moved = paint;
+                    moved.matrix = matrix.then(paint.matrix);
+                    _ = p.vb.StrokePath(p.canvas, p.path, null, &moved, &stroke);
+                    p.vb.TransformPath(p.path, &back);
+                    return;
                 }
                 _ = p.vb.StrokePath(p.canvas, p.path, matrix, &paint, &stroke);
             }
         }
 
         /// A shape element's outline built into the path, in its own
-        /// units; false for one that has none.
-        fn buildShape(p: *P, node: u32, viewport: [2]f32) bool {
+        /// units; false for one that has none. `delta` is what its entry
+        /// is of its number: its geometry properties its style's there
+        /// (since 1.28).
+        fn buildShape(p: *P, node: u32, delta: u32, viewport: [2]f32) bool {
             const vb = p.vb;
             const path = p.path;
             vb.ClearPath(path);
             switch (p.doc.nodes[node].tag) {
                 .path => {
+                    // `d` as its style has it (since 1.28): the attribute's
+                    // hint - up to its first error, `none` for one that
+                    // starts with one -, a sheet's `path()` over it.
+                    if (if (geometryRoom(p.cb)) p.table.get(node +% delta) else null) |computed| {
+                        const given = std.mem.span(computed.shape.d orelse return false);
+                        if (given.len == 0) return false;
+                        _ = vb.AddPathData(path, given.ptr, @intCast(given.len));
+                        return true;
+                    }
                     const d = p.doc.get(node, .d) orelse return false;
                     // An empty `d` or `none` draws nothing, a filter of it
                     // neither (since 1.27).
@@ -1967,25 +1986,25 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
                     const w = p.lengthOf(node, .width, .x, viewport, 0);
                     const h = p.lengthOf(node, .height, .y, viewport, 0);
                     if (!(w > 0) or !(h > 0)) return false;
-                    var rx = p.optionalLength(node, .rx, .x, viewport);
-                    var ry = p.optionalLength(node, .ry, .y, viewport);
+                    var rx = p.radius(node, delta, .rx, viewport);
+                    var ry = p.radius(node, delta, .ry, viewport);
                     if (rx == null) rx = ry;
                     if (ry == null) ry = rx;
-                    const rect = vector.Rect{ .x = p.lengthOf(node, .x, .x, viewport, 0), .y = p.lengthOf(node, .y, .y, viewport, 0), .width = w, .height = h };
+                    const rect = vector.Rect{ .x = p.geometry(node, delta, .x, viewport), .y = p.geometry(node, delta, .y, viewport), .width = w, .height = h };
                     vb.AddRect(path, &rect, rx orelse 0, ry orelse 0);
                 },
                 .circle => {
-                    const r = p.lengthOf(node, .r, .other, viewport, 0);
+                    const r = p.geometry(node, delta, .r, viewport);
                     if (!(r > 0)) return false;
-                    vb.AddEllipse(path, p.lengthOf(node, .cx, .x, viewport, 0), p.lengthOf(node, .cy, .y, viewport, 0), r, r);
+                    vb.AddEllipse(path, p.geometry(node, delta, .cx, viewport), p.geometry(node, delta, .cy, viewport), r, r);
                 },
                 .ellipse => {
-                    var rx = p.optionalLength(node, .rx, .x, viewport);
-                    var ry = p.optionalLength(node, .ry, .y, viewport);
+                    var rx = p.radius(node, delta, .rx, viewport);
+                    var ry = p.radius(node, delta, .ry, viewport);
                     if (rx == null) rx = ry;
                     if (ry == null) ry = rx;
                     if (!((rx orelse 0) > 0) or !((ry orelse 0) > 0)) return false;
-                    vb.AddEllipse(path, p.lengthOf(node, .cx, .x, viewport, 0), p.lengthOf(node, .cy, .y, viewport, 0), rx orelse 0, ry orelse 0);
+                    vb.AddEllipse(path, p.geometry(node, delta, .cx, viewport), p.geometry(node, delta, .cy, viewport), rx orelse 0, ry orelse 0);
                 },
                 .line => {
                     vb.MoveTo(path, p.lengthOf(node, .x1, .x, viewport, 0), p.lengthOf(node, .y1, .y, viewport, 0));
@@ -2019,13 +2038,13 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
         /// A shape's markers - in the path, in its units - drawn at its
         /// vertices: `marker-start` at the first, `marker-mid` at each but
         /// the first, the last and a close, `marker-end` at the last.
-        fn drawMarkers(p: *P, node: u32, style: *const Style, matrix: Matrix, viewport: [2]f32) void {
+        fn drawMarkers(p: *P, node: u32, delta: u32, style: *const Style, matrix: Matrix, viewport: [2]f32) void {
             if (p.marker_depth >= max_marker_depth) return;
             // The shape again, its vertices read from it, on a path of the
             // markers' own: the shape's is still to be painted.
             const saved_path = p.ownPath() orelse return;
             defer p.pathBack(saved_path);
-            if (!p.buildShape(node, viewport)) return;
+            if (!p.buildShape(node, delta, viewport)) return;
             const total = p.vb.PathVertices(p.path, null, 0);
             if (total == 0) return;
             var vertices: []vector.Vertex = p.work.vertices[0..@min(total, max_vertices)];
@@ -2129,7 +2148,7 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
             defer p.freeFilterRoom(built);
             p.checking_filters += 1;
             defer p.checking_filters -= 1;
-            var entries = filter_.Entries.of(style.filter);
+            var entries = filter_.Entries.of(style.filter, filterListRoom(p.cb));
             var made = false;
             var failed = false;
             var setup: ?filter_.Setup = null;
@@ -2163,7 +2182,7 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
             const built = p.filterRoom() orelse return;
             defer p.freeFilterRoom(built);
             var setup = p.setupOf(node, space, style, viewport);
-            var entries = filter_.Entries.of(style.filter);
+            var entries = filter_.Entries.of(style.filter, filterListRoom(p.cb));
             while (entries.next()) |entry| {
                 const mark = p.picture_count;
                 defer p.freePictures(mark);
@@ -2190,7 +2209,7 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
             p.checking_filters += 1;
             defer p.checking_filters -= 1;
             const setup = p.setupOf(node, space, style, viewport);
-            var entries = filter_.Entries.of(style.filter);
+            var entries = filter_.Entries.of(style.filter, filterListRoom(p.cb));
             var all: ?vector.Rect = null;
             while (entries.next()) |entry| {
                 const mark = p.picture_count;
@@ -2351,6 +2370,12 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
         pub fn filtersAt(p: *P, node: u32) []const css.Filter {
             const computed = p.table.get(node) orelse return &.{};
             return filtersOf(computed);
+        }
+
+        /// Whether `filtersAt`'s filters are of this `css.Filter`
+        /// (`filterListRoom`).
+        pub fn filterWide(p: *P) bool {
+            return filterListRoom(p.cb);
         }
 
         /// What an `feImage` draws, in the pixels of its subregion `rect`
@@ -3426,7 +3451,7 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
             }
             const named = p.doc.byHref(p.doc.get(node, .href) orelse return false) orelse return false;
             if (!isShape(p.doc.nodes[named].tag)) return false;
-            if (!p.buildShape(named, viewport)) return false;
+            if (!p.buildShape(named, 0, viewport)) return false;
             path_matrix.* = p.ownTransform(named, 0, viewport);
             return true;
         }
@@ -4123,7 +4148,7 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
                 size = .{ nested.?.size.width, nested.?.size.height };
             }
             // Without a width or a height, the picture's own (SVG 2).
-            const place = p.imageRect(node, viewport, size[0], size[1]) orelse return;
+            const place = p.imageRect(node, top.delta, viewport, size[0], size[1]) orelse return;
             const matrix = top.matrix.then(p.ownTransform(node, top.delta, viewport));
             const t = p.through(node, &style, matrix, viewport);
             defer for (0..t.clips) |_| p.vb.PopClip(p.canvas);
@@ -4254,7 +4279,7 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
         /// An `image`'s place: its `x`, `y`, `width` and `height`, a side not
         /// given the picture's own, or the other's in its shape. Null for
         /// one of no size.
-        fn imageRect(p: *P, node: u32, viewport: [2]f32, iw: f32, ih: f32) ?vector.Rect {
+        fn imageRect(p: *P, node: u32, delta: u32, viewport: [2]f32, iw: f32, ih: f32) ?vector.Rect {
             var w = p.optionalLength(node, .width, .x, viewport);
             var h = p.optionalLength(node, .height, .y, viewport);
             if (w == null and h == null) {
@@ -4266,7 +4291,7 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
                 h = w.? * ih / iw;
             }
             if (!(w.? > 0) or !(h.? > 0)) return null;
-            return .{ .x = p.lengthOf(node, .x, .x, viewport, 0), .y = p.lengthOf(node, .y, .y, viewport, 0), .width = w.?, .height = h.? };
+            return .{ .x = p.geometry(node, delta, .x, viewport), .y = p.geometry(node, delta, .y, viewport), .width = w.?, .height = h.? };
         }
 
         // --- clips and masks ------------------------------------------------------
@@ -4323,7 +4348,7 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
             }
             if (count == 0) return owed + p.clipAll();
             if (count == 1 and only.style.clip.len == 0 and p.doc.nodes[only.node].tag != .text) {
-                if (!p.buildShape(only.node, viewport)) return owed + p.clipAll();
+                if (!p.buildShape(only.node, only.delta, viewport)) return owed + p.clipAll();
                 const at = m.then(only.matrix);
                 _ = p.vb.PushClip(p.canvas, p.path, &at, only.style.clip_rule);
                 return owed + 1;
@@ -4344,7 +4369,7 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
                     p.clipping = piece.style.clip_rule;
                     p.drawText(piece.node, &frame);
                     p.clipping = null;
-                } else if (p.buildShape(piece.node, viewport)) _ = p.vb.FillPath(p.canvas, p.path, &at, &white, piece.style.clip_rule);
+                } else if (p.buildShape(piece.node, piece.delta, viewport)) _ = p.vb.FillPath(p.canvas, p.path, &at, &white, piece.style.clip_rule);
                 for (0..own) |_| p.vb.PopClip(p.canvas);
             }
             _ = p.vb.EndMask(p.canvas, vector.MASK_ALPHA);
@@ -4452,7 +4477,7 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
             if (depth >= max_depth) return null;
             const tag = p.doc.nodes[node].tag;
             if (isShape(tag)) {
-                if (!p.buildShape(node, viewport)) return null;
+                if (!p.buildShape(node, delta, viewport)) return null;
                 var box: vector.Rect = undefined;
                 return if (p.vb.PathBounds(p.path, &m, &box)) box else null;
             }
@@ -4464,7 +4489,7 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
                 const w = p.optionalLength(node, .width, .x, viewport) orelse return null;
                 const h = p.optionalLength(node, .height, .y, viewport) orelse return null;
                 if (!(w > 0) or !(h > 0)) return null;
-                return boxThrough(m, .{ .x = p.lengthOf(node, .x, .x, viewport, 0), .y = p.lengthOf(node, .y, .y, viewport, 0), .width = w, .height = h });
+                return boxThrough(m, .{ .x = p.geometry(node, delta, .x, viewport), .y = p.geometry(node, delta, .y, viewport), .width = w, .height = h });
             }
             var content = m;
             var inner = viewport;
@@ -5033,6 +5058,38 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
             return p.optionalLength(node, name, axis, viewport) orelse default;
         }
 
+        /// A geometry property of `node`'s - `x`, `y`, `cx`, `cy` or `r`
+        /// - in units (since 1.28): as its style at its entry, `delta`
+        /// past its number, has it - its attribute's hint, a sheet's
+        /// over it -, a percentage of the viewport's width (`x`, `cx`),
+        /// height (`y`, `cy`) or normalized diagonal (`r`), as Chrome 159
+        /// takes it; its attribute where it has no style or is no element
+        /// it is a property of (a `symbol`'s `x`).
+        fn geometry(p: *P, node: u32, delta: u32, name: Name, viewport: [2]f32) f32 {
+            const axis = axisOf(name);
+            const styled = if (geometryRoom(p.cb) and styles.isGeometry(p.doc.nodes[node].tag, name)) p.table.get(node +% delta) else null;
+            const computed = styled orelse return p.lengthOf(node, name, axis, viewport, 0);
+            const sh = computed.shape;
+            const lp = switch (name) {
+                .x => sh.x,
+                .y => sh.y,
+                .cx => sh.cx,
+                .cy => sh.cy,
+                else => sh.r,
+            };
+            return lengthFrom(lp).resolve(axis, viewport);
+        }
+
+        /// The same of `rx` or `ry`: null for `auto`, the other's then.
+        fn radius(p: *P, node: u32, delta: u32, name: Name, viewport: [2]f32) ?f32 {
+            const axis = axisOf(name);
+            const styled = if (geometryRoom(p.cb)) p.table.get(node +% delta) else null;
+            const computed = styled orelse return p.optionalLength(node, name, axis, viewport);
+            const sh = computed.shape;
+            if (if (name == .rx) sh.rx_auto else sh.ry_auto) return null;
+            return @max(0, lengthFrom(if (name == .rx) sh.rx else sh.ry).resolve(axis, viewport));
+        }
+
         fn optionalLength(p: *P, node: u32, name: Name, axis: values.Axis, viewport: [2]f32) ?f32 {
             const text = p.doc.get(node, name) orelse return null;
             const length = values.length(text) orelse return null;
@@ -5178,6 +5235,35 @@ fn lineSpacingRoom(cb: anytype) bool {
     return !(l.version == css.CSS_VERSION and l.revision < css_line_spacing_revision);
 }
 
+/// The first css.library whose `css.Shape` keeps the geometry
+/// properties (`x` ... `d`, 1.49).
+const css_geometry_revision = 49;
+
+/// Whether the css.library `cb` keeps the geometry properties (since
+/// 1.28): an older one's `css.Shape` ends before them, and a shape is
+/// drawn by its attributes; css.library's own module, on the host, has.
+fn geometryRoom(cb: anytype) bool {
+    const B = @typeInfo(@TypeOf(cb)).pointer.child;
+    if (!@hasDecl(B, "lib")) return true;
+    const l = cb.lib();
+    return !(l.version == css.CSS_VERSION and l.revision < css_geometry_revision);
+}
+
+/// The first css.library whose filters are of this `css.Filter`, with
+/// the address of their sheet (`base`, 1.49).
+const css_filter_base_revision = 49;
+
+/// Whether the css.library `cb`'s filters are of this `css.Filter`
+/// (since 1.28): an older one's end before `base`, 64 bytes apart, read
+/// so (`filter.Entries`, `filterAt`); css.library's own module, on the
+/// host, has.
+pub fn filterListRoom(cb: anytype) bool {
+    const B = @typeInfo(@TypeOf(cb)).pointer.child;
+    if (!@hasDecl(B, "lib")) return true;
+    const l = cb.lib();
+    return !(l.version == css.CSS_VERSION and l.revision < css_filter_base_revision);
+}
+
 // --- styles from css.library ------------------------------------------------------
 
 /// A style's values from the one css.library computed: what is drawn
@@ -5313,7 +5399,8 @@ fn styleFrom(s: *Style, c: *const css.Style, parent: *const Style) void {
 }
 
 /// A computed paint: `current` the element's `color`. One whose address
-/// is of another file is `parent`, as 1.8 read it.
+/// is of another file is its fallback - none without -, as Chrome 159
+/// paints a picture's that loads nothing (since 1.28; before, `parent`).
 fn paintFrom(paint: *const css.Paint, current: Colour, parent: values.Paint) values.Paint {
     return switch (paint.kind) {
         .none => .none,
@@ -5322,11 +5409,15 @@ fn paintFrom(paint: *const css.Paint, current: Colour, parent: values.Paint) val
         .context_stroke => .context_stroke,
         .url => {
             const link = std.mem.span(paint.url orelse return parent);
-            if (link.len < 2 or link[0] != '#') return parent;
             const fallback: values.Paint.Fallback = switch (paint.fallback) {
                 .not_given => .absent,
                 .none => .none,
                 .colour => if (paint.colour.current) .current else .{ .colour = values.fromComputed(paint.colour, current) },
+            };
+            if (link.len < 2 or link[0] != '#') return switch (fallback) {
+                .colour => |c| .{ .colour = c },
+                .current => .current,
+                .none, .absent => .none,
             };
             return .{ .url = .{ .id = link[1..], .fallback = fallback } };
         },
@@ -5403,6 +5494,16 @@ fn genericOf(generic: css.Generic) ?text_.Generic {
 
 /// A percentage of a stroke's width is of the viewport's normalized
 /// diagonal.
+/// What a geometry property's percentage is of: `x`, `cx` and `rx` the
+/// viewport's width, `y`, `cy` and `ry` its height, `r` its diagonal.
+fn axisOf(name: Name) values.Axis {
+    return switch (name) {
+        .x, .cx, .rx => .x,
+        .y, .cy, .ry => .y,
+        else => .other,
+    };
+}
+
 fn diagonalOf(viewport: [2]f32) f32 {
     return @sqrt(viewport[0] * viewport[0] + viewport[1] * viewport[1]) / std.math.sqrt2;
 }

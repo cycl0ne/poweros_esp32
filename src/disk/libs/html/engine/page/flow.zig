@@ -79,6 +79,7 @@ const Pool = memory_mod.Pool;
 const PointerMap = memory_mod.PointerMap;
 const seam = @import("seam.zig");
 const box_mod = @import("box.zig");
+const custom_bars = @import("custom_bars.zig");
 const line = @import("line.zig");
 const hints = @import("hints.zig");
 const tree = @import("../tree.zig");
@@ -295,6 +296,9 @@ pub const Layout = struct {
     /// the float is placed (`shape.zig`, since 1.73). None, and such a
     /// float wraps nothing, where the page has none.
     pictures: ?*@import("pictures.zig").Pictures = null,
+    /// The page's ids and its inline svgs' shapes' geometry: what an
+    /// `offset-path: url()` moves along (`motion.zig`, since 1.79).
+    svg_ids: ?*@import("svg_filter.zig").Ids = null,
     /// The boxes positioned absolutely put aside until their containing
     /// blocks are laid out (`position.zig`).
     waiting: memory_mod.List(position.Waiting) = .{},
@@ -2081,7 +2085,7 @@ fn layOutForeign(l: *Layout, svg: *Box, fo: *Box) Error!void {
         pxOf(@max(0, svg.height -| cy -| svg.border[bottom] -| svg.padding[bottom])),
     };
     var clips: [svg_space.max_clips]box_mod.SvgClip = undefined;
-    const placed = svg_space.place(svg.node.?, f.chain, fo.node.?, fo.style, content, svg.zoom, &clips);
+    const placed = svg_space.place(svg.node.?, f.chain, fo.node.?, fo.style, content, svg.zoom, &clips, f.geometry);
     f.matrix = placed.matrix;
     f.clips = &.{};
     if (placed.clip_count > 0) {
@@ -2561,12 +2565,13 @@ pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
     var bars = Bars{};
     const scrolls = box.flags.scrolls and !replaced;
     const overflow = box_mod.usedOverflow(st.box.overflow_x, st.box.overflow_y);
-    const thickness = barThickness(st);
+    const thickness = barThicknessOf(box, true);
+    const thickness_h = barThicknessOf(box, false);
     if (scrolls) {
         const gutter = st.layout.scrollbar_gutter;
         if (overflow[1] == .scroll or (gutter.stable and box_mod.scrollsAlong(overflow[1]))) bars.v = thickness;
         if (gutter.stable and gutter.both_edges and box_mod.scrollsAlong(overflow[1])) bars.both = true;
-        if (overflow[0] == .scroll) bars.h = thickness;
+        if (overflow[0] == .scroll) bars.h = thickness_h;
     }
 
     // `text-box-trim` (since 1.71): its first and last formatted lines'
@@ -2969,8 +2974,8 @@ pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
             bars.v = thickness;
             again = true;
         }
-        if (overflow[0] == .auto and bars.h == 0 and reach[0] > port and thickness > 0) {
-            bars.h = thickness;
+        if (overflow[0] == .auto and bars.h == 0 and reach[0] > port and thickness_h > 0) {
+            bars.h = thickness_h;
             again = true;
         }
         if (!again or tries >= 2) {
@@ -3460,6 +3465,15 @@ pub fn barThickness(st: *const css.Style) i32 {
         .thin => 10 *| seam.unit,
         .none => 0,
     };
+}
+
+/// How thick a box's vertical bar (`vertical`) or horizontal one is:
+/// as its bars' parts' styles have it where it has them (its
+/// `::-webkit-scrollbar`'s width, its height; `custom_bars.thickness`,
+/// since 1.79), else as `barThickness`.
+pub fn barThicknessOf(box: *const Box, vertical: bool) i32 {
+    if (box.custom_bars) |c| return custom_bars.thickness(c, vertical);
+    return barThickness(box.style);
 }
 
 /// A scroll container's state, from what its content reaches (`reach`)
@@ -4556,7 +4570,7 @@ fn measureSizes(l: *Layout, box: *Box) Error!Sizes {
         const st = box.style;
         const o = box_mod.usedOverflow(st.box.overflow_x, st.box.overflow_y);
         const gutter = st.layout.scrollbar_gutter;
-        const thickness = barThickness(st);
+        const thickness = barThicknessOf(box, true);
         var shown = o[1] == .scroll or (gutter.stable and box_mod.scrollsAlong(o[1]));
         const widest = if (legend) |g| @max(s.max +| thickness, g.max) else s.max +| thickness;
         if (!shown and o[1] == .auto and thickness > 0 and box.part != .wrapper) shown = try barShown(l, box, widest);

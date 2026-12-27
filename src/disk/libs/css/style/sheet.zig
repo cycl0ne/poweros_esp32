@@ -1357,7 +1357,9 @@ pub fn parseHints(m: Memory, count: usize, context: anytype, comptime hint: fn (
     for (0..count) |i| {
         const decoded = try input.fromText(m, hint(context, i).value);
         defer m.free(u8, decoded);
-        if (!text.appendSlice(m, decoded)) return error.OutOfMemory;
+        if (std.mem.eql(u8, hint(context, i).name, "d")) {
+            try pathHint(m, &text, decoded);
+        } else if (!text.appendSlice(m, decoded)) return error.OutOfMemory;
         ends[i] = text.len;
     }
     d.declared.text = m.alloc(u8, text.len) orelse return error.OutOfMemory;
@@ -1376,6 +1378,28 @@ pub fn parseHints(m: Memory, count: usize, context: anytype, comptime hint: fn (
     }
     d.block = .{ .count = @intCast(d.declared.declarations.len) };
     return d;
+}
+
+/// A `<path>`'s `d` attribute as `d`'s value (1.49): its path data up
+/// to the first error, as SVG draws it, in a `path()` - `none` where
+/// nothing is before the error.
+fn pathHint(m: Memory, text: *List(u8), data: []const u8) Error!void {
+    const whole = properties.pathDataPrefix(data);
+    if (whole.len == 0) {
+        if (!text.appendSlice(m, "none")) return error.OutOfMemory;
+        return;
+    }
+    if (!text.appendSlice(m, "path(\"")) return error.OutOfMemory;
+    for (whole) |c| {
+        // Path data's characters are ASCII; a line's end is a space.
+        const ok = switch (c) {
+            '"', '\\' => text.appendSlice(m, &.{ '\\', c }),
+            '\n', '\r', 0x0C => text.appendSlice(m, " "),
+            else => text.appendSlice(m, &.{c}),
+        };
+        if (!ok) return error.OutOfMemory;
+    }
+    if (!text.appendSlice(m, "\")")) return error.OutOfMemory;
 }
 
 pub fn disposeDeclarations(d: *Declarations) void {

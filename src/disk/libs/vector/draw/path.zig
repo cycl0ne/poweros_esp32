@@ -112,6 +112,15 @@ pub const Path = struct {
         path.open = false;
     }
 
+    /// Every point moved through `m` in place (since 1.11): the
+    /// segments, the contour's start - a close goes back to where it
+    /// started - and so the current point. Curves stay curves, as an
+    /// affine map keeps them; arcs are cubics already.
+    pub fn transform(path: *Path, m: vector.Matrix) void {
+        for (path.points.items()) |*q| q.* = m.apply(q.*);
+        path.start = m.apply(path.start);
+    }
+
     /// Segments given whole, since 1.2: a verb each - `Verb`'s numbers,
     /// which are the SDK's `SEG_*` - and the points they take, one verb's
     /// after another's. `VECTORERR_SYNTAX` at a verb it does not know or

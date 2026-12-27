@@ -738,6 +738,24 @@ pub fn drawPart(page: *html.Page, rp: *graphics.RastPort, x: i32, y: i32, area: 
     return true;
 }
 
+/// Whether an item's `source` is a part of its picture, not all of it.
+fn cutOff(source: [4]f32) bool {
+    return source[0] != 0 or source[1] != 0 or source[2] != 1 or source[3] != 1;
+}
+
+fn intersect(a: graphics.Rect, b: graphics.Rect) graphics.Rect {
+    return .{ .min_x = @max(a.min_x, b.min_x), .min_y = @max(a.min_y, b.min_y), .max_x = @min(a.max_x, b.max_x), .max_y = @min(a.max_y, b.max_y) };
+}
+
+/// The pixels `from` of `picture` laid over `tiling`, within `painted`:
+/// nothing past `from` read at its edges (graphics' own rule).
+fn partInto(gb: *GraphicsBase, to: *graphics.RastPort, picture: _page.Picture.View, from_px: [4]i32, tiling: *const graphics.Tiling, painted: graphics.Rect) void {
+    if (painted.max_x <= painted.min_x or painted.max_y <= painted.min_y) return;
+    if (tiling.width <= 0 or tiling.height <= 0) return;
+    const from = graphics.Rect{ .min_x = from_px[0], .min_y = from_px[1], .max_x = from_px[2], .max_y = from_px[3] };
+    gb.TilePixelArray(to, picture.pixels, picture.pitch, @intFromEnum(rtg.bitmaps.PixelFormat.bgra32), &from, tiling, &painted);
+}
+
 /// A picture, a film, a background's copies, a scroll bar's parts or an
 /// effect - `item`, the list's `listed` moved as it is drawn, its box from
 /// the page's (`left`, `top`) to (`right`, `bottom`) - drawn into `to`,
@@ -757,6 +775,14 @@ fn drawBoxItem(h: *_page.Held, gb: *GraphicsBase, to: *graphics.RastPort, item: 
             gb.SetRPAttrs(to, &smooth_tags);
             const from = graphics.Rect{ .min_x = 0, .min_y = 0, .max_x = @intCast(picture.width), .max_y = @intCast(picture.height) };
             const into = graphics.Rect{ .min_x = ox + left, .min_y = oy + top, .max_x = ox + right, .max_y = oy + bottom };
+            // Cut off: what shows of it alone (since 1.79).
+            if (cutOff(item.source)) {
+                const part = paint.partOf(item.tile, item.source, picture.width, picture.height, .{ item.x, item.y, item.width, item.height }) orelse return;
+                const t = part.tile;
+                const tiling = graphics.Tiling{ .x = ox *| unit +| t.x, .y = oy *| unit +| t.y, .width = t.width, .height = t.height };
+                partInto(gb, to, picture, part.from, &tiling, intersect(current, into));
+                return;
+            }
             if (into.max_x > into.min_x and into.max_y > into.min_y) {
                 gb.ScalePixelArray(to, picture.pixels, picture.pitch, @intFromEnum(rtg.bitmaps.PixelFormat.bgra32), &from, &into);
             }
@@ -780,30 +806,15 @@ fn drawBoxItem(h: *_page.Held, gb: *GraphicsBase, to: *graphics.RastPort, item: 
             };
             if (painted.max_x <= painted.min_x or painted.max_y <= painted.min_y) return;
             if (item.tile.width <= 0 or item.tile.height <= 0) return;
+            // The part each copy is made of: all of it, a slice of a
+            // border-image, or what shows of one copy (`paint.partOf`).
             // Every copy that reaches in, in one call: the tile is in
             // the page's 64ths, from its corner at (x, y).
-            const tiling = graphics.Tiling{
-                .x = ox *| unit +| item.tile.x,
-                .y = oy *| unit +| item.tile.y,
-                .width = item.tile.width,
-                .height = item.tile.height,
-                .step_x = item.tile.step_x,
-                .step_y = item.tile.step_y,
-            };
-            // The part each copy is made of: all of it, or a slice
-            // of a border-image.
-            const s = item.source;
-            const pw: f32 = @floatFromInt(picture.width);
-            const ph: f32 = @floatFromInt(picture.height);
-            const from = graphics.Rect{
-                .min_x = @intFromFloat(@round(s[0] * pw)),
-                .min_y = @intFromFloat(@round(s[1] * ph)),
-                .max_x = @intFromFloat(@round(s[2] * pw)),
-                .max_y = @intFromFloat(@round(s[3] * ph)),
-            };
-            if (from.max_x <= from.min_x or from.max_y <= from.min_y) return;
+            const part = paint.partOf(item.tile, item.source, picture.width, picture.height, .{ item.x, item.y, item.width, item.height }) orelse return;
+            const t = part.tile;
+            const tiling = graphics.Tiling{ .x = ox *| unit +| t.x, .y = oy *| unit +| t.y, .width = t.width, .height = t.height, .step_x = t.step_x, .step_y = t.step_y };
             gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_Smooth, .data = @intFromBool(item.smooth) }, .{} });
-            gb.TilePixelArray(to, picture.pixels, picture.pitch, @intFromEnum(rtg.bitmaps.PixelFormat.bgra32), &from, &tiling, &painted);
+            partInto(gb, to, picture, part.from, &tiling, painted);
         },
         // A scroll bar's arrows and thumb, where its box is scrolled
         // to and as its parts are pressed (since 1.49).
@@ -1348,6 +1359,14 @@ fn drawZoomed(h: *_page.Held, gb: *GraphicsBase, to: *graphics.RastPort, z: fx.Z
             gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_Smooth, .data = @intFromBool(item.smooth) }, .{} });
             const from = graphics.Rect{ .min_x = 0, .min_y = 0, .max_x = @intCast(picture.width), .max_y = @intCast(picture.height) };
             const into = graphics.Rect{ .min_x = whole[0], .min_y = whole[1], .max_x = whole[2], .max_y = whole[3] };
+            if (cutOff(item.source)) {
+                const zi = paint.zoomedItem(z, item);
+                const part = paint.partOf(zi.tile, item.source, picture.width, picture.height, .{ zi.x, zi.y, zi.width, zi.height }) orelse return;
+                const t = part.tile;
+                const tiling = graphics.Tiling{ .x = t.x, .y = t.y, .width = t.width, .height = t.height };
+                partInto(gb, to, picture, part.from, &tiling, intersect(current.*, into));
+                return;
+            }
             if (into.max_x > into.min_x and into.max_y > into.min_y) {
                 gb.ScalePixelArray(to, picture.pixels, picture.pitch, @intFromEnum(rtg.bitmaps.PixelFormat.bgra32), &from, &into);
             }
@@ -1370,19 +1389,11 @@ fn drawZoomed(h: *_page.Held, gb: *GraphicsBase, to: *graphics.RastPort, z: fx.Z
             if (painted.max_x <= painted.min_x or painted.max_y <= painted.min_y) return;
             const zi = paint.zoomedItem(z, item);
             if (zi.tile.width <= 0 or zi.tile.height <= 0) return;
-            const tiling = graphics.Tiling{ .x = zi.tile.x, .y = zi.tile.y, .width = zi.tile.width, .height = zi.tile.height, .step_x = zi.tile.step_x, .step_y = zi.tile.step_y };
-            const sp = item.source;
-            const pw: f32 = @floatFromInt(picture.width);
-            const ph: f32 = @floatFromInt(picture.height);
-            const from = graphics.Rect{
-                .min_x = @intFromFloat(@round(sp[0] * pw)),
-                .min_y = @intFromFloat(@round(sp[1] * ph)),
-                .max_x = @intFromFloat(@round(sp[2] * pw)),
-                .max_y = @intFromFloat(@round(sp[3] * ph)),
-            };
-            if (from.max_x <= from.min_x or from.max_y <= from.min_y) return;
+            const part = paint.partOf(zi.tile, item.source, picture.width, picture.height, .{ zi.x, zi.y, zi.width, zi.height }) orelse return;
+            const t = part.tile;
+            const tiling = graphics.Tiling{ .x = t.x, .y = t.y, .width = t.width, .height = t.height, .step_x = t.step_x, .step_y = t.step_y };
             gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_Smooth, .data = @intFromBool(item.smooth) }, .{} });
-            gb.TilePixelArray(to, picture.pixels, picture.pitch, @intFromEnum(rtg.bitmaps.PixelFormat.bgra32), &from, &tiling, &painted);
+            partInto(gb, to, picture, part.from, &tiling, painted);
         },
         // A scroll bar's parts, each a box on the page's pixels from the
         // bar's corner.

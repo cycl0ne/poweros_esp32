@@ -1388,6 +1388,7 @@ pub fn stylePseudo(w: *Walk, pseudo: css.Pseudo) Error!?*const css.Style {
     // A cue's root with a track's sheets attached (1.33) is styled
     // here: what was styled ahead knew none.
     if (scrollPseudo(pseudo)) return w.scrollPseudoMatched(level, pseudo, code);
+    if (index_mod.barBit(code) != null) return w.barPseudoMatched(level, code);
     if (level.answer) |a| if (w.last_given != null and a.knows(code) and !(code == cue_code and w.cueSheetsHere())) {
         const answered = a.pseudoOf(code);
         if (!w.cascade.ahead.check) return answered;
@@ -1463,6 +1464,56 @@ pub fn scrollPseudoMatched(w: *Walk, level: *const Level, pseudo: css.Pseudo, co
         if (!any) return null;
     }
     const as_parent = Level{ .element = level.element, .style = level.style, .customs = level.customs, .mark = level.mark, .zoom = level.zoom };
+    return w.styleOf(null, level.element, &as_parent, w.pseudo_matched.items(), code);
+}
+
+/// A scroll bar part's style (1.49): what follows the pseudo-element
+/// matched with the part's states the caller gives as the element's -
+/// the `bar_*` ones, `hover`, `active`, `enabled` and `disabled` -,
+/// what comes before it with the element's own. Null for a part no
+/// rule of the page's or the user's names, and for every part where
+/// the element's `scrollbar-width` or `scrollbar-color` is not `auto`:
+/// the standard properties win, as in Chrome 159.
+pub fn barPseudoMatched(w: *Walk, level: *const Level, code: u8) Error!?*const css.Style {
+    const bit = index_mod.barBit(code) orelse return null;
+    if (w.cascade.index.bar_named & bit == 0) return null;
+    const own = level.style orelse return null;
+    if (own.layout.scrollbar_width != .auto or !own.layout.scrollbar_color_auto) return null;
+    const kept = level.element;
+    const was = kept.pseudo_state;
+    const given: element.State = if (w.last_given) |g| @bitCast(g.state) else kept.state;
+    const now: element.State = .{
+        .hover = given.hover,
+        .active = given.active,
+        .enabled = given.enabled,
+        .disabled = given.disabled,
+        .bar_horizontal = given.bar_horizontal,
+        .bar_vertical = given.bar_vertical,
+        .bar_decrement = given.bar_decrement,
+        .bar_increment = given.bar_increment,
+        .bar_start = given.bar_start,
+        .bar_end = given.bar_end,
+        .bar_double_button = given.bar_double_button,
+        .bar_single_button = given.bar_single_button,
+        .bar_no_button = given.bar_no_button,
+        .bar_corner_present = given.bar_corner_present,
+    };
+    const again = @as(u64, @bitCast(now)) != @as(u64, @bitCast(was));
+    if (again) {
+        kept.pseudo_state = now;
+        w.matched_at = unmatched;
+    }
+    defer if (again) {
+        kept.pseudo_state = was;
+        w.matched_at = unmatched;
+    };
+    try w.ensureMatched();
+    const occurrences = w.cascade.index.occurrences.items();
+    const any = for (w.pseudo_matched.items()) |found| {
+        if (found.pseudo == code and occurrences[found.occurrence].origin != .user_agent) break true;
+    } else false;
+    if (!any) return null;
+    const as_parent = Level{ .element = level.element, .style = level.unvisited orelse level.style, .customs = level.customs, .mark = level.mark, .zoom = level.zoom };
     return w.styleOf(null, level.element, &as_parent, w.pseudo_matched.items(), code);
 }
 

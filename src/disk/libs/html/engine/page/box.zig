@@ -525,6 +525,11 @@ pub const Scroll = struct {
     /// and its thumb are drawn as the one pressed is (`paint.drawBar`).
     hovered: u32 = 0,
     pressed: u32 = 0,
+    /// Where the track is the part hovered or pressed, which of its
+    /// pieces (`custom_bars.Piece`): before the thumb or after it, as
+    /// Blink's `kBackTrackPart` and `kForwardTrackPart` (since 1.79).
+    hovered_piece: u8 = 0,
+    pressed_piece: u8 = 0,
 
     /// The most it may be scrolled to, its padding box `width` by
     /// `height` less its bars.
@@ -752,6 +757,12 @@ pub const Box = struct {
     /// `position-try-fallbacks`' options (`build.tryStyles`, since 1.72),
     /// which the layout tries in turn where it overflows (`anchor.zig`).
     try_styles: []const *const css.Style = &.{},
+    /// A scroll container's bars' parts' styles where an author rule
+    /// names its `::-webkit-scrollbar` (`custom_bars.entered`, since
+    /// 1.79): its bars drawn, laid out and found as Blink's
+    /// `CustomScrollbar`; the root's the viewport's. Null for the
+    /// system's bars.
+    custom_bars: ?*const @import("custom_bars.zig").Custom = null,
     /// Where it is in the tree, as the layout that asked for an anchor
     /// last counted the boxes (`anchor.Map`).
     order: u32 = 0,
@@ -882,6 +893,10 @@ pub const Foreign = struct {
     /// were for one, a pointer going back and forth over it not making
     /// one each time. In the builder's pool.
     made: [2]ForeignMade = .{ .{}, .{} },
+    /// Whether its style has the geometry properties (`Builder.
+    /// svg_geometry`, since 1.79): its `x` and `y` are its style's
+    /// (`svg_space.place`).
+    geometry: bool = false,
 };
 
 /// A drawn `<foreignObject>`'s box's style (`Foreign.made`) and what it

@@ -56,6 +56,18 @@ const scalepixelarray = @import("scalepixelarray.zig");
 /// fraction of a pixel wide come to one pixel more or less than each
 /// other, as their edges fall.
 ///
+/// **Copies that meet are mixed across their seams** (since 0.71):
+/// under `RPTAG_Smooth`, along a side whose copies follow each other
+/// with no room between - a step no longer than a copy -, a copy made
+/// larger mixes the pixels at its edge with those of the picture's
+/// other edge, the next copy's, as a picture repeated is filtered (Skia's
+/// repeat tile mode, which Chrome draws a repeated background with);
+/// copies spaced along either side, a side along which one copy covers
+/// the place, one alone and copies made smaller keep each copy's own
+/// edge pixels, as `ScalePixelArray` does. Copies that meet both
+/// ways are mixed in 16ths of a pixel, the place cut down to them, as
+/// Chrome draws a background repeated both ways.
+///
 /// This is what a page asks of a background's picture - repeated,
 /// spaced, rounded to fit - in one call rather than one a copy: a
 /// picture of a few pixels across a whole window is thousands of copies.
@@ -108,12 +120,12 @@ pub fn TilePixelArray(gb: *GraphicsBase, rp: *RastPort, pixels: [*]const u8, pit
     }
     if (src_area.isEmpty() or dest_area.isEmpty()) return;
 
-    const picture = Picture{ .pixels = pixels, .pitch = pitch, .format = from, .area = src_area.*, .smooth = rp.smooth };
     const across = Axis.of(tiling.x, tiling.width, tiling.step_x);
     const down = Axis.of(tiling.y, tiling.height, tiling.step_y);
     const columns = across.reaching(dest_area.min_x, dest_area.max_x);
     const lines = down.reaching(dest_area.min_y, dest_area.max_y);
     if (columns.isEmpty() or lines.isEmpty()) return;
+    const picture = Picture{ .pixels = pixels, .pitch = pitch, .format = from, .area = src_area.*, .smooth = rp.smooth, .wrap = Axis.seams(across, down, columns.count(), lines.count()) };
 
     var bound = Rect{};
     var any = false;
@@ -125,7 +137,7 @@ pub fn TilePixelArray(gb: *GraphicsBase, rp: *RastPort, pixels: [*]const u8, pit
             while (column < columns.end) : (column += 1) {
                 const copy = Rect{ .min_x = across.start(column), .min_y = down.start(line), .max_x = across.end(column), .max_y = down.end(line) };
                 if (copy.isEmpty()) continue;
-                scalepixelarray.scaleInto(gb, rp, pixels, pitch, from, src_area.*, copy, dest_area.*, &bound, &any);
+                drawCopy(gb, rp, picture, copy, dest_area.*, &bound, &any);
             }
         }
     }
@@ -143,7 +155,124 @@ const Picture = struct {
     format: PixelFormat,
     area: Rect,
     smooth: bool,
+    /// Across, down: whether the copies meet along that side, a copy's
+    /// edge mixed with the next one's (`Axis.meets`).
+    wrap: [2]bool = .{ false, false },
+
+    /// Whether a copy `wide` by `tall` is mixed across its seams: made
+    /// larger, smooth, along a side whose copies meet.
+    fn wraps(p: Picture, wide: i32, tall: i32) bool {
+        if (!p.smooth or p.area.width() > wide or p.area.height() > tall) return false;
+        return p.wrap[0] and p.area.width() < wide or p.wrap[1] and p.area.height() < tall;
+    }
 };
+
+/// A pixel of the picture between its pixels, as `_blit.sampleBetween`
+/// mixes it, the pixels past its edge along a side it wraps (`wrap`)
+/// those of its other edge.
+fn sampleAround(picture: Picture, fx: i64, fy: i64) graphics.Pen {
+    const area = picture.area;
+    const xs = around(fx, area.min_x, area.max_x, picture.wrap[0]);
+    const ys = around(fy, area.min_y, area.max_y, picture.wrap[1]);
+    const bytes = @max(rastport.formatBits(picture.format) / 8, 1);
+    var corners: [4]graphics.Pen = undefined;
+    for (0..2) |j| for (0..2) |i| {
+        const where = picture.pixels + @as(usize, @intCast(ys.at[j])) * picture.pitch + @as(usize, @intCast(xs.at[i])) * bytes;
+        corners[j * 2 + i] = rastport.unpackPen(picture.format, drawing.getPixel(where, bytes));
+    };
+    // Copies that meet both ways are mixed in 16ths, the place's
+    // fraction cut down to them, as Chrome 159's repeat both ways is.
+    const sixteenths: u5 = if (picture.wrap[0] and picture.wrap[1]) 4 else 0;
+    const wx = xs.weight >> sixteenths << sixteenths;
+    const wy = ys.weight >> sixteenths << sixteenths;
+    const weights = [4]u32{ (256 - wx) * (256 - wy), wx * (256 - wy), (256 - wx) * wy, wx * wy };
+    var mixed: graphics.Pen = 0;
+    var shift: u5 = 0;
+    while (true) : (shift += 8) {
+        var sum: u32 = 0;
+        for (corners, weights) |c, w| sum += ((c >> shift) & 0xFF) * w;
+        mixed |= ((sum + 32768) >> 16) << shift;
+        if (shift == 24) break;
+    }
+    return mixed;
+}
+
+/// The two pixels along one side a place `f` (256ths) falls between,
+/// and how far it is toward the second: past the edges the edge pixel
+/// itself, or where `wrap` the other edge's.
+fn around(f: i64, min: i32, max: i32, wrap: bool) struct { at: [2]i32, weight: u32 } {
+    const first = @divFloor(f, 256);
+    if (wrap) {
+        const size: i64 = max - min;
+        const a: i32 = @intCast(min + @mod(first - min, size));
+        const b: i32 = @intCast(min + @mod(first + 1 - min, size));
+        return .{ .at = .{ a, b }, .weight = @intCast(f - first * 256) };
+    }
+    const a: i32 = @intCast(@max(@min(first, max - 1), min));
+    return .{ .at = .{ a, @min(a + 1, max - 1) }, .weight = @intCast(@max(@min(f - @as(i64, a) * 256, 255), 0)) };
+}
+
+/// One copy drawn by itself into `copy`, within `within`: as
+/// `ScalePixelArray` draws it, but for the pixels at its edges a copy
+/// mixed across its seams takes (`Picture.wraps`), drawn here.
+fn drawCopy(gb: *GraphicsBase, rp: *RastPort, picture: Picture, copy: Rect, within: Rect, bound: *Rect, any: *bool) void {
+    const wide = copy.width();
+    const tall = copy.height();
+    if (!picture.wraps(wide, tall)) {
+        scalepixelarray.scaleInto(gb, rp, picture.pixels, picture.pitch, picture.format, picture.area, copy, within, bound, any);
+        return;
+    }
+    const src = picture.area;
+    // The pixels whose places fall past the middles of the edge pixels
+    // along a side that wraps: the strips at its edges.
+    var inner = copy;
+    if (picture.wrap[0]) {
+        const edge = edgeOf(wide, src.width());
+        inner.min_x += edge;
+        inner.max_x -= edge;
+    }
+    if (picture.wrap[1]) {
+        const edge = edgeOf(tall, src.height());
+        inner.min_y += edge;
+        inner.max_y -= edge;
+    }
+    // The rest as `ScalePixelArray` draws it, each pixel the one it
+    // puts there.
+    if (!inner.isEmpty()) scalepixelarray.scaleInto(gb, rp, picture.pixels, picture.pitch, picture.format, src, copy, Rect.intersect(within, inner), bound, any);
+    var it = drawing.visible(rp, Rect.intersect(copy, within));
+    while (it.next()) |r| {
+        const to_format = r.surface.format;
+        const to_bytes = _blit.pixelBytes(r.surface);
+        const keep = drawing.keepsAlpha(r.surface);
+        var y: i32 = r.rect.min_y;
+        while (y < r.rect.max_y) : (y += 1) {
+            const row_inner = y >= inner.min_y and y < inner.max_y;
+            const fy = _blit.sourceOf(y, copy.min_y, tall, src.min_y, src.height());
+            const to = r.surface.pixels.? + @as(usize, @intCast(y + r.dy)) * r.surface.pitch;
+            var x: i32 = r.rect.min_x;
+            var wrote = false;
+            while (x < r.rect.max_x) : (x += 1) {
+                if (row_inner and x >= inner.min_x and x < inner.max_x) {
+                    x = inner.max_x - 1;
+                    continue;
+                }
+                const pen = sampleAround(picture, _blit.sourceOf(x, copy.min_x, wide, src.min_x, src.width()), fy);
+                _blit.blendPixel(to + @as(usize, @intCast(x + r.dx)) * to_bytes, to_bytes, to_format, pen, keep);
+                wrote = true;
+            }
+            if (wrote) drawing.grow(bound, y, any);
+        }
+    }
+}
+
+/// How many pixels at each end of a copy `size` long, of `src` pixels
+/// of the picture, fall past the middle of its edge pixel: those that
+/// mix with the next copy's.
+fn edgeOf(size: i32, src: i32) i32 {
+    var n: i32 = 0;
+    while (n < size and _blit.sourceOf(n, 0, size, 0, src) < 0) n += 1;
+    return @min(n + 1, @divTrunc(size, 2));
+}
 
 /// A place in 64ths of a pixel as a whole pixel: the nearest, a half
 /// up, as a page rounds the edges of its boxes.
@@ -175,6 +304,21 @@ const Axis = struct {
 
     fn of(at: i32, length: i32, step: i32) Axis {
         return .{ .at = at, .length = length, .step = if (step <= 0) 0 else @max(step, length) };
+    }
+
+    /// Whether the copies follow each other with no room between.
+    fn meets(a: Axis) bool {
+        return a.step != 0 and a.step == a.length;
+    }
+
+    /// Along which sides copies are mixed across their seams, given how
+    /// many copies reach the place each way: those whose copies meet and
+    /// more than one reaches, none where copies are spaced either way -
+    /// Blink draws spaced copies each by itself, and keeps a side one
+    /// copy covers within it (`ComputeTileMode`).
+    fn seams(across: Axis, down: Axis, columns: i64, lines: i64) [2]bool {
+        if (across.step > across.length or down.step > down.length) return .{ false, false };
+        return .{ across.meets() and columns > 1, down.meets() and lines > 1 };
     }
 
     /// Copy `n`'s first pixel.
@@ -323,6 +467,7 @@ fn make(picture: Picture, made: Made, wide: i32, tall: i32) void {
     const src_h = src.height();
     const src_bytes = rastport.formatBits(picture.format) / 8;
     const shrinks = src_w > wide or src_h > tall;
+    const wraps = picture.wraps(wide, tall);
     var y: i32 = 0;
     while (y < tall) : (y += 1) {
         const to = made.pixels + @as(usize, @intCast(y)) * made.pitch;
@@ -337,6 +482,8 @@ fn make(picture: Picture, made: Made, wide: i32, tall: i32) void {
                 break :nearest rastport.unpackPen(picture.format, drawing.getPixel(row + @as(usize, @intCast(sx)) * src_bytes, src_bytes));
             } else if (shrinks)
                 _blit.sampleOver(picture.pixels, picture.pitch, picture.format, src, _blit.spanOf(x, 0, wide, src.min_x, src_w), span_y)
+            else if (wraps)
+                sampleAround(picture, _blit.sourceOf(x, 0, wide, src.min_x, src_w), fy)
             else
                 _blit.sampleBetween(picture.pixels, picture.pitch, picture.format, src, _blit.sourceOf(x, 0, wide, src.min_x, src_w), fy);
             rows.store(to + @as(usize, @intCast(x)) * 4, 4, rastport.packPen(.bgra32, pen) orelse 0);

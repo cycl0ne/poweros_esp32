@@ -201,12 +201,15 @@ const Kept = struct {
     dark: bool = false,
     /// Fetched in CORS mode (`findCors`).
     cors: bool = false,
+    /// A document's picture, which fetches what it names in other files
+    /// (`findDocument`, since 1.79).
+    fetches: bool = false,
 };
 
 /// How a picture is had (`Pictures.findAs`): written by the page, its
 /// texts as their glyphs' cells, as in a dark colour scheme, fetched in
 /// CORS mode - each kept apart.
-const As = struct { written: bool = false, hit_boxes: bool = false, dark: bool = false, cors: bool = false };
+const As = struct { written: bool = false, hit_boxes: bool = false, dark: bool = false, cors: bool = false, fetches: bool = false };
 
 /// An inline `<svg>`'s graphics as the pointer finds them, as Chrome 159
 /// finds them (`Box.svg_hit`, since 1.62): its file written again with
@@ -247,6 +250,10 @@ pub const Pictures = struct {
     hits: List(*SvgHit) = .{},
     /// A picture was written, or one is not had: the next `sweep` looks.
     unswept: bool = false,
+    /// The page is the document Chrome makes of a picture shown in a
+    /// frame (`nested.madeOf`): its picture fetches what it names in
+    /// other files (`seam.Pictures.Size.fetches`, since 1.79).
+    fetches: bool = false,
 
     /// The picture at `address`, as the page writes it, read against
     /// `sheet` - the address of the style sheet it is written in, which
@@ -271,6 +278,14 @@ pub const Pictures = struct {
         return p.findAs(address, sheet, .{ .cors = true });
     }
 
+    /// The picture an `<object>` or `<embed>` shows, as `find` has it -
+    /// an SVG file's a document, as Chrome 159 makes one there (Blink's
+    /// image types leave SVG out): what it names in other files fetched
+    /// (`seam.Pictures.Size.fetches`, since 1.79).
+    pub fn findDocument(p: *Pictures, address: []const u8) Error!?*const Picture {
+        return p.findAs(address, null, .{ .fetches = true });
+    }
+
     /// The picture of a file the page writes (since 1.62), at its `data:`
     /// address, as `find` has it: kept while a box has it (`sweep`).
     pub fn findWritten(p: *Pictures, address: []const u8) Error!?*const Picture {
@@ -287,7 +302,7 @@ pub const Pictures = struct {
     fn findAs(p: *Pictures, address: []const u8, sheet: ?[]const u8, as: As) Error!?*const Picture {
         const written = as.written;
         for (p.kept.items()) |k| {
-            if (!mem.eql(u8, k.address, address) or k.hit_boxes != as.hit_boxes or k.dark != as.dark or k.cors != as.cors) continue;
+            if (!mem.eql(u8, k.address, address) or k.hit_boxes != as.hit_boxes or k.dark != as.dark or k.cors != as.cors or k.fetches != as.fetches) continue;
             if (k.sheet == null and sheet == null or k.sheet != null and sheet != null and mem.eql(u8, k.sheet.?, sheet.?)) {
                 // Named by the page too: kept for its life.
                 if (!written) k.written = false;
@@ -301,11 +316,11 @@ pub const Pictures = struct {
         errdefer p.memory.free(u8, copy);
         const sheet_copy: ?[]u8 = if (sheet) |a| try p.copyOf(a) else null;
         errdefer if (sheet_copy) |a| p.memory.free(u8, a);
-        k.* = .{ .address = copy, .sheet = sheet_copy, .picture = null, .written = written, .hit_boxes = as.hit_boxes, .dark = as.dark, .cors = as.cors };
+        k.* = .{ .address = copy, .sheet = sheet_copy, .picture = null, .written = written, .hit_boxes = as.hit_boxes, .dark = as.dark, .cors = as.cors, .fetches = as.fetches };
         try p.kept.append(p.memory, k);
         if (written) p.unswept = true;
         const s = p.seam orelse return null;
-        var size = seam.Pictures.Size{ .hit_boxes = as.hit_boxes, .dark = as.dark, .cors = as.cors };
+        var size = seam.Pictures.Size{ .hit_boxes = as.hit_boxes, .dark = as.dark, .cors = as.cors, .fetches = (p.fetches or as.fetches) and !written };
         const handle = s.vtable.open(s.context, address, sheet orelse p.base, &size) orelse return null;
         const w: i32 = @max(0, size.width);
         const h: i32 = @max(0, size.height);

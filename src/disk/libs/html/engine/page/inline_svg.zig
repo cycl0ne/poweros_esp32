@@ -96,7 +96,9 @@ const memory_mod = @import("../memory.zig");
 const box_mod = @import("box.zig");
 const pictures_mod = @import("pictures.zig");
 const svg_filter = @import("svg_filter.zig");
+const css_lists = @import("css_lists.zig");
 const svg_space = @import("svg_space.zig");
+const external_mod = @import("external.zig");
 const langfont = @import("langfont.zig");
 const trim = @import("trim.zig");
 
@@ -110,7 +112,9 @@ const List = memory_mod.List;
 /// of, by the same name. `pointer-events` too (since 1.59), which only
 /// the page reads, where it finds what a point hits. Since 1.69 not
 /// `text-orientation` and `glyph-orientation-vertical`, which Chrome 159
-/// reads from no attribute, as svg.datatype 1.23.
+/// reads from no attribute, as svg.datatype 1.23. Since 1.79
+/// `vector-effect`, which SVG 2 makes one: a `non-scaling-stroke` the
+/// attribute gave was written over by the cascade's `none`.
 const presentation = [_][]const u8{
     "fill",                        "fill-opacity",        "fill-rule",               "stroke",
     "stroke-width",                "stroke-opacity",      "stroke-linecap",          "stroke-linejoin",
@@ -126,7 +130,7 @@ const presentation = [_][]const u8{
     "alignment-baseline",          "baseline-shift",      "writing-mode",            "text-rendering",
     "font-variant",                "font-stretch",        "font-variation-settings", "font-optical-sizing",
     "kerning",                     "direction",           "unicode-bidi",            "transform-origin",
-    "pointer-events",
+    "pointer-events",              "vector-effect",
 };
 
 pub const max_hints = 24;
@@ -137,7 +141,10 @@ pub const max_hints = 24;
 /// its box's - one straight in a `<foreignObject>` is outermost too
 /// (since 1.59) -, and a `<foreignObject>`'s `width`, `height` and
 /// `text-overflow` (since 1.59), as Blink maps them: its `x` and `y`
-/// are its attributes alone.
+/// are its attributes alone. SVG 2's geometry properties (`isGeometry`)
+/// and a rect's and an image's `width` and `height` too (since 1.79),
+/// their style written back into the file (`Out.geometryInto`) - a
+/// `calc()` drawn as Chrome 159 draws it.
 pub fn hintsOf(node: *const Node, into: *[max_hints]css.Hint) usize {
     const outer = tree.isNamed(node, tree.NS_SVG, "svg") and (node.parent == null or node.parent.?.space != tree.NS_SVG or tree.isNamed(node.parent.?, tree.NS_SVG, "foreignObject"));
     const foreign = tree.isNamed(node, tree.NS_SVG, "foreignObject");
@@ -153,8 +160,12 @@ pub fn hintsOf(node: *const Node, into: *[max_hints]css.Hint) usize {
             continue;
         }
         if (a.space != tree.NS_NONE) continue;
+        // A foreignObject's `x` and `y` too, geometry properties
+        // Chrome 159 places it by (`svg_space.place`, since 1.79).
         if ((outer or foreign) and (mem.eql(u8, name, "width") or mem.eql(u8, name, "height")) or
-            foreign and mem.eql(u8, name, "text-overflow"))
+            foreign and (mem.eql(u8, name, "x") or mem.eql(u8, name, "y")) or
+            foreign and mem.eql(u8, name, "text-overflow") or
+            node.space == tree.NS_SVG and !foreign and (isGeometry(tree.nameOf(node), name) or isSizeOfShape(tree.nameOf(node), name)))
         {
             into[n] = .{ .name = a.name, .value = a.value, .length = a.length };
             n += 1;
@@ -201,6 +212,11 @@ pub const Out = struct {
     /// its file's in user units -, else 1; what it holds is styled in
     /// user units (css.library 1.33).
     unzoom: f32 = 1,
+    /// Whether the styles keep SVG 2's geometry properties (css.library
+    /// 1.49, since 1.79): a shape's `x`, `y`, `cx`, `cy`, `r`, `rx`,
+    /// `ry` and `d` written as its style has them (`geometryInto`);
+    /// false, its attributes as they are.
+    geometry: bool = false,
     /// What CSS's units of the page - of its root's font, of its
     /// viewport - are worth (since 1.64), for the lengths of the
     /// attributes written (`lengthsInto`); none, and they are written as
@@ -210,11 +226,117 @@ pub const Out = struct {
     /// has no `viewBox` and the page sizes it (`svg_space.sizedByPage`),
     /// which svg.datatype zooms its user units by (since 1.64), else 1.
     root_zoom: f32 = 1,
+    /// The SVG documents of other files the page's `url()`s name
+    /// (since 1.79), and the elements of theirs the file names: each
+    /// copied into a `<defs>` as `__extN`, N its place here, its own ids
+    /// left out - a `#` address in it of its own file's another such
+    /// copy -, which its addresses name in place of theirs.
+    external: ?*external_mod.Documents = null,
+    foreign: List(Foreign) = .{},
+    /// The copy being written, of `foreign`; null for the page's own.
+    in_foreign: ?u32 = null,
+    /// An SVG element's `mask` of another file is named: nothing shows
+    /// of it, as Chrome 159 draws it (`nothing_mask`).
+    no_mask: bool = false,
+
+    const Foreign = struct {
+        node: *const Node,
+        /// Its file's address, as the page names it.
+        file: []const u8,
+    };
+
+    /// The id of the empty `<mask>` an SVG element's `mask` of another
+    /// file is written as (`no_mask`).
+    const nothing_mask = "__ext_nothing";
 
     pub fn deinit(o: *Out) void {
         o.bytes.deinit(o.memory);
         o.ids.deinit(o.memory);
         o.named.deinit(o.memory);
+        o.foreign.deinit(o.memory);
+    }
+
+    /// Where `url` - an address in a `url()` or an `href` - names an
+    /// element of another file that is there, its copy's place in
+    /// `foreign`, made the first time; null for one of the page's -
+    /// `#id` outside a copy -, or none.
+    fn foreignOf(o: *Out, url: []const u8) Error!?u32 {
+        const d = o.external orelse return null;
+        const text = mem.trim(u8, url, " \t\n\r\x0C");
+        const hash = mem.lastIndexOfScalar(u8, text, '#') orelse return null;
+        if (hash + 1 >= text.len) return null;
+        var file = text[0..hash];
+        if (file.len == 0) {
+            // In a copy: of its own file.
+            const in = o.in_foreign orelse return null;
+            file = o.foreign.items()[in].file;
+        }
+        if (o.foreign.len >= max_referenced) return null;
+        const doc = d.documentOf(file) orelse return null;
+        const found = tree.findId(doc.public.node, text[hash + 1 ..]) orelse return null;
+        for (o.foreign.items(), 0..) |f, i| {
+            if (f.node == found) return @intCast(i);
+        }
+        try o.foreign.append(o.memory, .{ .node = found, .file = file });
+        return @intCast(o.foreign.len - 1);
+    }
+
+    /// Whether `url` names an element of another file - not `#id` -, or
+    /// in a copy any.
+    fn isForeign(o: *const Out, url: []const u8) bool {
+        const text = mem.trim(u8, url, " \t\n\r\x0C");
+        if (o.in_foreign != null) return text.len > 0;
+        return text.len > 0 and text[0] != '#';
+    }
+
+    /// An attribute's value as written: its addresses of another file's
+    /// elements - in a copy, of its own - those of their copies (since
+    /// 1.79); an SVG element's `mask` of another file the empty mask.
+    fn attributeValue(o: *Out, local: []const u8, value: []const u8) Error!void {
+        if (o.external == null) return o.escaped(value, true);
+        if (mem.eql(u8, local, "href")) {
+            if (o.isForeign(value)) {
+                if (try o.foreignOf(value)) |n| return o.print("#__ext{d}", .{n});
+            }
+            return o.escaped(value, true);
+        }
+        if (mem.indexOf(u8, value, "url(") == null) return o.escaped(value, true);
+        var from: usize = 0;
+        var at: usize = 0;
+        while (mem.indexOfPos(u8, value, at, "url(")) |start| {
+            const end = mem.indexOfScalarPos(u8, value, start, ')') orelse break;
+            at = end;
+            const inside = mem.trim(u8, value[start + 4 .. end], " \t\n\r\x0C\"'");
+            if (!o.isForeign(inside)) continue;
+            try o.escaped(value[from..start], true);
+            from = end + 1;
+            if (o.in_foreign == null and mem.eql(u8, local, "mask")) {
+                o.no_mask = true;
+                try o.raw("url(#" ++ nothing_mask ++ ")");
+            } else if (try o.foreignOf(inside)) |n| {
+                try o.print("url(#__ext{d})", .{n});
+            } else if (mem.eql(u8, local, "filter")) {
+                // A filter of none there: the list left out, as Chrome
+                // 159 draws it.
+                return o.raw("none");
+            } else try o.raw("url(#__ext_none)");
+        }
+        try o.escaped(value[from..], true);
+    }
+
+    /// The copies of the elements of other files the file names, in a
+    /// `<defs>` (since 1.79), and the empty mask where one is named.
+    fn foreignCopies(o: *Out) Error!void {
+        if (o.foreign.len == 0 and !o.no_mask) return;
+        try o.raw("<defs>");
+        var i: u32 = 0;
+        while (i < o.foreign.len) : (i += 1) {
+            o.in_foreign = i;
+            defer o.in_foreign = null;
+            try o.subtree(o.foreign.items()[i].node);
+        }
+        if (o.no_mask) try o.raw("<mask id=\"" ++ nothing_mask ++ "\"/>");
+        try o.raw("</defs>");
     }
 
     fn raw(o: *Out, text: []const u8) Error!void {
@@ -288,12 +410,21 @@ pub const Out = struct {
         // an svg inside: written as the attributes (since 1.74).
         const sized = if (root) [2]?css.LengthPercentage{ null, null } else geometryOf(name, style);
         var sized_written = [2]bool{ false, false };
+        // The geometry properties as its style has them (since 1.79): a
+        // sheet's over the attribute's hint, a length in a unit of the
+        // font's worked out, an invalid one's initial value.
+        const shaped = if (o.geometry and !root) style else null;
         for (tree.attributesOf(node)) |*a| {
             const local = mem.span(a.name);
             const value = a.value[0..a.length];
             switch (a.space) {
                 tree.NS_NONE => {
+                    if (o.in_foreign) |in| if (mem.eql(u8, local, "id")) {
+                        if (o.foreign.items()[in].node == node) try o.print(" id=\"__ext{d}\"", .{in});
+                        continue;
+                    };
                     if (style != null and mem.eql(u8, local, "style")) continue;
+                    if (shaped) |s| if (geometryWritten(name, local, s)) continue;
                     if (root and isEffect(local)) continue;
                     if (unsized and (mem.eql(u8, local, "width") or mem.eql(u8, local, "height"))) continue;
                     if (chosen and isConditional(local)) continue;
@@ -321,13 +452,14 @@ pub const Out = struct {
             // A length in a unit of the element's font, the root's or
             // the viewport's in user units (since 1.64).
             const resolved = if (a.space == tree.NS_NONE and !root and isLengthAttribute(tree.nameOf(node), local)) if (o.units) |u| if (style) |own| try o.lengthsInto(value, &u, own) else false else false else false;
-            if (!resolved) try o.escaped(value, true);
+            if (!resolved) try o.attributeValue(local, value);
             try o.raw("\"");
-            try o.noteAttribute(a.space, local, value);
+            if (o.in_foreign == null) try o.noteAttribute(a.space, local, value);
         }
         for (sized, sized_written, [2][]const u8{ "width", "height" }) |given, written, attribute| {
             if (!written) if (given) |lp| try o.geometryAttribute(attribute, lp);
         }
+        if (shaped) |s| try o.geometryInto(name, s);
         if (style) |s| {
             // Its own declarations first, for what is not written here
             // - `text-decoration`, `display: contents` -, the computed
@@ -359,9 +491,37 @@ pub const Out = struct {
         try o.raw("=\"");
         switch (lp.kind) {
             .percentage => try o.print("{d}%", .{lp.percent}),
+            // A percentage and a length (since 1.79): as svg.datatype
+            // reads the geometry properties' hints.
+            .both => try o.print("calc({d}% + {d}px)", .{ lp.percent, lp.px / o.unzoom }),
             else => try o.print("{d}", .{lp.px / o.unzoom}),
         }
         try o.raw("\"");
+    }
+
+    /// The geometry properties of an element `name` its style `s` gives
+    /// (since 1.79), as its attributes, for svg.datatype to read as
+    /// their hints: those not at their initial value - `x`, `y`, `cx`,
+    /// `cy` and `r` of 0, `rx` and `ry` of `auto` (one of 0 written), `d`
+    /// of `none` -, and
+    /// none of `calc()` of more than a percentage and a length, whose
+    /// attribute is written as it is.
+    fn geometryInto(o: *Out, name: []const u8, s: *const css.Style) Error!void {
+        const sh = s.shape;
+        inline for (.{ "x", "y", "cx", "cy", "r", "rx", "ry" }) |field| {
+            // A radius of 0 written too: none would be `auto`, the other's.
+            const radius = comptime field[0] == 'r' and field.len == 2;
+            const auto = if (comptime mem.eql(u8, field, "rx")) sh.rx_auto else if (comptime mem.eql(u8, field, "ry")) sh.ry_auto else false;
+            if (!auto and geometryWritten(name, field, s)) {
+                const lp = @field(sh, field);
+                if (radius or lp.kind != .length or lp.px != 0) try o.geometryAttribute(field, lp);
+            }
+        }
+        if (geometryWritten(name, "d", s)) if (sh.d) |data| {
+            try o.raw(" d=\"");
+            try o.escaped(mem.span(data), true);
+            try o.raw("\"");
+        };
     }
 
     /// The lengths of an attribute's `value`, by spaces or commas, each
@@ -421,9 +581,9 @@ pub const Out = struct {
             const end = mem.indexOfScalarPos(u8, value, start, ')') orelse break;
             at = end;
             const inside = mem.trim(u8, value[start + 4 .. end], " \t\n\r\x0C\"'");
-            if (mem.indexOfScalar(u8, inside, '#')) |hash| {
-                if (hash + 1 < inside.len) try o.named.append(o.memory, inside[hash + 1 ..]);
-            }
+            // The page's own alone: one of another file is its copy
+            // (since 1.79; before, the page's of its id).
+            if (inside.len > 1 and inside[0] == '#') try o.named.append(o.memory, inside[1..]);
         }
     }
 
@@ -432,6 +592,11 @@ pub const Out = struct {
     /// hold - and those they name in turn, up to `max_referenced`; by
     /// the page's index of ids, where given (since 1.62).
     pub fn referenced(o: *Out, ids: ?*svg_filter.Ids, top: *const Node) Error!void {
+        try o.referencedOfPage(ids, top);
+        try o.foreignCopies();
+    }
+
+    fn referencedOfPage(o: *Out, ids: ?*svg_filter.Ids, top: *const Node) Error!void {
         var written: usize = 0;
         var i: usize = 0;
         var opened = false;
@@ -582,6 +747,12 @@ pub const Out = struct {
                 try o.raw("&quot;)");
                 try o.named.append(o.memory, a[1..]);
             }
+        } else if (o.external != null and foreignMask(s)) {
+            // Another file's `<mask>`: nothing of it shows, as Chrome
+            // 159 draws an SVG element's (since 1.79).
+            o.no_mask = true;
+            try o.property("mask");
+            try o.raw("url(&quot;#" ++ nothing_mask ++ "&quot;)");
         } else if (given(node, "mask") and noMask(s)) try o.writeKeyword("mask", "none");
         if (s.box.transform_count != 0) try o.transforms(s.box.transforms.?[0..s.box.transform_count]);
         const origin = s.box.transform_origin;
@@ -617,7 +788,15 @@ pub const Out = struct {
         switch (cp.kind) {
             .none => return,
             .url => {
-                const a = localAddress(cp.url) orelse return;
+                const a = localAddress(cp.url) orelse {
+                    // Another file's (since 1.79): its copy's.
+                    const url = mem.span(cp.url orelse return);
+                    if (!o.isForeign(url)) return;
+                    const n = (try o.foreignOf(url)) orelse return;
+                    try o.property("clip-path");
+                    try o.print("url(&quot;#__ext{d}&quot;)", .{n});
+                    return;
+                };
                 try o.property("clip-path");
                 try o.raw("url(&quot;");
                 try o.escaped(a, true);
@@ -806,9 +985,29 @@ pub const Out = struct {
             .context_fill => try o.raw("context-fill"),
             .context_stroke => try o.raw("context-stroke"),
             .url => {
+                const url = if (p.url) |u| mem.span(u) else "";
+                // Another file's element: its copy's (since 1.79); one
+                // not there its fallback, as Chrome 159 paints it, else
+                // none.
+                if (o.external != null and o.isForeign(url)) {
+                    if (try o.foreignOf(url)) |n| {
+                        try o.print("url(&quot;#__ext{d}&quot;)", .{n});
+                    } else if (p.fallback != .colour) {
+                        try o.raw("none");
+                        return;
+                    }
+                    switch (p.fallback) {
+                        .not_given => {},
+                        .none => try o.raw(" none"),
+                        .colour => {
+                            try o.raw(" ");
+                            try o.writeColour(p.colour);
+                        },
+                    }
+                    return;
+                }
                 // The fragment alone: the address the page read it
                 // against is not the picture's.
-                const url = if (p.url) |u| mem.span(u) else "";
                 const hash = mem.indexOfScalar(u8, url, '#') orelse url.len;
                 // Quoted, in the attribute's own quotes' entity.
                 try o.raw("url(&quot;");
@@ -1443,7 +1642,7 @@ pub const Svg = struct {
             }
         }
         const top_node = topOf(s.root);
-        const cut_by_filter = r.taken.filter and svg_filter.lastNamed(s.ids, top_node, filterList(r.style)) != null;
+        const cut_by_filter = r.taken.filter and svg_filter.lastNamed(s.ids, top_node, filterList(s.ids, r.style)) != null;
         if (r.taken.clip or r.taken.mask or cut_by_filter) {
             const one = try s.coverageOf(i);
             s.coverages.append(memory, one) catch |err| {
@@ -1613,7 +1812,7 @@ pub const Svg = struct {
         try bytes.appendSlice(memory, whole[from..close_at]);
         try bytes.appendSlice(memory, "<filter id=\"" ++ cover_id ++ "\"");
         const top_node = topOf(s.root);
-        const last = if (element.taken.filter) svg_filter.lastNamed(s.ids, top_node, filterList(element.style)) else null;
+        const last = if (element.taken.filter) svg_filter.lastNamed(s.ids, top_node, filterList(s.ids, element.style)) else null;
         if (last) |f| {
             for ([_][]const u8{ "x", "y", "width", "height", "filterUnits" }) |name| {
                 const value = tree.attributeValue(f, name) orelse continue;
@@ -1646,6 +1845,54 @@ fn geometryOf(name: []const u8, style: ?*const css.Style) [2]?css.LengthPercenta
         if (size.value.kind == .length or size.value.kind == .percentage) out[i] = size.value;
     }
     return out;
+}
+
+/// Whether an attribute `attribute` of an SVG element `element` is one
+/// of SVG 2's geometry properties (since 1.79), as Chrome 159 maps them
+/// - and svg.datatype 1.28 (`styles.zig`'s `isGeometry`): `x` and `y`
+/// of a rect, an image, a foreignObject, an svg and a use, `cx` and `cy`
+/// of a circle and an ellipse, `r` of a circle, `rx` and `ry` of a rect
+/// and an ellipse, `d` of a path.
+fn isGeometry(element: []const u8, attribute: []const u8) bool {
+    const Of = struct { []const u8, []const []const u8 };
+    const table = [_]Of{
+        .{ "x", &.{ "rect", "image", "foreignObject", "svg", "use" } },
+        .{ "y", &.{ "rect", "image", "foreignObject", "svg", "use" } },
+        .{ "cx", &.{ "circle", "ellipse" } },
+        .{ "cy", &.{ "circle", "ellipse" } },
+        .{ "r", &.{"circle"} },
+        .{ "rx", &.{ "rect", "ellipse" } },
+        .{ "ry", &.{ "rect", "ellipse" } },
+        .{ "d", &.{"path"} },
+    };
+    for (table) |entry| {
+        if (!mem.eql(u8, entry[0], attribute)) continue;
+        for (entry[1]) |one| {
+            if (mem.eql(u8, one, element)) return true;
+        }
+        return false;
+    }
+    return false;
+}
+
+/// Whether an attribute `attribute` of an SVG element `element` is a
+/// rect's or an image's `width` or `height` (since 1.79): a hint as
+/// Chrome 159 maps it, written back as its style has it (`geometryOf`).
+fn isSizeOfShape(element: []const u8, attribute: []const u8) bool {
+    return (mem.eql(u8, element, "rect") or mem.eql(u8, element, "image")) and (mem.eql(u8, attribute, "width") or mem.eql(u8, attribute, "height"));
+}
+
+/// Whether the file is given a geometry property of an element `element`
+/// its style `s` has (`Out.geometryInto`) in place of its attribute: one
+/// of a shape, an image or a use - not of a foreignObject, which the page
+/// places by its attributes (`svg_space.zig`), nor of an svg inside, which
+/// Chrome 159 draws by its attributes too -, and not
+/// `calc()` of more than a percentage and a length.
+fn geometryWritten(element: []const u8, attribute: []const u8, s: *const css.Style) bool {
+    if (!isGeometry(element, attribute) or mem.eql(u8, element, "foreignObject") or mem.eql(u8, element, "svg")) return false;
+    const sh = s.shape;
+    const lp = if (mem.eql(u8, attribute, "x")) sh.x else if (mem.eql(u8, attribute, "y")) sh.y else if (mem.eql(u8, attribute, "cx")) sh.cx else if (mem.eql(u8, attribute, "cy")) sh.cy else if (mem.eql(u8, attribute, "r")) sh.r else if (mem.eql(u8, attribute, "rx")) (if (sh.rx_auto) return true else sh.rx) else if (mem.eql(u8, attribute, "ry")) (if (sh.ry_auto) return true else sh.ry) else return true;
+    return lp.kind != .expression;
 }
 
 /// The attributes of an SVG element `element` that are lengths, or
@@ -2355,6 +2602,19 @@ fn localAddress(url: ?[*:0]const u8) ?[]const u8 {
     return if (text.len >= 2 and text[0] == '#') text else null;
 }
 
+/// Whether a mask layer's address names another file's element (since
+/// 1.79).
+fn foreignMask(style: *const css.Style) bool {
+    const e = style.effects;
+    const list = (e.mask_images orelse return false)[0..e.mask_image_count];
+    for (list) |image| {
+        if (image.kind != .url) continue;
+        const text = mem.span(image.url orelse continue);
+        if (text.len > 0 and text[0] != '#' and mem.indexOfScalar(u8, text, '#') != null) return true;
+    }
+    return false;
+}
+
 /// The first mask layer's address that names an element of the page; null
 /// where none does.
 fn maskAddress(style: *const css.Style) ?[]const u8 {
@@ -2388,9 +2648,11 @@ fn noMask(style: *const css.Style) bool {
     return true;
 }
 
-fn filterList(style: *const css.Style) []const css.Filter {
+/// Read as the css.library that made them lays them out (`css_lists`,
+/// since 1.79).
+fn filterList(ids: ?*svg_filter.Ids, style: *const css.Style) css_lists.Filters {
     const b = style.box;
-    return (b.filters orelse return &.{})[0..b.filter_count];
+    return css_lists.Filters.of(b.filters, b.filter_count, if (ids) |i| i.wide_filters else true);
 }
 
 /// What of an element's clip, mask and filter the page draws around what
@@ -2407,10 +2669,10 @@ fn takenOf(ids: ?*svg_filter.Ids, root: *const Node, style: *const css.Style, fo
         else => !foreign_object,
     };
     t.mask = maskAddress(style) != null;
-    const list = filterList(style);
+    const list = filterList(ids, style);
     if (list.len > 0) {
-        const named = for (list) |f| {
-            if (f.kind == .url) break true;
+        const named = for (0..list.len) |i| {
+            if (list.at(i).kind == .url) break true;
         } else false;
         t.filter = if (named) svg_filter.takesAll(ids, topOf(root), list, foreign_object) else !foreign_object;
     }

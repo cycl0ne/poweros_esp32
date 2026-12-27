@@ -795,6 +795,12 @@ pub fn Zoomed(comptime VB: type) type {
         pub fn AddPathData(z: Z, path: *vector.Path, text: [*]const u8, length: u32) i32 {
             return z.vb.AddPathData(path, text, length);
         }
+        pub fn TransformPath(z: Z, path: *vector.Path, matrix: *const vector.Matrix) void {
+            z.vb.TransformPath(path, matrix);
+        }
+        pub fn movesPaths(z: Z) bool {
+            return transforms(z.vb);
+        }
         pub fn PathLength(z: Z, path: *vector.Path, matrix: ?*const vector.Matrix) f32 {
             return z.vb.PathLength(path, matrix);
         }
@@ -833,6 +839,11 @@ pub const ClipShape = struct {
     text: [2]u32 = .{ 0, 0 },
     scale: f32 = 1,
     evenodd: bool = false,
+    /// An SVG `<clipPath>`'s shapes, each in its own space (since 1.79):
+    /// where they start in `Store.clip_parts` and how many - in place of
+    /// `text` where there are any -, laid as one path, from (`cx`, `cy`)
+    /// `scale` times as large as `text` is.
+    parts: [2]u32 = .{ 0, 0 },
     /// The box round it: x, y, width, height.
     bounds: [4]f32,
 
@@ -840,6 +851,20 @@ pub const ClipShape = struct {
     /// pixels in: `path()`'s data moved to its reference box's corner.
     fn matrix(c: ClipShape, to_canvas: vector.Matrix) vector.Matrix {
         return if (c.kind == .path) to_canvas.then(vector.Matrix.translate(c.cx, c.cy)).then(vector.Matrix.scale(c.scale, c.scale)) else to_canvas;
+    }
+
+    /// Whether `vb` lays it as it is: false for an SVG clip with a
+    /// shape to be moved where vector.library cannot move one (before
+    /// 1.11, `transforms`), whose path would lack that shape.
+    pub fn drawable(c: ClipShape, vb: anytype, store: *const Store) bool {
+        if (c.kind != .path or c.parts[1] == 0 or transforms(vb)) return true;
+        const all = store.clip_parts.items();
+        if (@as(usize, c.parts[0]) + c.parts[1] > all.len) return true;
+        for (all[c.parts[0]..][0..c.parts[1]]) |part| {
+            const m = part.matrix;
+            if (!(m.a == 1 and m.b == 0 and m.c == 0 and m.d == 1 and m.e == 0 and m.f == 0)) return false;
+        }
+        return true;
     }
 
     fn add(c: ClipShape, vb: anytype, path: *vector.Path, store: *const Store) void {
@@ -854,6 +879,7 @@ pub const ClipShape = struct {
                 vb.ClosePath(path);
             },
             .path => {
+                if (c.parts[1] > 0) return addParts(c, vb, path, store);
                 const all = store.texts.items();
                 if (@as(usize, c.text[0]) + c.text[1] > all.len) return;
                 const text = all[c.text[0]..][0..c.text[1]];
@@ -862,6 +888,61 @@ pub const ClipShape = struct {
         }
     }
 };
+
+/// A shape of an SVG `<clipPath>` (`ClipShape.parts`, since 1.79): its
+/// path data - where it starts in `Store.texts`, how long it is -, and
+/// its units into the clip's: its own transform, the clip's, and the
+/// box of an element's units, where they are of that.
+pub const ClipPart = struct {
+    text: [2]u32,
+    matrix: vector.Matrix,
+};
+
+/// A clip's shapes laid as one path: each added in its own units and
+/// moved into the clip's by vector.library 1.11's `TransformPath` - the
+/// path so far moved out of them first, then back -, their union as
+/// the nonzero rule fills it. One whose units flatten it, and any where
+/// the library is older than 1.11 that is moved, is left out.
+fn addParts(c: ClipShape, vb: anytype, path: *vector.Path, store: *const Store) void {
+    const all = store.clip_parts.items();
+    if (@as(usize, c.parts[0]) + c.parts[1] > all.len) return;
+    const texts = store.texts.items();
+    const moves = transforms(vb);
+    for (all[c.parts[0]..][0..c.parts[1]]) |part| {
+        if (@as(usize, part.text[0]) + part.text[1] > texts.len) continue;
+        const text = texts[part.text[0]..][0..part.text[1]];
+        const m = part.matrix;
+        const identity = m.a == 1 and m.b == 0 and m.c == 0 and m.d == 1 and m.e == 0 and m.f == 0;
+        if (identity) {
+            _ = vb.AddPathData(path, text.ptr, @intCast(text.len));
+            continue;
+        }
+        if (!moves) continue;
+        const back = m.invert() orelse continue;
+        vb.TransformPath(path, &back);
+        _ = vb.AddPathData(path, text.ptr, @intCast(text.len));
+        vb.TransformPath(path, &m);
+    }
+}
+
+/// Whether `vb` moves a path by a matrix (`TransformPath`): vector.library
+/// 1.11 or later, or what draws as it does.
+pub fn transforms(vb: anytype) bool {
+    const T = @TypeOf(vb);
+    const V = switch (@typeInfo(T)) {
+        .pointer => |info| info.child,
+        else => T,
+    };
+    if (@hasDecl(V, "movesPaths")) return vb.movesPaths();
+    if (@hasDecl(V, "lib")) {
+        const lib = vb.lib();
+        return !(lib.version == vector.VECTOR_VERSION and lib.revision < TRANSFORM_REVISION);
+    }
+    return true;
+}
+
+/// vector.library's revision that has `TransformPath`.
+pub const TRANSFORM_REVISION = 11;
 
 /// A filter function of a group's (Filter Effects 1's §13): its lengths
 /// in pixels, its colour a pen. One of kind `url` is an SVG `<filter>`
@@ -1400,6 +1481,8 @@ pub const Store = struct {
     /// their text (`DecoLine.pieces`, `paint.Item.pieces`, since 1.73):
     /// from and to, in 64ths.
     pieces: List([2]i32) = .{},
+    /// The shapes of SVG clips (`ClipShape.parts`, since 1.79).
+    clip_parts: List(ClipPart) = .{},
     /// Whether a group is blended with what is under it, or filters it:
     /// what is drawn under one must then be on pixels of the drawer's
     /// own.
@@ -1422,6 +1505,7 @@ pub const Store = struct {
         s.texts.clear();
         s.regions.clear();
         s.pieces.clear();
+        s.clip_parts.clear();
         s.backdrops = false;
         s.blending = 0;
     }
@@ -1438,6 +1522,7 @@ pub const Store = struct {
         s.texts.deinit(memory);
         s.regions.deinit(memory);
         s.pieces.deinit(memory);
+        s.clip_parts.deinit(memory);
         s.inputs.deinit(memory);
     }
 
@@ -4935,12 +5020,14 @@ pub fn drawGroup(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, store:
     }
     defer if (clipped) vb.PopClip(canvas);
     var cut = false;
-    if (g.clip_path) |c| {
+    // An SVG clip whose shapes vector.library cannot move (one before
+    // 1.11) clips nothing, as before html.library 1.79 - not all of it.
+    if (g.clip_path) |c| if (c.drawable(vb, store)) {
         vb.ClearPath(path);
         c.add(vb, path, store);
         const m = c.matrix(to_canvas);
         cut = clipPushed(vb, canvas, vb.PushClip(canvas, path, &m, if (c.evenodd) vector.RULE_EVENODD else vector.RULE_NONZERO));
-    }
+    };
     defer if (cut) vb.PopClip(canvas);
     const masked = g.masks[1] > 0 and drawMask(vb, canvas, path, store, images, g, to_canvas, .{ sx, sy, @floatFromInt(width), @floatFromInt(height) });
     defer if (masked) vb.PopClip(canvas);

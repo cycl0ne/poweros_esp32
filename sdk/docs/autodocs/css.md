@@ -2011,7 +2011,11 @@ a presentation attribute: without `!important`, and with a number
 without a unit a length in pixels where the property takes a length
 (`font-size="48"`, `stroke-width="2"`). A `;` in a value is no end of
 it but a value the property does not take, where `ParseDeclarations`
-would begin another declaration. A hint whose property the library
+would begin another declaration. Since 1.49 `d`'s value is a
+`<path>`'s `d` attribute, SVG's path data: read as `path()`'s, up to
+its first error as SVG draws it, `none` where it starts with one; the
+caller gives the geometry properties' hints only for the elements
+whose attributes they are (`css.Shape`). A hint whose property the library
 does not know, a custom property's, or one whose value its property
 does not take is passed over; a shorthand's sets its longhands. A
 program hands the block to `StyleElement` in `css.Element.hints`,

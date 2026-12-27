@@ -366,12 +366,14 @@ pub fn load(f: *Frame) Error!void {
     // document it makes of it (`madeOf`).
     var made: List(u8) = .{};
     defer made.deinit(memory);
+    var picture = false;
     switch (source) {
         .address => switch (sniff(f.address, bytes, f.node)) {
             .image => {
                 try madeOf(memory, &made, .image, f.address);
                 bytes = made.items();
                 xml = false;
+                picture = true;
             },
             .text => {
                 try madeOf(memory, &made, .text, bytes);
@@ -396,6 +398,10 @@ pub fn load(f: *Frame) Error!void {
     // The scheme its element uses preferred, where its box is known
     // (`sizeFrames` sets it again as its page is laid out).
     if (f.prefers_dark) |dark| options.settings.dark = dark;
+    // A picture's document: its SVG document fetches what it names in
+    // other files, as Chrome 159's in a frame (since 1.79); a frame's
+    // page's own pictures never do.
+    options.picture_document = picture;
     // The system's sheets of HTML and SVG its page a program made read,
     // not read again: they are the same for each frame.
     const top = topOf(owner);
@@ -821,31 +827,11 @@ fn layOutFrameAt(owner: *Page, f: *Frame, inner: *Page) Error!void {
     // Its page styled and laid out first: what its viewport's `overflow`
     // is - its root's or its body's - is known then.
     if (!inner.laid) try layOutAt(inner, size);
-    const scrolls = scrollsAlong(f, inner);
-    // Its bars as thick as its root's `scrollbar-width` makes the
-    // viewport's: Chrome's 15 pixels, 10 thin, none.
-    const thick: u32 = if (inner.root) |r| @intCast(@divTrunc(flow.barThickness(r.style), seam.unit)) else bar;
-    // `overflow: scroll`: the bar whether or not there is more.
-    const always = if (inner.root) |r| [2]bool{ viewportStyle(r).box.overflow_x == .scroll, viewportStyle(r).box.overflow_y == .scroll } else [2]bool{ false, false };
-    if (always[1] and size[0] > thick) size[0] -= thick;
-    if (always[0] and size[1] > thick) size[1] -= thick;
-    try layOutAt(inner, size);
-    var bars = always;
-    if (scrolls[1] and !bars[1] and inner.height > @as(i32, @intCast(size[1])) * seam.unit and size[0] > thick) {
-        bars[1] = true;
-        size[0] -= thick;
-        try layOutAt(inner, size);
-    }
-    if (scrolls[0] and !bars[0] and inner.width > @as(i32, @intCast(size[0])) * seam.unit and size[1] > thick) {
-        bars[0] = true;
-        size[1] -= thick;
-        try layOutAt(inner, size);
-        if (scrolls[1] and !bars[1] and inner.height > @as(i32, @intCast(size[1])) * seam.unit and size[0] > thick) {
-            bars[1] = true;
-            size[0] -= thick;
-            try layOutAt(inner, size);
-        }
-    }
+    const laid = try barsLaidOut(inner, size, scrollsAlong(f, inner));
+    size = laid.size;
+    const thick = laid.thick[0];
+    const thick_h = laid.thick[1];
+    const bars = laid.bars;
     f.size = size;
     const box = f.box orelse return;
     if (!bars[0] and !bars[1]) {
@@ -859,11 +845,69 @@ fn layOutFrameAt(owner: *Page, f: *Frame, inner: *Page) Error!void {
         .width = inner.width,
         .height = inner.height,
         .bar_v = if (bars[1]) @as(i32, @intCast(thick)) * seam.unit else 0,
-        .bar_h = if (bars[0]) @as(i32, @intCast(thick)) * seam.unit else 0,
+        .bar_h = if (bars[0]) @as(i32, @intCast(thick_h)) * seam.unit else 0,
         .along_x = bars[0],
         .along_y = bars[1],
     };
     box.scroll = s;
+}
+
+/// A page laid out in a viewport with bars (`barsLaidOut`): the size it
+/// was laid out at, in pixels; whether it has a horizontal bar [0] and
+/// a vertical one [1]; how thick the vertical one is [0] and the
+/// horizontal one [1].
+pub const Bars = struct { size: [2]u32, bars: [2]bool, thick: [2]u32 };
+
+/// A page laid out by itself in a viewport `width` by `height` pixels
+/// as Chrome lays out its top page - as a frame's page is
+/// (`barsLaidOut`) -, less the viewport's bars its `overflow: scroll`
+/// gives it; none for more than it holds (`auto`): what web-platform
+/// tests' screenshots have (r41's review: for htmlcompare, which draws
+/// them).
+pub fn layOutTop(page: *Page, width: u32, height: u32) Error!Bars {
+    try page.layOut(width, height);
+    const none = Bars{ .size = .{ width, height }, .bars = .{ false, false }, .thick = .{ bar, bar } };
+    const root = page.root orelse return none;
+    const st = viewportStyle(root);
+    if (st.box.overflow_x != .scroll and st.box.overflow_y != .scroll) return none;
+    return barsLaidOut(page, .{ width, height }, .{ false, false });
+}
+
+/// A frame's page, laid out at `whole`, laid out again less its bars
+/// where it has them: those its viewport's `overflow: scroll` gives it,
+/// and - where it scrolls that way (`scrolls`) - those what it holds
+/// needs once it is laid out less the others.
+fn barsLaidOut(inner: *Page, whole: [2]u32, scrolls: [2]bool) Error!Bars {
+    var size = whole;
+    // Its bars as thick as its root's `scrollbar-width` makes the
+    // viewport's: Chrome's 15 pixels, 10 thin, none - as its bars'
+    // parts' styles make them where it has them, each its own
+    // (`custom_bars`, since 1.79): none where they are not shown, the
+    // page still scrolled.
+    const thick: u32 = if (inner.root) |r| @intCast(@divTrunc(flow.barThicknessOf(r, true), seam.unit)) else bar;
+    const thick_h: u32 = if (inner.root) |r| @intCast(@divTrunc(flow.barThicknessOf(r, false), seam.unit)) else bar;
+    // `overflow: scroll`: the bar whether or not there is more.
+    const always = if (inner.root) |r| [2]bool{ viewportStyle(r).box.overflow_x == .scroll, viewportStyle(r).box.overflow_y == .scroll } else [2]bool{ false, false };
+    if (always[1] and size[0] > thick) size[0] -= thick;
+    if (always[0] and size[1] > thick_h) size[1] -= thick_h;
+    try layOutAt(inner, size);
+    var bars = always;
+    if (scrolls[1] and !bars[1] and inner.height > @as(i32, @intCast(size[1])) * seam.unit and size[0] > thick) {
+        bars[1] = true;
+        size[0] -= thick;
+        try layOutAt(inner, size);
+    }
+    if (scrolls[0] and !bars[0] and inner.width > @as(i32, @intCast(size[0])) * seam.unit and size[1] > thick_h) {
+        bars[0] = true;
+        size[1] -= thick_h;
+        try layOutAt(inner, size);
+        if (scrolls[1] and !bars[1] and inner.height > @as(i32, @intCast(size[1])) * seam.unit and size[0] > thick) {
+            bars[1] = true;
+            size[0] -= thick;
+            try layOutAt(inner, size);
+        }
+    }
+    return .{ .size = size, .bars = bars, .thick = .{ thick, thick_h } };
 }
 
 fn layOutAt(inner: *Page, size: [2]u32) Error!void {
@@ -902,11 +946,14 @@ fn scrollsAlong(f: *const Frame, inner: *const Page) [2]bool {
 /// its body's where the root's is `visible` (CSS Overflow 3's 3.3).
 fn viewportStyle(root: *const Box) *const css.Style {
     var st = root.style;
-    if (st.box.overflow_x == .visible and st.box.overflow_y == .visible) {
+    // Not the body's where the root or the body is contained: CSS
+    // Containment 2 §3, as Blink's `ShouldApplyAnyContainment` stops
+    // it (r41's review).
+    if (st.box.overflow_x == .visible and st.box.overflow_y == .visible and box_mod.containOf(root) == 0) {
         var c = root.first;
         while (c) |child| : (c = child.next) {
             if (child.node) |n| if (tree.isHtml(n, .body)) {
-                st = child.style;
+                if (box_mod.containOf(child) == 0) st = child.style;
                 break;
             };
         }

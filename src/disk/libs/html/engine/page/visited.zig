@@ -9,7 +9,9 @@
 //! What a visited link changes is its colours alone, the visited
 //! rules' red, green and blue with the unvisited ones' alpha
 //! (css.library 1.48, `css.ElementState.visited`): what the page could
-//! measure stays as if no link were visited.
+//! measure stays as if no link were visited. A link visited, or no
+//! more, since the page was styled changes its colours at once, with
+//! no transition (`flipped`), as Chrome 159 paints it (since 1.79).
 
 const std = @import("std");
 const memory_mod = @import("../memory.zig");
@@ -36,9 +38,27 @@ pub const Visited = struct {
     /// What the addresses are read against (`Ask`), as the page was
     /// last styled.
     base: ?[]const u8 = null,
+    /// The links whose answer, asked again (`askAgain`), is not what it
+    /// was as the page was last styled - true -, until it is styled
+    /// again (`settled`): their colours change with no transition
+    /// started, as Chrome 159 keeps both a link's colours in its style
+    /// and only paints the other (since 1.79).
+    flipped: memory_mod.PointerMap(bool) = .{},
 
     pub fn deinit(v: *Visited, memory: Memory) void {
         v.answers.deinit(memory);
+        v.flipped.deinit(memory);
+    }
+
+    /// Whether `node`'s answer changed since the page was last styled
+    /// (`flipped`).
+    pub fn flippedSince(v: *const Visited, node: *const Node) bool {
+        return if (v.flipped.get(node)) |f| f.* else false;
+    }
+
+    /// The page styled with the answers: none flipped any more.
+    pub fn settled(v: *Visited) void {
+        v.flipped.clear();
     }
 
     /// The answers forgotten: each link asked again as it is styled.
@@ -48,7 +68,7 @@ pub const Visited = struct {
 
     /// Each link answered for asked again (`Page.visitedAgain`, since
     /// 1.78): whether an answer is not what it was, the new ones kept.
-    pub fn askAgain(v: *Visited) bool {
+    pub fn askAgain(v: *Visited, memory: Memory) Error!bool {
         const ask = v.ask orelse return false;
         var changed = false;
         for (v.answers.room) |*e| {
@@ -56,7 +76,10 @@ pub const Visited = struct {
             const node: *const Node = @ptrFromInt(e.key);
             const address = linkAddress(node) orelse continue;
             const answer = ask.visited(ask.context, address, v.base);
-            if (answer != e.value) changed = true;
+            if (answer != e.value) {
+                changed = true;
+                if (v.flipped.get(node)) |f| f.* = !f.* else try v.flipped.put(memory, node, true);
+            }
             e.value = answer;
         }
         return changed;
@@ -123,9 +146,20 @@ test "an empty address is visited, others as the program says" {
     try testing.expectEqual(@as(u32, 3), counter.asked);
     // Asked again: the same answer, no change; "new" visited since, one.
     _ = try v.of(memory, links[2]);
-    try testing.expect(!v.askAgain());
+    try testing.expect(!try v.askAgain(memory));
     counter.seen_new = true;
-    try testing.expect(v.askAgain());
+    try testing.expect(try v.askAgain(memory));
     try testing.expect(try v.of(memory, links[2]));
-    try testing.expect(!v.askAgain());
+    try testing.expect(!try v.askAgain(memory));
+    // Flipped until styled again (since 1.79); flipped back, not.
+    try testing.expect(v.flippedSince(links[2]));
+    try testing.expect(!v.flippedSince(links[1]));
+    v.settled();
+    try testing.expect(!v.flippedSince(links[2]));
+    counter.seen_new = false;
+    try testing.expect(try v.askAgain(memory));
+    try testing.expect(v.flippedSince(links[2]));
+    counter.seen_new = true;
+    try testing.expect(try v.askAgain(memory));
+    try testing.expect(!v.flippedSince(links[2]));
 }

@@ -563,6 +563,33 @@ pub fn unitsOf(c: *Content, units: *List(Unit)) Error!void {
         u.break_before = false;
         all[k].break_before = true;
     }
+    // Empty inline boxes where a line may break - opened and closed with
+    // only tags between - stay at the end of the line before, as
+    // Blink's line breaker takes them with its trailing items (Chrome
+    // 159; since 1.79): the break after them.
+    for (all, 0..) |*u, index| {
+        if (!u.break_before or items[u.item].kind != .open) continue;
+        var to: ?usize = null;
+        var depth: u32 = 0;
+        var j = index;
+        while (j < all.len) : (j += 1) {
+            switch (items[all[j].item].kind) {
+                .open => depth += 1,
+                .close => {
+                    if (depth == 0) break;
+                    depth -= 1;
+                    if (depth == 0) to = j + 1;
+                },
+                else => break,
+            }
+        }
+        // The boxes they close after them too.
+        var k = to orelse continue;
+        while (k < all.len and items[all[k].item].kind == .close) k += 1;
+        if (k >= all.len or all[k].break_before) continue;
+        u.break_before = false;
+        all[k].break_before = true;
+    }
     // Ruby: each column one piece, as wide as it is laid out.
     c.hangs.len = 0;
     if (c.ruby) try ruby.fit(m, text, c.items.items(), units.items(), c.least.items(), &c.hangs, RubyMeasure{ .c = c });

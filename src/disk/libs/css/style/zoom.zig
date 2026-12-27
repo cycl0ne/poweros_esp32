@@ -289,6 +289,9 @@ pub const Scale = struct {
 
     pub fn shapeGroup(s: *const Scale, sh: *css.Shape) Error!void {
         try s.lp(&sh.baseline_shift_value);
+        // The geometry properties (1.49); `d`'s path data is the
+        // layout's to zoom, as `path()`'s are.
+        inline for (.{ "x", "y", "cx", "cy", "r", "rx", "ry" }) |name| try s.lp(&@field(sh, name));
     }
 
     pub fn layout(s: *const Scale, l: *css.Layout) Error!void {

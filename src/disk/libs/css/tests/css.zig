@@ -17,6 +17,7 @@ const CSSBase = sdk.interface.css.CSSBase;
 
 test {
     _ = @import("../css_lvo.zig");
+    _ = @import("left_r41.zig");
 }
 
 /// Memory lent to exec, for the sheets, the cascade and its styles.

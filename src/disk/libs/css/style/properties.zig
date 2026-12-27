@@ -380,6 +380,16 @@ pub const table = [_]Property{
     long("alignment-baseline", false, "baseline", "baseline | text-bottom | alphabetic | ideographic | middle | central | mathematical | text-top | hanging | before-edge | text-before-edge | after-edge | text-after-edge"),
     long("baseline-shift", false, "0", "<length-percentage> | sub | super | top | center | bottom | baseline"),
     long("vector-effect", false, "none", "none | non-scaling-stroke"),
+    // SVG 2's geometry properties (1.49): a negative radius invalid, as
+    // Chrome 159 has it, `d` a path() of SVG's path data alone.
+    long("x", false, "0", "<length-percentage>"),
+    long("y", false, "0", "<length-percentage>"),
+    long("cx", false, "0", "<length-percentage>"),
+    long("cy", false, "0", "<length-percentage>"),
+    long("r", false, "0", "<length-percentage [0,∞]>"),
+    long("rx", false, "auto", "auto | <length-percentage [0,∞]>"),
+    long("ry", false, "auto", "auto | <length-percentage [0,∞]>"),
+    long("d", false, "none", "none | path( <string> )"),
     // A clip's shape and box, a mask's pictures: row 8 (E38).
     long("clip-path", false, "none", "none | <url> | <basic-shape> || <geometry-box>"),
     long("mask-image", false, "none", "<mask-reference>#"),
@@ -1176,6 +1186,23 @@ fn pathsValid(values: *const syntax.Values, matches: []const grammar.Match) bool
 }
 
 pub fn pathDataValid(text: []const u8) bool {
+    var end: usize = 0;
+    return pathDataRead(text, &end);
+}
+
+/// The longest start of `text` that is whole commands of SVG's path
+/// data, up to its first error - as SVG draws a `<path>`'s `d`
+/// attribute, which is the hint of `d` (1.49) -; empty where the data
+/// starts with one.
+pub fn pathDataPrefix(text: []const u8) []const u8 {
+    var end: usize = 0;
+    _ = pathDataRead(text, &end);
+    return text[0..end];
+}
+
+/// Whether `text` is path data without an error, `end` set past the
+/// last whole command read.
+fn pathDataRead(text: []const u8, end: *usize) bool {
     var r = PathReader{ .text = text };
     r.space();
     if (r.at == text.len) return false;
@@ -1208,6 +1235,7 @@ pub fn pathDataValid(text: []const u8) bool {
             const ok = if ((command == 'A' or command == 'a') and (k == 3 or k == 4)) r.flag() else r.number();
             if (!ok) return false;
         }
+        end.* = r.at;
         // A number set after a move goes on as lines.
         if (command == 'M') command = 'L';
         if (command == 'm') command = 'l';

@@ -48,6 +48,7 @@ const box_mod = @import("box.zig");
 const build_mod = @import("build.zig");
 const flow = @import("flow.zig");
 const paint = @import("paint.zig");
+const custom_bars = @import("custom_bars.zig");
 const fx_mod = @import("fx.zig");
 const space_mod = @import("space.zig");
 const forms_mod = @import("forms.zig");
@@ -66,6 +67,7 @@ const line = @import("line.zig");
 const pictures_mod = @import("pictures.zig");
 const inline_svg = @import("inline_svg.zig");
 const svg_filter = @import("svg_filter.zig");
+const external_mod = @import("external.zig");
 const media_mod = @import("media.zig");
 const cues_mod = @import("cues.zig");
 const walk = @import("../walk.zig");
@@ -276,6 +278,29 @@ pub const Options = struct {
     /// 1.75); false for an older one, which keeps the picture it shows
     /// more of.
     cross_fade: bool = true,
+    /// Whether the styles keep SVG 2's geometry properties (`css.Shape.
+    /// x` ... `d`, css.library 1.49 and later, since 1.79); false for an
+    /// older one, whose `css.Shape` ends before them: an inline svg's
+    /// shapes are drawn by their attributes alone.
+    svg_geometry: bool = true,
+    /// The document Chrome makes of a picture shown in a frame
+    /// (`nested.madeOf`, since 1.79): its picture fetches what it names
+    /// in other files - an SVG document's -, as a page's never does
+    /// (`pictures.Pictures.fetches`).
+    picture_document: bool = false,
+    /// Whether the styles know the scroll bars' parts (`css.Pseudo.
+    /// webkit_scrollbar` ... `webkit_resizer`, `ElementState.bar_*`,
+    /// css.library 1.49 and later, since 1.79); false for an older one,
+    /// whose enums end before them: every bar is the system's
+    /// (`custom_bars.zig`).
+    scrollbar_parts: bool = true,
+    /// Whether the styles' filters are of this `css.Filter`, with the
+    /// address of the sheet each was written in (`css.Filter.base`,
+    /// css.library 1.49 and later, since 1.79), and of the sheet each
+    /// box's `clip-path` was (`css.Box.clip_path_base`); false for an
+    /// older one, whose filters and boxes end before them: read as it
+    /// lays them out (`css_lists`), each address against the page's.
+    filter_base: bool = true,
     /// A frame's page (`nested.zig`, since 1.75): the system's sheets of
     /// HTML and SVG as the page a program made read them, used as they
     /// are - not read again for each frame - and not given back with it.
@@ -358,6 +383,9 @@ pub const Page = struct {
     /// Its elements by their ids, an inline `<svg>`'s references and
     /// filters found by (since 1.62).
     svg_ids: svg_filter.Ids = .{},
+    /// The SVG documents of other files its `url()`s name, kept for its
+    /// life (`external.zig`, since 1.79).
+    external: external_mod.Documents = .{},
     /// Its media elements' players (`media.zig`, since 1.58), kept for
     /// its life.
     media: media_mod.Players = .{},
@@ -483,6 +511,10 @@ pub const Page = struct {
     /// the ones `:hover` and `:active` were given to with its element:
     /// theirs, as Chrome 159 matches `::scroll-marker:hover`.
     hit_scroll: ?scroll_boxes.Focus = null,
+    /// Which of a track's pieces the last hit on a bar drawn by its
+    /// parts' styles found (`custom_bars.Piece`), for the `:hover` and
+    /// `:active` `setBarState` gives the track next (since 1.79).
+    hit_piece: u8 = 0,
     scroll_hover: ?scroll_boxes.Focus = null,
     scroll_active: ?scroll_boxes.Focus = null,
     /// The styles made for checkboxes and radio buttons the system draws
@@ -592,12 +624,13 @@ pub const Page = struct {
             .boxes = Pool.init(memory),
             .results = Pool.init(memory),
             .layout = undefined,
-            .pictures = .{ .memory = memory, .seam = options.pictures },
+            .pictures = .{ .memory = memory, .seam = options.pictures, .fetches = options.picture_document },
             .forms = forms_mod.Forms.init(memory),
         };
         page.forms.patterns = options.patterns;
         page.layout = .{ .memory = memory, .pool = &page.results, .fonts = options.fonts, .unicode_base = options.unicode_base, .styler = options.styler, .hyphenation = options.hyphenation, .text_justify = options.text_justify, .text_box = options.text_box, .baseline_source = options.baseline_source, .initial_letter = options.initial_letter, .anchors = options.anchors, .clip_rect = options.clip_rect, .gaps = options.gaps, .margin_trim = options.margin_trim, .corner_shape = options.corner_shape, .decoration_inset = options.decoration_inset, .text_autospace = options.text_autospace, .text_fit = options.text_fit, .border_shape = options.border_shape, .border_area = options.border_area, .flex_balance = options.flex_balance, .margin_quirk = options.margin_quirk, .text_security = options.text_security, .box_reflect = options.box_reflect, .cross_fade = options.cross_fade, .quirks = document.quirks == sdk_html.HTMLQ_QUIRKS, .line_quirks = document.quirks != sdk_html.HTMLQ_NONE, .abort = &page.abort };
         page.layout.pictures = &page.pictures;
+        page.layout.svg_ids = &page.svg_ids;
         errdefer page.destroy();
         try page.readSheets();
         return page;
@@ -644,6 +677,7 @@ pub const Page = struct {
         page.results.deinit();
         page.pictures.deinit();
         page.svg_ids.deinit();
+        page.external.deinit();
         page.cues.deinit();
         page.media.deinit(page.memory, page.options.media);
         if (page.cascade) |c| s.vtable.disposeCascade(s.context, c);
@@ -779,7 +813,7 @@ pub const Page = struct {
     /// since - its next `layOutAsked` styles it again then, and lays
     /// out again each frame whose answers changed (`nested.layOutAt`).
     pub fn visitedAgain(page: *Page) bool {
-        if (page.visited.askAgain()) page.visited_changed = true;
+        if (page.visited.askAgain(page.memory) catch true) page.visited_changed = true;
         for (page.nested.list.items()) |f| if (f.page) |inner| {
             if (inner.visitedAgain()) page.visited_changed = true;
         };
@@ -807,6 +841,17 @@ pub const Page = struct {
         page.caption_sheet = sheet;
         page.options.captions = captions;
         page.captions_changed = false;
+    }
+
+    /// The SVG documents of other files its `url()`s name, read
+    /// against its `<base>` now (since 1.79); null where it has no
+    /// fetch.
+    pub fn externalDocuments(page: *Page) ?*external_mod.Documents {
+        const f = page.options.fetch orelse return null;
+        page.external.memory = page.memory;
+        page.external.fetch = f;
+        page.external.base = page.base;
+        return &page.external;
     }
 
     /// A frame's page's `base`: its `<base href>` read against `own`, its
@@ -909,9 +954,11 @@ pub const Page = struct {
         b.initial_letter = page.options.initial_letter;
         b.box_reflect = page.options.box_reflect;
         b.object_view_box = page.options.object_view_box;
+        b.svg_geometry = page.options.svg_geometry;
         b.base_select = page.options.base_select;
         b.permission_icon = page.options.permission_icon;
         b.scroll_markers = page.options.scroll_markers;
+        b.scrollbar_parts = page.options.scrollbar_parts;
         page.scroll_subjects.clear();
         b.scroll_subjects = &page.scroll_subjects;
         b.scroll_marks = &page.scroll_marks;
@@ -946,9 +993,12 @@ pub const Page = struct {
         b.nested_owner = page;
         // The ids as the tree has them now (since 1.62).
         page.svg_ids.forget(page.memory);
+        page.svg_ids.external = page.externalDocuments();
+        page.svg_ids.wide_filters = page.options.filter_base;
         b.svg_ids = &page.svg_ids;
         page.mask_types.clear();
         b.mask_types = &page.mask_types;
+        page.svg_ids.shapes.clear();
         // The elements' records as they were, for their transitions.
         var old_records = page.records;
         page.records = .{};
@@ -970,6 +1020,7 @@ pub const Page = struct {
         page.layout.vertical = false;
         page.layout.language_found = false;
         page.styled_once = true;
+        page.visited.settled();
         if (b.motion_started) page.motion_started = true;
         try page.motions.sweep(page.memory, s, page.cascade);
         page.memory.free(u32, page.has_marks);
@@ -1589,6 +1640,7 @@ pub const Page = struct {
             .layout = &page.layout,
             .list = &page.display,
             .dark = page.options.settings.dark,
+            .filter_base = page.options.filter_base,
             .viewport_width = @as(i32, @intCast(@min(v[0], 1 << 20))) * seam.unit,
             .viewport_height = @as(i32, @intCast(@min(v[1], 1 << 20))) * seam.unit,
             .paths = page.options.paths,
@@ -1752,6 +1804,7 @@ pub const Page = struct {
             .layout = &page.layout,
             .list = &page.display,
             .dark = page.options.settings.dark,
+            .filter_base = page.options.filter_base,
             .pictures = &page.pictures,
             .svg_ids = &page.svg_ids,
             .mask_types = &page.mask_types,
@@ -1822,6 +1875,7 @@ pub const Page = struct {
             .layout = &page.layout,
             .list = list,
             .dark = page.options.settings.dark,
+            .filter_base = page.options.filter_base,
             .pictures = &page.pictures,
             .svg_ids = &page.svg_ids,
             .mask_types = &page.mask_types,
@@ -2275,6 +2329,10 @@ pub const Page = struct {
         const box = scrollerOf(root, n) orelse return null;
         const s = box.scroll.?;
         const was = s.pressed;
+        const was_hovered = s.hovered;
+        const was_pieces = [2]u8{ s.hovered_piece, s.pressed_piece };
+        // On a track, the piece the last hit found (`hit_piece`).
+        const piece: u8 = if (part == sdk_html.HTMLHP_TRACK_V or part == sdk_html.HTMLHP_TRACK_H) page.hit_piece else 0;
         if (part == sdk_html.HTMLHP_CONTENT) {
             if (state != sdk_html.HTMLBS_NONE) return null;
             s.hovered = 0;
@@ -2287,12 +2345,18 @@ pub const Page = struct {
                 },
                 sdk_html.HTMLBS_HOVER => {
                     s.hovered = part;
+                    s.hovered_piece = piece;
                     if (s.pressed == part) s.pressed = 0;
                 },
-                sdk_html.HTMLBS_PRESSED => s.pressed = part,
+                sdk_html.HTMLBS_PRESSED => {
+                    s.pressed = part;
+                    s.pressed_piece = piece;
+                },
                 else => return null,
             }
         }
+        if (s.hovered == 0) s.hovered_piece = 0;
+        if (s.pressed == 0) s.pressed_piece = 0;
         // Only the thumb and the arrows are drawn pressed.
         const drawn = struct {
             fn of(p: u32) u32 {
@@ -2302,15 +2366,20 @@ pub const Page = struct {
                 };
             }
         };
-        if (drawn.of(was) == drawn.of(s.pressed)) return null;
+        // Bars of their parts' styles (since 1.79): each part drawn
+        // hovered and pressed, the bars of the parts that were and are.
+        const custom = custom_bars.of(box) != null;
+        if (custom) {
+            if (was == s.pressed and was_hovered == s.hovered and was_pieces[0] == s.hovered_piece and was_pieces[1] == s.pressed_piece) return null;
+        } else if (drawn.of(was) == drawn.of(s.pressed)) return null;
         // The bars of the parts pressed and let go, where they are drawn
         // now.
         const Along = struct {
             fn vertical(p: u32) bool {
-                return p == sdk_html.HTMLHP_THUMB_V or p == sdk_html.HTMLHP_ARROW_UP or p == sdk_html.HTMLHP_ARROW_DOWN;
+                return p == sdk_html.HTMLHP_THUMB_V or p == sdk_html.HTMLHP_ARROW_UP or p == sdk_html.HTMLHP_ARROW_DOWN or p == sdk_html.HTMLHP_TRACK_V;
             }
         };
-        const changed = [2]u32{ drawn.of(was), drawn.of(s.pressed) };
+        const changed = if (custom) [4]u32{ was, s.pressed, was_hovered, s.hovered } else [4]u32{ drawn.of(was), drawn.of(s.pressed), 0, 0 };
         var shifts = paint.Shifts{ .viewport = page.viewportRect() };
         var area: ?Rect = null;
         for (page.display.items()) |*item| {
@@ -3072,6 +3141,7 @@ pub const Page = struct {
             if (found != null) break;
             i = g;
         }
+        page.hit_piece = if (found) |f| f.piece else 0;
         const h = found orelse return null;
         const node = h.node.?;
         var out = sdk_html.Hit{ .node = node, .place = .{ .node = h.text, .offset = h.offset }, .part = h.part };
@@ -4078,6 +4148,9 @@ const Hitter = struct {
     /// the point is on (`HTMLHP_*`).
     scroller: ?*const Box = null,
     part: u32 = sdk_html.HTMLHP_CONTENT,
+    /// On a track of a bar drawn by its parts' styles, which of its
+    /// pieces (`custom_bars.Piece`, since 1.79).
+    piece: u8 = 0,
     /// The innermost multi-column container the point is looked for in
     /// the flow of, and how far down its border box is (since 1.56).
     cols: ?struct { m: *const box_mod.Multicol, y: i32 } = null,
@@ -4571,7 +4644,12 @@ const Hitter = struct {
             const along = h.y - (y + v.y);
             const track = paint.Item{ .kind = .thumb, .box = box, .x = x + v.x, .y = y + v.y, .width = v.width, .height = v.height, .vertical = true };
             const on_thumb = if (paint.thumbOf(&track)) |a| h.inside(a.x, a.y, a.width, a.height) else false;
-            h.part = if (along < parts.button)
+            // Its parts' styles' parts where it has them, as Blink finds
+            // them (since 1.79).
+            if (custom_bars.of(box)) |c| h.piece = custom_bars.pieceAt(c, box, true, @divTrunc(v.height, seam.unit), @divTrunc(v.width, seam.unit), @divFloor(along, seam.unit));
+            h.part = if (custom_bars.of(box)) |c|
+                custom_bars.partAt(c, box, true, @divTrunc(v.height, seam.unit), @divTrunc(v.width, seam.unit), @divFloor(along, seam.unit))
+            else if (along < parts.button)
                 sdk_html.HTMLHP_ARROW_UP
             else if (along >= v.height - parts.button)
                 sdk_html.HTMLHP_ARROW_DOWN
@@ -4582,7 +4660,10 @@ const Hitter = struct {
             const along = h.x - (x + b.x);
             const track = paint.Item{ .kind = .thumb, .box = box, .x = x + b.x, .y = y + b.y, .width = b.width, .height = b.height };
             const on_thumb = if (paint.thumbOf(&track)) |a| h.inside(a.x, a.y, a.width, a.height) else false;
-            h.part = if (along < parts.button)
+            if (custom_bars.of(box)) |c| h.piece = custom_bars.pieceAt(c, box, false, @divTrunc(b.width, seam.unit), @divTrunc(b.height, seam.unit), @divFloor(along, seam.unit));
+            h.part = if (custom_bars.of(box)) |c|
+                custom_bars.partAt(c, box, false, @divTrunc(b.width, seam.unit), @divTrunc(b.height, seam.unit), @divFloor(along, seam.unit))
+            else if (along < parts.button)
                 sdk_html.HTMLHP_ARROW_LEFT
             else if (along >= b.width - parts.button)
                 sdk_html.HTMLHP_ARROW_RIGHT

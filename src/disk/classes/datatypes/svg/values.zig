@@ -155,7 +155,9 @@ pub const Length = struct {
             .y => viewport[1],
             .other => @sqrt((viewport[0] * viewport[0] + viewport[1] * viewport[1]) / 2),
         };
-        return l.value / 100 * of + l.plus;
+        // Multiplied before divided, as Chrome 159 works it out: 70% of
+        // 620 exactly 434 (1.28).
+        return l.value * of / 100 + l.plus;
     }
 };
 

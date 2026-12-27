@@ -144,6 +144,7 @@ const draw = @import("draw.zig");
 const data = @import("data.zig");
 const address = @import("address.zig");
 const foreign = @import("foreign.zig");
+const external = @import("external.zig");
 const numeral = @import("numeral");
 const html = sdk.html;
 const rtg = sdk.rtg;
@@ -173,8 +174,8 @@ const Pen = graphics.Pen;
 pub const Library = gadgets.ClassLibrary(.{
     .name = "svg.datatype",
     .version = 1,
-    .revision = 27,
-    .date = "25.12.2026",
+    .revision = 28,
+    .date = "27.12.2026",
     .super = pic.PICTUREDTCLASS,
     .opens = &.{ pic.PICTURE_LIBRARY, vector.VECTORNAME, compression.COMPRESSIONNAME, sdk.numeral.NUMERALNAME },
     .Instance = Data,
@@ -203,8 +204,9 @@ fn useNumeral(base: *const Base) void {
 }
 
 /// The vector.library revision the class needs: filters, blend modes
-/// and a path's vertices are 1.5's.
-const vector_revision = 5;
+/// and a path's vertices are 1.5's, `TransformPath` - a non-scaling
+/// stroke laid on the screen - 1.11's.
+const vector_revision = 11;
 /// The revisions text needs: truetype.library's glyphs, a font's weight
 /// and a glyph's measures in a column, truetypeshaping.library's
 /// `ShapeText`, diskfont's outlines, the families a character missing
@@ -282,7 +284,88 @@ const Wanted = struct {
     viewport_height: u32 = 0,
     as_image: bool = false,
     hit_boxes: bool = false,
+    /// How what the file names in other files is fetched, and the
+    /// address it is read against (`DTA_FetchHook`, `DTA_SourceAddress`;
+    /// since 1.28): null for none, which loads nothing (`external`).
+    fetch: ?*const dtc.FetchHook = null,
+    /// Its `#` fragment names the element that matches `:target`
+    /// (`targetOf`, since 1.28), with no hook as well: a page's picture
+    /// `x.svg#id`.
+    source: ?[*:0]const u8 = null,
 };
+
+/// What `external.expand` has the files through: a program's fetch hook,
+/// an address read as http.library reads a page's (since 1.28).
+const ExternalHost = struct {
+    sys: *ExecBase,
+    ub: *UtilityBase,
+    hook: *const dtc.FetchHook,
+    from: sdk.http.address.Location = .{},
+    into: sdk.http.address.Location = .{},
+    expander: external.Expander,
+
+    fn resolve(context: *anyopaque, link: []const u8, from: []const u8, into: *[external.most_address + 1]u8) ?usize {
+        const h: *ExternalHost = @ptrCast(@alignCast(context));
+        // A `data:` address is its own.
+        const got = if (std.ascii.startsWithIgnoreCase(std.mem.trim(u8, link, " \t\n\r"), "data:")) std.mem.trim(u8, link, " \t\n\r") else got: {
+            if (!h.from.take(from)) return null;
+            break :got switch (sdk.http.address.resolve(h.ub, &h.from, link, &h.into)) {
+                .there => h.into.slice(),
+                .here, .nowhere => return null,
+            };
+        };
+        if (got.len > external.most_address) return null;
+        @memcpy(into[0..got.len], got);
+        return got.len;
+    }
+
+    fn fetch(context: *anyopaque, at: [*:0]const u8) ?[]const u8 {
+        const h: *ExternalHost = @ptrCast(@alignCast(context));
+        var length: usize = 0;
+        const bytes = h.hook.fetch(h.hook, at, &length) orelse return null;
+        return bytes[0..length];
+    }
+
+    fn release(context: *anyopaque, bytes: []const u8) void {
+        const h: *ExternalHost = @ptrCast(@alignCast(context));
+        h.hook.release(h.hook, bytes.ptr, bytes.len);
+    }
+
+    fn alloc(context: *anyopaque, size: usize) ?[*]u8 {
+        const h: *ExternalHost = @ptrCast(@alignCast(context));
+        if (!subclass.roomFor(h.sys, size)) return null;
+        return @ptrCast(h.sys.AllocVec(size, exec.MEMF_ANY) orelse return null);
+    }
+
+    fn free(context: *anyopaque, memory: [*]u8) void {
+        const h: *ExternalHost = @ptrCast(@alignCast(context));
+        h.sys.FreeVec(memory);
+    }
+};
+
+/// The id `source` names after its `#` - `x.svg#id` -, the element
+/// that matches `:target` (since 1.28); empty for none.
+fn targetOf(source: ?[*:0]const u8) []const u8 {
+    const named = std.mem.span(source orelse return "");
+    if (std.mem.startsWith(u8, named, "data:")) return "";
+    const hash = std.mem.lastIndexOfScalar(u8, named, '#') orelse return "";
+    return named[hash + 1 ..];
+}
+
+/// `bytes` with the elements of other files they name copied in
+/// (`external`), in memory given back with FreeVec; null where there is
+/// no hook, they name none, or there is no memory for it.
+fn withExternal(base: *Base, bytes: []const u8, wanted: Wanted) ?[]u8 {
+    const hook = wanted.fetch orelse return null;
+    const source = std.mem.span(wanted.source orelse return null);
+    const sys = base.sys_base;
+    const memory = sys.AllocVec(@sizeOf(ExternalHost), exec.MEMF_ANY) orelse return null;
+    defer sys.FreeVec(memory);
+    const h: *ExternalHost = @ptrCast(@alignCast(memory));
+    h.* = .{ .sys = sys, .ub = base.utility_base, .hook = hook, .expander = .{ .host = undefined, .source = source } };
+    h.expander.host = .{ .context = h, .resolve = ExternalHost.resolve, .fetch = ExternalHost.fetch, .release = ExternalHost.release, .alloc = ExternalHost.alloc, .free = ExternalHost.free };
+    return external.expand(&h.expander, bytes);
+}
 
 /// The box the picture is drawn into, in pixels, where the program gives
 /// one (16.16 fixed point): a side not given from the other by the
@@ -362,6 +445,14 @@ fn readFile(base: *Base, cl: *Class, o: *Object, file_bytes: []u8, wanted: Wante
             bytes = grown.?;
         }
     }
+    // What it names of other files copied in, for a document a program
+    // gives a fetch hook (since 1.28).
+    var expanded: ?[]u8 = null;
+    defer if (expanded) |text| sys.FreeVec(text.ptr);
+    if (withExternal(base, bytes, wanted)) |text| {
+        expanded = text;
+        bytes = text;
+    }
     const counts = document.count(bytes) orelse return datatypes.DTERROR_INVALID_DATA;
     // A file html.library may draw, kept as it is for it to read (since
     // 1.18): reading it here undoes its references in place.
@@ -395,7 +486,7 @@ fn readFile(base: *Base, cl: *Class, o: *Object, file_bytes: []u8, wanted: Wante
     // its `width` and `height` are its own, as Chrome 159 shows an SVG
     // document (since 1.22).
     if (!wanted.as_image and box == null and wanted.width == 0 and wanted.height == 0 and !intrinsic.empty) {
-        var zoom_job = ZoomJob{ .sources = &sources, .cb = cb, .doc = &doc, .work = work, .media = .{ .width = @floatFromInt(full[0]), .height = @floatFromInt(full[1]), .dark = wanted.dark } };
+        var zoom_job = ZoomJob{ .sources = &sources, .cb = cb, .doc = &doc, .work = work, .media = .{ .width = @floatFromInt(full[0]), .height = @floatFromInt(full[1]), .dark = wanted.dark, .target = targetOf(wanted.source) } };
         if (sys.NewStackRun(&zoomOn, &zoom_job, draw_stack) != 1) zoom_job.run();
         full = draw.zoomedSize(&doc, full, zoom_job.zoom);
     }
@@ -431,7 +522,7 @@ fn readFile(base: *Base, cl: *Class, o: *Object, file_bytes: []u8, wanted: Wante
     defer vb.DisposePath(path);
     // Its media queries see the size it is drawn at, before any shrink
     // for memory.
-    const media = draw.styles.Media{ .width = @floatFromInt(full[0]), .height = @floatFromInt(full[1]), .dark = wanted.dark, .hit_boxes = wanted.hit_boxes };
+    const media = draw.styles.Media{ .width = @floatFromInt(full[0]), .height = @floatFromInt(full[1]), .dark = wanted.dark, .hit_boxes = wanted.hit_boxes, .target = targetOf(wanted.source) };
     // One whose `foreignObject` holds something drawn by html.library,
     // at the size it is (since 1.18); else, or where it cannot be, here.
     const paged = if (page_text) |text|
@@ -995,7 +1086,7 @@ fn dispatch(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) call
             const ub = base.utility_base;
             const screen: ?*intuition.Screen = @ptrFromInt(ub.GetTagData(pic.PDTA_Screen, 0, new.attr_list));
             const as_image = ub.GetTagData(pic.PDTA_AsImage, 0, new.attr_list) != 0;
-            const wanted = Wanted{
+            var wanted = Wanted{
                 .width = @truncate(ub.GetTagData(pic.PDTA_WantedWidth, 0, new.attr_list)),
                 .height = @truncate(ub.GetTagData(pic.PDTA_WantedHeight, 0, new.attr_list)),
                 // A page's picture is made on its layout's task, which a
@@ -1011,6 +1102,10 @@ fn dispatch(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) call
             const made = ib.SendSuperMessage(cl, o, msg);
             if (made == 0) return 0;
             const obj: *Object = @ptrFromInt(made);
+            // A document a program fetches for (since 1.28): what it names
+            // in other files read; a picture given none reads nothing.
+            wanted.fetch = @ptrFromInt(subclass.superAsk(ib, cl, obj, dtc.DTA_FetchHook));
+            wanted.source = @ptrFromInt(subclass.superAsk(ib, cl, obj, dtc.DTA_SourceAddress));
             const dos_lib = sys.OpenLibrary(dos.DOSNAME, 0) orelse {
                 ib.DisposeObject(obj);
                 return 0;

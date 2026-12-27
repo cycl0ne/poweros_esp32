@@ -49,6 +49,7 @@ const shape_mod = @import("shape.zig");
 const fx_mod = @import("fx.zig");
 const position = @import("position.zig");
 const tree = @import("../tree.zig");
+const svg_clip = @import("svg_clip.zig");
 
 const Box = box_mod.Box;
 const Node = tree.Node;
@@ -263,7 +264,8 @@ noinline fn alongOutline(l: *flow.Layout, paths: ?seam.Paths, box: *const Box, r
         .url => {
             const element = elementOf(box, op.url) orelse return null;
             // What is no SVG shape is as `path("m 0 0")`.
-            if (svgOutline(element, room, outline)) {
+            const shapes: ?*const svg_clip.Shapes = if (l.svg_ids) |ids| &ids.shapes else null;
+            if (svgOutline(element, room, outline, shapes)) {
                 from = .{ reference.x, reference.y };
             } else outline.* = .{ .data = .{ .text = "M 0 0", .closed = false } };
         },
@@ -594,46 +596,6 @@ fn isClosed(data: []const u8) bool {
     return kept.len > 0 and (kept[kept.len - 1] == 'z' or kept[kept.len - 1] == 'Z');
 }
 
-/// The outline of the SVG `<clipPath>` a box's `clip-path: url(#id)`
-/// names, as path data in its user space - the box's border box's
-/// pixels from its corner, as Blink lays a box's clip path out - into
-/// `room`, and whether it is filled even-odd (`clip-rule`; since 1.73).
-/// Only an HTML element's, and a `<clipPath>` of user space units with
-/// one shape in it, a path, a line, a polyline, a polygon or a
-/// rectangle, neither of them transformed nor styled; null for any
-/// other.
-pub fn clipPathData(box: *const Box, room: []u8) ?struct { text: []const u8, evenodd: bool } {
-    // An HTML element's: an SVG one's (a foreignObject) is in its
-    // svg's user space.
-    const own = box.node orelse return null;
-    if (own.space != tree.NS_HTML or box.foreign != null) return null;
-    const element = elementOf(box, box.style.effects.clip_path.url) orelse return null;
-    if (element.space != tree.NS_SVG or !mem.eql(u8, mem.span(element.name orelse return null), "clipPath")) return null;
-    if (tree.attributeValue(element, "transform") != null or tree.attributeValue(element, "style") != null) return null;
-    if (tree.attributeValue(element, "clipPathUnits")) |units| {
-        if (!mem.eql(u8, mem.trim(u8, units, " \t\r\n"), "userSpaceOnUse")) return null;
-    }
-    var only: ?*const Node = null;
-    var child = element.first;
-    while (child) |c| : (child = c.next) {
-        if (c.kind != tree.ELEMENT) continue;
-        if (only != null) return null;
-        only = c;
-    }
-    const shape = only orelse return null;
-    for ([_][]const u8{ "transform", "style", "class", "id" }) |name| {
-        if (tree.attributeValue(shape, name) != null) return null;
-    }
-    var outline: Outline = undefined;
-    if (!svgOutline(shape, room, &outline)) return null;
-    const data = switch (outline) {
-        .data => |d| d,
-        .pieces => return null,
-    };
-    const rule = mem.trim(u8, tree.attributeValue(shape, "clip-rule") orelse "nonzero", " \t\r\n");
-    return .{ .text = data.text, .evenodd = mem.eql(u8, rule, "evenodd") };
-}
-
 /// The element `url(#id)` names in the box's document.
 fn elementOf(box: *const Box, url: ?[*:0]const u8) ?*const Node {
     const address = mem.trim(u8, mem.span(url orelse return null), " ");
@@ -644,12 +606,31 @@ fn elementOf(box: *const Box, url: ?[*:0]const u8) ?*const Node {
 }
 
 /// An SVG shape element's outline, in its own units taken as pixels, in
-/// `into`; false for none.
-fn svgOutline(n: *const Node, room: []u8, into: *Outline) bool {
+/// `into`; false for none. A rect, a circle, an ellipse and a path as
+/// their styles have their geometry where those have it (`svg_clip.
+/// Shapes`, since 1.79) - a rect's corners rounded then, as Chrome 159
+/// moves along one -; their attributes otherwise. A percentage is of
+/// nothing: no viewport is had here.
+fn svgOutline(n: *const Node, room: []u8, into: *Outline, shapes: ?*const svg_clip.Shapes) bool {
     if (n.space != tree.NS_SVG) return false;
     const name = mem.span(n.name orelse return false);
     var out = Writer{ .room = room };
     var closed = true;
+    if (shapes) |s| if (s.of(n)) |g| {
+        if (mem.eql(u8, name, "circle") or mem.eql(u8, name, "ellipse")) {
+            const circle = name.len == "circle".len;
+            const ax: ?f32 = if (circle) g.at(g.r, 0) else if (g.rx_auto) null else g.at(g.rx, 0);
+            const ay: ?f32 = if (circle) ax else if (g.ry_auto) null else g.at(g.ry, 0);
+            into.* = .{ .pieces = .{} };
+            _ = into.pieces.add(.ellipse(.{ g.at(g.cx, 0), g.at(g.cy, 0) }, .{ ax orelse ay orelse 0, ay orelse ax orelse 0 }, 0, 2 * std.math.pi));
+            return true;
+        }
+        if (mem.eql(u8, name, "rect") or mem.eql(u8, name, "path")) {
+            const text = svg_clip.geometryText(room, name, g, s, .{ 0, 0 }) orelse return false;
+            into.* = .{ .data = .{ .text = text, .closed = name.len == "rect".len or isClosed(text) } };
+            return true;
+        }
+    };
     if (mem.eql(u8, name, "path")) {
         const d = tree.attributeValue(n, "d") orelse return false;
         into.* = .{ .data = .{ .text = d, .closed = isClosed(d) } };

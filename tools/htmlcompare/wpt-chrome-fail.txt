@@ -2725,6 +2725,13 @@ mathml/relations/html5-tree/link-color-001.html
 quirks/line-height-preserved-segment-break.html
 quirks/percentage-height-quirk-min-height-002.html
 quirks/text-decoration-doesnt-propagate-into-tables/quirks.html
+svg/path/bearing/absolute.svg
+svg/path/bearing/relative.svg
+svg/path/bearing/zero.svg
+svg/path/distance/path-length-css-overrides-presentation-attribute.tentative.svg
+svg/path/distance/path-length-css-property.tentative.svg
+svg/path/distance/path-length-css-zero.tentative.svg
+svg/path/distance/path-length-css-zoom.tentative.svg
 webvtt/rendering/cues-with-video/processing-model/align_center_wrapped.html
 webvtt/rendering/cues-with-video/processing-model/align_end.html
 webvtt/rendering/cues-with-video/processing-model/align_end_wrapped.html

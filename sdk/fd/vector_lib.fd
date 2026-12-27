@@ -85,4 +85,8 @@ u32 PathVertices(*const vector.Path path, ?[*]vector.Vertex vertices, u32 room)
 /// rather than clear: CSS's backdrop-filter, the layer filtered and put
 /// down again. Since 1.6.
 i32 PushBackdropLayer(*vector.Canvas canvas, f32 opacity, u32 mode)
+/// Every point of the path moved through the matrix, in place: a path
+/// built in one space laid in another - a stroke as wide on the screen
+/// as it says, a clip of several transformed shapes. Since 1.11.
+void TransformPath(*vector.Path path, *const vector.Matrix matrix)
 ##end

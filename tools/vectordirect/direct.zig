@@ -102,6 +102,9 @@ pub fn Direct(comptime memory: module.Memory) type {
             angle.* = place.angle;
             return true;
         }
+        pub fn TransformPath(_: *@This(), path: *vector.Path, matrix: *const vector.Matrix) void {
+            pathOf(path).transform(matrix.*);
+        }
         pub fn PathVertices(_: *@This(), path: *const vector.Path, vertices: ?[*]vector.Vertex, room: u32) u32 {
             var no_room: [0]vector.Vertex = .{};
             const out: []vector.Vertex = if (vertices) |all| all[0..room] else &no_room;

@@ -485,7 +485,15 @@ pub fn columnLines(p: *Painter, block: *const Box, ls: *const box_mod.Lines, x: 
         }
         const faded = only == null and line_index == 0 and frags.len > 0 and frags[0].first_line and block.line != null and
             try p.openFaded(block, block.line.?, cx, cy);
-        for (frags, ln.first..) |g, index| {
+        // In the order its fragments stand from its line-left end
+        // where some of it is read from right to left, as `lines`
+        // paints one across (Blink paints a line in visual order).
+        var order: [most_in_order]u16 = undefined;
+        const in_order = columnOrder(frags, high, up, &order);
+        for (0..frags.len) |k| {
+            const at_k: usize = if (in_order) |o| o[k] else k;
+            const g = frags[at_k];
+            const index = ln.first + at_k;
             const own = if (owners) |o| o[g.item] else no_owner;
             if (own != want and p.coverage == null) continue;
             const item = ls.items[g.item];
@@ -1032,7 +1040,9 @@ pub fn lines(p: *Painter, block: *const Box, x: i32, y: i32, only: ?u32) Error!v
     if (block.marks.len > 0 or block.node == null) {
         if (math_paint.hidesText(block)) return;
     }
-    if (ls.frame.vertical()) return p.columnLines(block, ls, x, y, only);
+    // Apart: its own order of a line's fragments inlined here would
+    // grow this frame near 4 KB.
+    if (ls.frame.vertical()) return @call(.never_inline, columnLines, .{ p, block, ls, x, y, only });
     const cx = x +| block.border[left] +| block.padding[left];
     const cy = y +| block.border[top] +| block.padding[top];
     const was_block = p.line_block;
@@ -1828,6 +1838,31 @@ pub fn visualOrder(frags: []const box_mod.Fragment, order: *[most_in_order]u16) 
         }
     };
     std.sort.insertion(u16, indices, Context{ .frags = frags }, Context.less);
+    return indices;
+}
+
+/// `visualOrder` for a line set down a column (`columnLines`): its
+/// fragments by where they stand from its line-left end - the
+/// column's top, its bottom read up -, those at the same place in
+/// the order they come. Null for a line with nothing read from right
+/// to left - of no odd level: a ruby's base, of a level of its own,
+/// stays after its annotation - and one of more than `most_in_order`.
+pub fn columnOrder(frags: []const box_mod.Fragment, high: i32, up: bool, order: *[most_in_order]u16) ?[]const u16 {
+    if (frags.len > most_in_order) return null;
+    for (frags) |f| {
+        if (f.level & 1 != 0) break;
+    } else return null;
+    const indices = order[0..frags.len];
+    for (indices, 0..) |*i, at| i.* = @intCast(at);
+    const Context = struct {
+        frags: []const box_mod.Fragment,
+        high: i32,
+        up: bool,
+        fn less(ctx: @This(), a: u16, b: u16) bool {
+            return alongOf(ctx.frags[a], ctx.high, ctx.up) < alongOf(ctx.frags[b], ctx.high, ctx.up);
+        }
+    };
+    std.sort.insertion(u16, indices, Context{ .frags = frags, .high = high, .up = up }, Context.less);
     return indices;
 }
 

@@ -163,14 +163,7 @@ fn Ops(comptime T: type) type {
                     if (comptime isIndividual(T)) return mixIndividual(T, out, x, y, p);
                     if (comptime isGapList(T)) return mixGapList(T, b, out, x, y, p);
                     if (T == css.ShapeOutside and x.kind == .path and y.kind == .path) return mixPath(b, out, x, y, p);
-                    if (T == css.ShapeOutside and x.kind == y.kind and !givenAlike(x, y)) {
-                        var xs = x.*;
-                        var ys = y.*;
-                        makeGivenAlike(&xs, &ys);
-                        const mixed = try Ops(T).mix(b, out, &xs, &ys, p);
-                        if (!mixed) out.* = if (p < 0.5) x.* else y.*;
-                        return mixed;
-                    }
+                    if (T == css.ShapeOutside and x.kind == y.kind and !givenAlike(x, y)) return mixGivenAlike(b, out, x, y, p);
                     if (@hasField(T, "kind") and x.kind != y.kind) {
                         out.* = if (p < 0.5) x.* else y.*;
                         return false;
@@ -181,7 +174,9 @@ fn Ops(comptime T: type) type {
                     inline for (comptime planOf(T)) |e| {
                         if (e.list) |l| {
                             var count: u32 = 0;
-                            all_smooth = try mixList(@typeInfo(@FieldType(T, l)).optional.child, b, &count, &@field(result, l), @field(x.*, e.name) * e.per, @field(x.*, l), @field(y.*, e.name) * e.per, @field(y.*, l), p) and all_smooth;
+                            // Apart: a list's room inlined here grows
+                            // a shape's frame past 4 KB.
+                            all_smooth = try @call(.never_inline, mixList, .{ @typeInfo(@FieldType(T, l)).optional.child, b, &count, &@field(result, l), @field(x.*, e.name) * e.per, @field(x.*, l), @field(y.*, e.name) * e.per, @field(y.*, l), p }) and all_smooth;
                             @field(result, e.name) = count / e.per;
                         } else {
                             all_smooth = try Ops(@FieldType(T, e.name)).mix(b, &@field(result, e.name), &@field(x.*, e.name), &@field(y.*, e.name), p) and all_smooth;
@@ -477,6 +472,123 @@ const PathReader = struct {
     }
 };
 
+/// Path data `text` written again with absolute commands, as Blink
+/// writes `d`'s computed value (css.library 1.49): each command's
+/// letter in upper case, a moveto's further pairs a lineto's, a
+/// relative point moved by the current one - a closepath's the
+/// subpath's start -, its numbers each after a space (`M 10 5 H 50`
+/// for `m 10 5 h 40`); up to the first error.
+pub fn absolutePath(w: *std.Io.Writer, text: []const u8) std.Io.Writer.Error!void {
+    var r = PathReader{ .text = text };
+    var failed = false;
+    var current = [2]f64{ 0, 0 };
+    var start = current;
+    var first = true;
+    while (r.next(&failed)) |c| {
+        const relative = std.ascii.isLower(c.letter);
+        const letter = std.ascii.toUpper(c.letter);
+        var n = c.numbers;
+        const from = current;
+        switch (letter) {
+            'Z' => current = start,
+            'H' => {
+                if (relative) n[0] += from[0];
+                current[0] = n[0];
+            },
+            'V' => {
+                if (relative) n[0] += from[1];
+                current[1] = n[0];
+            },
+            'A' => {
+                if (relative) {
+                    n[5] += from[0];
+                    n[6] += from[1];
+                }
+                current = .{ n[5], n[6] };
+            },
+            else => {
+                var i: usize = 0;
+                while (i < c.count) : (i += 2) if (relative) {
+                    n[i] += from[0];
+                    n[i + 1] += from[1];
+                };
+                current = .{ n[c.count - 2], n[c.count - 1] };
+            },
+        }
+        if (letter == 'M') start = current;
+        if (!first) try w.writeByte(' ');
+        first = false;
+        try w.writeByte(letter);
+        for (n[0..c.count]) |v| try w.print(" {d}", .{@as(f32, @floatCast(v))});
+    }
+}
+
+/// The most bytes `absolutePath` writes for `length` bytes of path
+/// data: a number of one byte at most a command letter, a space and
+/// a float's longest form.
+pub fn absoluteRoom(length: usize) usize {
+    return length * 52 + 16;
+}
+
+/// Whether two computed `d`s (absolute, `absolutePath`) mix: their
+/// commands of one letter each, as Blink's `SVGPathBlender` blends
+/// them (1.49).
+fn pathDataMixes(x: ?[*:0]const u8, y: ?[*:0]const u8) bool {
+    const xt = x orelse return y == null;
+    const yt = y orelse return false;
+    return pathTextsMix(std.mem.span(xt), std.mem.span(yt));
+}
+
+fn pathTextsMix(xt: []const u8, yt: []const u8) bool {
+    var a = PathReader{ .text = xt };
+    var c = PathReader{ .text = yt };
+    var failed = false;
+    while (true) {
+        const one = a.next(&failed);
+        const two = c.next(&failed);
+        if (failed) return false;
+        if (one == null or two == null) return one == null and two == null;
+        if (one.?.letter != two.?.letter) return false;
+    }
+}
+
+/// Two computed `d`s mixed number by number where they pair up
+/// (`pathDataMixes`), an arc's flags flipped half way, as Chrome 159
+/// mixes them (1.49; wpt's d-interpolation-single.svg has them set
+/// where either is, which Chrome fails); `none` and two that do not
+/// pair flip half way.
+fn mixPathData(b: *Builder, out: *?[*:0]const u8, x: ?[*:0]const u8, y: ?[*:0]const u8, p: f64) Error!bool {
+    if (x == null or y == null or !pathDataMixes(x, y)) {
+        out.* = if (p < 0.5) x else y;
+        return x == null and y == null;
+    }
+    out.* = try mixPathText(b, std.mem.span(x.?), std.mem.span(y.?), p);
+    return true;
+}
+
+/// Two path texts whose commands pair up mixed number by number, kept
+/// in the cascade's memory, an arc's flags flipped half way.
+fn mixPathText(b: *Builder, xt: []const u8, yt: []const u8, p: f64) Error![*:0]const u8 {
+    // A number written takes at most 32 characters.
+    const room = b.context.memory.alloc(u8, (xt.len + yt.len) * 34 + 16) orelse return error.OutOfMemory;
+    defer b.context.memory.free(u8, room);
+    var w: std.Io.Writer = .fixed(room);
+    var a = PathReader{ .text = xt };
+    var c = PathReader{ .text = yt };
+    var failed = false;
+    while (a.next(&failed)) |one| {
+        const two = c.next(&failed).?;
+        w.writeByte(if (one.letter == 'z') 'Z' else one.letter) catch unreachable;
+        for (0..one.count) |i| {
+            const flag = (one.letter == 'a' or one.letter == 'A') and (i == 3 or i == 4);
+            const v: f32 = if (flag) @floatCast(if (p < 0.5) one.numbers[i] else two.numbers[i]) else @floatCast(lerp(one.numbers[i], two.numbers[i], p));
+            w.print(" {d}", .{v}) catch unreachable;
+        }
+        w.writeByte(' ') catch unreachable;
+    }
+    return computed.keep(b, std.mem.trimEnd(u8, w.buffered(), " "));
+}
+
 /// Whether two `path()`s mix (`mixPath`): of one fill rule, their
 /// commands of one letter each.
 /// Whether two basic shapes of a kind both name, or both leave out,
@@ -505,18 +617,21 @@ fn makeGivenAlike(x: *css.ShapeOutside, y: *css.ShapeOutside) void {
     }
 }
 
+/// Two basic shapes of a kind mixed where one names what the other
+/// leaves out (`makeGivenAlike`); apart from `mix`, whose frame its two
+/// copies would grow past 4 KB.
+noinline fn mixGivenAlike(b: *Builder, out: *css.ShapeOutside, x: *const css.ShapeOutside, y: *const css.ShapeOutside, p: f64) Error!bool {
+    var xs = x.*;
+    var ys = y.*;
+    makeGivenAlike(&xs, &ys);
+    const mixed = try Ops(css.ShapeOutside).mix(b, out, &xs, &ys, p);
+    if (!mixed) out.* = if (p < 0.5) x.* else y.*;
+    return mixed;
+}
+
 fn pathsMix(x: *const css.ShapeOutside, y: *const css.ShapeOutside) bool {
     if (x.fill_rule != y.fill_rule) return false;
-    var a = PathReader{ .text = std.mem.span(x.path orelse return false) };
-    var c = PathReader{ .text = std.mem.span(y.path orelse return false) };
-    var failed = false;
-    while (true) {
-        const one = a.next(&failed);
-        const two = c.next(&failed);
-        if (failed) return false;
-        if (one == null or two == null) return one == null and two == null;
-        if (one.?.letter != two.?.letter) return false;
-    }
+    return pathTextsMix(std.mem.span(x.path orelse return false), std.mem.span(y.path orelse return false));
 }
 
 /// Two `path()`s mixed number by number where their commands pair up
@@ -528,27 +643,8 @@ fn mixPath(b: *Builder, out: *css.ShapeOutside, x: *const css.ShapeOutside, y: *
         out.* = if (p < 0.5) x.* else y.*;
         return false;
     }
-    const xt = std.mem.span(x.path.?);
-    const yt = std.mem.span(y.path.?);
-    // A number written takes at most 32 characters.
-    const room = b.context.memory.alloc(u8, (xt.len + yt.len) * 34 + 16) orelse return error.OutOfMemory;
-    defer b.context.memory.free(u8, room);
-    var w: std.Io.Writer = .fixed(room);
-    var a = PathReader{ .text = xt };
-    var c = PathReader{ .text = yt };
-    var failed = false;
-    while (a.next(&failed)) |one| {
-        const two = c.next(&failed).?;
-        w.writeByte(if (one.letter == 'z') 'Z' else one.letter) catch unreachable;
-        for (0..one.count) |i| {
-            const flag = (one.letter == 'a' or one.letter == 'A') and (i == 3 or i == 4);
-            const v: f32 = if (flag) @floatCast(if (p < 0.5) one.numbers[i] else two.numbers[i]) else @floatCast(lerp(one.numbers[i], two.numbers[i], p));
-            w.print(" {d}", .{v}) catch unreachable;
-        }
-        w.writeByte(' ') catch unreachable;
-    }
     var result = x.*;
-    result.path = try computed.keep(b, std.mem.trimEnd(u8, w.buffered(), " "));
+    result.path = try mixPathText(b, std.mem.span(x.path.?), std.mem.span(y.path.?), p);
     out.* = result;
     return true;
 }
@@ -558,9 +654,11 @@ fn mixPath(b: *Builder, out: *css.ShapeOutside, x: *const css.ShapeOutside, y: *
 fn keepList(comptime Item: type, b: *Builder, n: u32, items: *?[*]const Item) Error!void {
     const list = items.* orelse return;
     if (n == 0) return;
-    // A long list in the cascade's memory, until it is reset.
-    var room: [most_items]Item = undefined;
-    const buffer = if (n <= most_items) room[0..n] else b.context.memory.alloc(Item, n) orelse return error.OutOfMemory;
+    // As many on the stack as 2 KB holds (the caller's is 32 KB), a
+    // longer list in the cascade's memory while it is copied.
+    var room: [@max(1, @min(most_items, 2048 / @max(1, @sizeOf(Item))))]Item = undefined;
+    const buffer = if (n <= room.len) room[0..n] else b.context.memory.alloc(Item, n) orelse return error.OutOfMemory;
+    defer if (n > room.len) b.context.memory.free(Item, buffer);
     @memcpy(buffer, list[0..n]);
     for (buffer) |*item| try Ops(Item).keepDeep(b, item);
     items.* = try computed.keepSlice(b, Item, buffer);
@@ -886,6 +984,8 @@ fn smoothIn(comptime G: type, xg: *const G, yg: *const G, offset: usize, size: u
                 // `display` and `content-visibility` flip.
                 if (F == css.Visibility) {
                     // Mixed.
+                } else if (comptime G == css.Shape and std.mem.eql(u8, e.name, "d")) {
+                    if (!pathDataMixes(xg.d, yg.d)) return false;
                 } else if (F == css.ContentVisibility or F == css.Display) {
                     if (!Ops(F).equal(&@field(xg.*, e.name), &@field(yg.*, e.name))) return false;
                 } else if (!Ops(F).mixes(&@field(xg.*, e.name), &@field(yg.*, e.name))) return false;
@@ -989,7 +1089,20 @@ fn mixIn(comptime G: type, b: *Builder, out: *G, xg: *const G, yg: *const G, off
                 smooth_all = try mixList(@typeInfo(@FieldType(G, l)).optional.child, b, &@field(out.*, e.name), &@field(out.*, l), @field(xg.*, e.name), @field(xg.*, l), @field(yg.*, e.name), @field(yg.*, l), p) and smooth_all;
                 if (foreign) try keepList(@typeInfo(@typeInfo(@FieldType(G, l)).optional.child).pointer.child, b, @field(out.*, e.name), &@field(out.*, l));
             } else {
-                smooth_all = try mixField(F, b, &@field(out.*, e.name), &@field(xg.*, e.name), &@field(yg.*, e.name), p) and smooth_all;
+                // `d` command by command (1.49).
+                if (comptime G == css.Shape and std.mem.eql(u8, e.name, "d")) {
+                    smooth_all = try mixPathData(b, &out.d, xg.d, yg.d, p) and smooth_all;
+                } else if (comptime G == css.Shape and (std.mem.eql(u8, e.name, "rx") or std.mem.eql(u8, e.name, "ry"))) {
+                    // `auto` and a length flipped half way, as Chrome 159
+                    // mixes them (1.49).
+                    const auto_name = e.name ++ "_auto";
+                    if (@field(xg.*, auto_name) != @field(yg.*, auto_name)) {
+                        const from = if (p < 0.5) xg else yg;
+                        @field(out.*, e.name) = @field(from.*, e.name);
+                        @field(out.*, auto_name) = @field(from.*, auto_name);
+                        smooth_all = false;
+                    } else smooth_all = try mixField(F, b, &@field(out.*, e.name), &@field(xg.*, e.name), &@field(yg.*, e.name), p) and smooth_all;
+                } else smooth_all = try mixField(F, b, &@field(out.*, e.name), &@field(xg.*, e.name), &@field(yg.*, e.name), p) and smooth_all;
                 if (comptime snapsWidth(G, e.name)) snapWidth(b, &@field(out.*, e.name));
                 if (foreign) try Ops(F).keepDeep(b, &@field(out.*, e.name));
             }

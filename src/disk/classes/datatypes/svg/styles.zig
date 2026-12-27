@@ -73,6 +73,11 @@ pub const Media = struct {
     /// Each text content element drawn as its glyphs' cells in its fill
     /// (`PDTA_HitBoxes`, since 1.21); not handed to a picture it shows.
     hit_boxes: bool = false,
+    /// The id the address the file was read from names after its `#`
+    /// (`DTA_SourceAddress`'s fragment, since 1.28): its element matches
+    /// `:target`, those it is in `:target-within`, as Chrome 159 styles
+    /// a picture `x.svg#id`; empty for none.
+    target: []const u8 = "",
 };
 
 /// The most entries the instances of `use`s take, all of them.
@@ -211,6 +216,7 @@ pub fn build(cb: anytype, ext: anytype, doc: *const Document, scratch: *Scratch,
     readSheets(&t, cb, ext, doc, scratch);
 
     var walker = Walker(@TypeOf(cb)){ .cb = cb, .cascade = cascade, .doc = doc, .scratch = scratch };
+    if (media.target.len > 0) walker.target = doc.byId(media.target) orelse none;
     walker.limit = @intCast(doc.nodes.len + max_instance_entries);
     const total = walker.run(.count);
     walker.limit = total;
@@ -345,6 +351,9 @@ fn Walker(comptime CB: type) type {
         depth: u32 = 0,
         /// Shadow trees open.
         shadows: u32 = 0,
+        /// The element the file's address names (`Media.target`); none
+        /// for none.
+        target: u32 = none,
 
         /// The document walked as `mode` says; the entries there are.
         fn run(w: *W, mode: Mode) u32 {
@@ -482,7 +491,7 @@ fn Walker(comptime CB: type) type {
                     }
                 },
                 .style => element.style = w.cb.ParseDeclarations(a.value.ptr, a.value.len),
-                else => if (hintOf(a.name, a.value)) |hint| {
+                else => if (hintOf(a.name, a.value) orelse geometryHint(tag, a.name, a.value)) |hint| {
                     if (hint_count < max_hints) {
                         s.hints[hint_count] = hint;
                         hint_count += 1;
@@ -506,6 +515,16 @@ fn Walker(comptime CB: type) type {
             if (attribute_count != 0) {
                 element.attributes = &s.attributes;
                 element.attribute_count = attribute_count;
+            }
+            if (w.target != none) {
+                element.state.target = node == w.target;
+                var up = w.target;
+                while (up != none and up < doc.nodes.len) : (up = doc.nodes[up].parent) {
+                    if (up == node) {
+                        element.state.target_within = true;
+                        break;
+                    }
+                }
             }
             return element;
         }
@@ -600,6 +619,32 @@ fn hintOf(name: Name, value: []const u8) ?css.Hint {
     }
     const property = hint_names[@intFromEnum(name)] orelse return null;
     return .{ .name = property, .value = value.ptr, .length = value.len };
+}
+
+/// The hint an attribute of SVG 2's geometry properties gives (since
+/// 1.28), where its element `tag` is one it is a property of: `x` and
+/// `y` of a rect, an image, a foreignObject, an svg and a use, `cx` and
+/// `cy` of a circle and an ellipse, `r` of a circle, `rx` and `ry` of a
+/// rect and an ellipse, `d` of a path - as Chrome 159 maps them (a
+/// nested svg's then drawn by its attributes all the same, as Chrome
+/// draws it); null for the others, whose attributes are drawn as they
+/// are.
+fn geometryHint(tag: Tag, name: Name, value: []const u8) ?css.Hint {
+    if (!isGeometry(tag, name)) return null;
+    return .{ .name = @tagName(name), .value = value.ptr, .length = value.len };
+}
+
+/// Whether an attribute `name` of an element `tag` is a geometry
+/// property's (`geometryHint`): one drawn as the element's style has it.
+pub fn isGeometry(tag: Tag, name: Name) bool {
+    return switch (name) {
+        .x, .y => tag == .rect or tag == .image or tag == .foreignObject or tag == .svg or tag == .use,
+        .cx, .cy => tag == .circle or tag == .ellipse,
+        .r => tag == .circle,
+        .rx, .ry => tag == .rect or tag == .ellipse,
+        .d => tag == .path,
+        else => false,
+    };
 }
 
 // --- tests ---------------------------------------------------------------------

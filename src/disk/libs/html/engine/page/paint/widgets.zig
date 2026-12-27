@@ -10,6 +10,7 @@ const memory_mod = @import("../../memory.zig");
 const tree = @import("../../tree.zig");
 const seam = @import("../seam.zig");
 const box_mod = @import("../box.zig");
+const custom_bars = @import("../custom_bars.zig");
 const fx_mod = @import("../fx.zig");
 const fields = @import("../fields.zig");
 const media_mod = @import("../media.zig");
@@ -57,6 +58,12 @@ pub const BarParts = struct {
 /// `length` long and `thickness` thick, in 64ths, as it is scrolled now.
 pub fn barParts(box: *const Box, vertical: bool, length: i32, thickness: i32) BarParts {
     const u = seam.unit;
+    // Its parts' styles' where it has them (since 1.79): the thumb the
+    // whole bar across.
+    if (custom_bars.of(box)) |c| {
+        const q = custom_bars.partsOf(c, box, vertical, @divTrunc(length, u), @divTrunc(thickness, u));
+        return .{ .button = q.button, .track_at = q.track_at, .track = q.track, .thumb_at = q.thumb_at, .thumb = q.thumb, .across_at = 0, .across = q.across };
+    }
     // Blink's `Proportion`: a thin bar two thirds of one's size.
     const proportion: f32 = if (box.style.layout.scrollbar_width == .thin) 2.0 / 3.0 else 1.0;
     const long = @divTrunc(length, u);
@@ -275,6 +282,9 @@ pub fn drawBar(item: *const Item, bar_x: i32, bar_y: i32, context: anytype, comp
     const vertical = item.vertical;
     const long = @divTrunc(if (vertical) item.height else item.width, u);
     const thick = @divTrunc(if (vertical) item.width else item.height, u);
+    // Each of its parts as a box of its style where it has them (since
+    // 1.79).
+    if (custom_bars.of(box)) |c| return custom_bars.draw(c, box, vertical, long, thick, bar_x, bar_y, context, fill);
     const parts = barParts(box, vertical, if (vertical) item.height else item.width, if (vertical) item.width else item.height);
     const pressed: u32 = if (box.scroll) |s| s.pressed else 0;
     const button = @divTrunc(parts.button, u);
@@ -934,6 +944,11 @@ pub fn bars(p: *Painter, box: *const Box, x: i32, y: i32) Error!void {
     if (box.flags.hidden) return;
     if (s.bar_v > 0 or s.bar_h > 0) try p.barsOf(box, x, y);
     for (p.overlays.items()) |o| if (o.box == box) return;
+    // A `::-webkit-resizer` drawn for it in its corner (`barsOf`).
+    if (custom_bars.of(box)) |c| if (c.resizer != null) {
+        if (barPlaces(box).corner) |corner| try p.rect(box, x +| corner.x, y +| corner.y, corner.width, corner.height, custom_bars.cornerColour(c, true));
+        return;
+    };
     try p.grip(box, s, x, y);
 }
 
@@ -942,6 +957,15 @@ pub fn barsOf(p: *Painter, box: *const Box, x: i32, y: i32) Error!void {
     const track = colours.track;
     const thumb = colours.thumb;
     const places = barPlaces(box);
+    // Bars of their parts' styles (since 1.79): each drawn whole by its
+    // item (`drawBar`), the corner its `::-webkit-scrollbar-corner`'s,
+    // white without one.
+    if (custom_bars.of(box)) |c| {
+        if (places.v) |v| try p.add(.{ .kind = .thumb, .box = box, .x = x +| v.x, .y = y +| v.y, .width = v.width, .height = v.height, .colour = thumb, .vertical = true });
+        if (places.h) |h| try p.add(.{ .kind = .thumb, .box = box, .x = x +| h.x, .y = y +| h.y, .width = h.width, .height = h.height, .colour = thumb });
+        if (places.corner) |k| try p.rect(box, x +| k.x, y +| k.y, k.width, k.height, custom_bars.cornerColour(c, false));
+        return;
+    }
     if (places.v) |v| {
         try p.rect(box, x +| v.x, y +| v.y, v.width, v.height, track);
         try p.add(.{ .kind = .thumb, .box = box, .x = x +| v.x, .y = y +| v.y, .width = v.width, .height = v.height, .colour = thumb, .vertical = true });

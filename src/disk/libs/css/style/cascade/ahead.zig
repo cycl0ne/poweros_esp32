@@ -451,6 +451,10 @@ pub fn runJob(w: *Walk, job: Job, caller: bool) void {
     }
 }
 
+/// The `css.Pseudo` values `CSSA_Pseudos` may name: those below 32
+/// (the scroll bar's parts of 1.49 run past it).
+const ahead_mask: u32 = if (pseudo_count >= 32) ~@as(u32, 0) else (@as(u32, 1) << pseudo_count) - 1;
+
 /// What was styled for the element entered last kept as its answer,
 /// with those of its pseudo-elements `Ahead.pseudos` names that may
 /// be asked of it (`askable`). False where it is not kept.
@@ -458,7 +462,7 @@ pub fn keepAnswer(w: *Walk, n: u32, style: ?*const css.Style) bool {
     const a = &w.cascade.ahead;
     const level = &w.levels.items()[w.depth - 1];
     const values = w.arena.memory();
-    var named: u32 = 0;
+    var named: u64 = 0;
     for (w.pseudo_matched.items()) |found| named |= Answer.bit(found.pseudo);
     var got = Answer{ .style = style, .customs = level.customs, .unvisited = level.unvisited, .inheritable = level.inheritable, .named = named };
     if (level.firsts.len > 0) {
@@ -468,7 +472,7 @@ pub fn keepAnswer(w: *Walk, n: u32, style: ?*const css.Style) bool {
     }
     if (style) |own| {
         var list: ?*[pseudo_count]?*const css.Style = null;
-        var bits = a.pseudos & ((@as(u32, 1) << pseudo_count) - 1);
+        var bits = a.pseudos & ahead_mask;
         while (bits != 0) : (bits &= bits - 1) {
             const p: u8 = @intCast(@ctz(bits));
             const pseudo: css.Pseudo = @enumFromInt(p);
@@ -512,6 +516,9 @@ pub fn askable(pseudo: css.Pseudo, named: bool, own: *const css.Style, node: *co
         .file_selector_button => named and isHtml(node.kept, "input"),
         .details_content => named and isHtml(node.kept, "details"),
         .backdrop => named and (state.modal or state.popover_open or state.fullscreen),
+        // A scroll bar's parts (1.49) are asked with the part's states
+        // the caller sets, never ahead.
+        .webkit_scrollbar, .webkit_scrollbar_button, .webkit_scrollbar_track, .webkit_scrollbar_track_piece, .webkit_scrollbar_thumb, .webkit_scrollbar_corner, .webkit_resizer => false,
         else => named,
     };
 }
@@ -565,16 +572,16 @@ pub const Answer = struct {
     unvisited: ?*const css.Style = null,
     inheritable: ?*const css.Style = null,
     /// The pseudo-elements its rules name, by code (`1 << code`).
-    named: u32 = 0,
+    named: u64 = 0,
     /// Those whose `stylePseudo` is known, by code.
-    known: u32 = 0,
+    known: u64 = 0,
     /// Their styles, by `css.Pseudo`; null where none is not null.
     pseudos: ?*const [pseudo_count]?*const css.Style = null,
     /// The rules of its `::first-line` and `::first-letter`.
     firsts: []const Matched = &.{},
 
-    fn bit(code: u8) u32 {
-        return @as(u32, 1) << @intCast(code);
+    fn bit(code: u8) u64 {
+        return @as(u64, 1) << @intCast(code);
     }
 
     pub fn knows(a: *const Answer, code: u8) bool {

@@ -357,6 +357,15 @@ pub fn CreatePageTagList(hb: *HTMLBase, document: *html.Document, tags: ?[*]cons
         // Both pictures of a `-webkit-cross-fade()` blended where
         // css.library keeps them (since 1.75).
         .cross_fade = _page.crossFade(h),
+        // An inline svg's shapes by their geometry properties where
+        // css.library keeps them (since 1.79).
+        .svg_geometry = _page.svgGeometry(h),
+        // Bars drawn by their parts' styles (`::-webkit-scrollbar` ...)
+        // where css.library knows them (since 1.79).
+        .scrollbar_parts = _page.scrollbarParts(h),
+        // Filters as css.library lays them out, each address against
+        // its sheet's where it keeps it (since 1.79).
+        .filter_base = _page.filterBase(h),
     }) catch {
         undo(h);
         return null;

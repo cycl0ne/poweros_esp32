@@ -1368,6 +1368,7 @@ pub const Walk = struct {
     pub const stylePseudo = cascade_compute.stylePseudo;
     pub const pseudoMatched = cascade_compute.pseudoMatched;
     pub const scrollPseudoMatched = cascade_compute.scrollPseudoMatched;
+    pub const barPseudoMatched = cascade_compute.barPseudoMatched;
     pub const styleOver = cascade_compute.styleOver;
     pub const styleCue = cascade_compute.styleCue;
     pub const attachCueSheets = cascade_compute.attachCueSheets;
@@ -2036,6 +2037,7 @@ test {
     _ = @import("tests/review36a.zig");
     _ = @import("tests/calc_r38.zig");
     _ = @import("tests/object_view_box.zig");
+    _ = @import("tests/svg_geometry.zig");
     _ = @import("tests/review39a.zig");
     _ = @import("tests/base_select.zig");
     _ = @import("tests/review39b.zig");
@@ -2043,4 +2045,6 @@ test {
     _ = @import("tests/review40c.zig");
     _ = @import("tests/visited_r40.zig");
     _ = @import("tests/review40e.zig");
+    _ = @import("tests/scrollbar_parts.zig");
+    _ = @import("tests/review41a.zig");
 }

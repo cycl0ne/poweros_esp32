@@ -360,6 +360,10 @@ const Matcher = struct {
                     const want = m.context.pseudo orelse return false;
                     if (one.* != .pseudo_class) return false;
                     const state = e.pseudo_state;
+                    if (want.element.isScrollbar()) {
+                        if (!m.barHolds(&one.pseudo_class, state)) return false;
+                        continue;
+                    }
                     const holds = switch (one.pseudo_class.class) {
                         .target_current => state.target_current,
                         // The marker or button under the pointer, and
@@ -391,6 +395,42 @@ const Matcher = struct {
         if (!subject) return true;
         if ((m.context.slotted != null or m.context.part != null) != (reached != null)) return false;
         return pseudo_seen == (m.context.pseudo != null);
+    }
+
+    /// A pseudo-class after a scroll bar's part (1.49), of the part's
+    /// states the caller gives as the element's (`pseudo_state`): the
+    /// `bar_*` ones, `:hover`, `:active`, `:enabled` and `:disabled`, and
+    /// `:is()`, `:where()` and `:not()` of those. `:window-inactive`
+    /// never: the page's window is taken to have the focus.
+    fn barHolds(m: *const Matcher, pc: *const PseudoClassSelector, state: element_zig.State) bool {
+        return switch (pc.class) {
+            .horizontal => state.bar_horizontal,
+            .vertical => state.bar_vertical,
+            .decrement => state.bar_decrement,
+            .increment => state.bar_increment,
+            .start => state.bar_start,
+            .end => state.bar_end,
+            .double_button => state.bar_double_button,
+            .single_button => state.bar_single_button,
+            .no_button => state.bar_no_button,
+            .corner_present => state.bar_corner_present,
+            .hover => state.hover,
+            .active => state.active,
+            .enabled => state.enabled,
+            .disabled => state.disabled,
+            .is, .where, .not => {
+                const any = for (m.list.listOf(pc.list)) |*inner| {
+                    const compounds = m.list.compoundsOf(inner);
+                    if (compounds.len != 1) continue;
+                    const all = for (m.list.simplesOf(&compounds[0])) |*one| {
+                        if (one.* != .pseudo_class or !m.barHolds(&one.pseudo_class, state)) break false;
+                    } else true;
+                    if (all) break true;
+                } else false;
+                return if (pc.class == .not) !any else any;
+            },
+            else => false,
+        };
     }
 
     /// Whether `place` is the shadow host its tree's rules see (row 19):

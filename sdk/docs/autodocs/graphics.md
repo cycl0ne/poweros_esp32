@@ -6351,6 +6351,18 @@ that meet leave no pixel between them and cover none twice; copies a
 fraction of a pixel wide come to one pixel more or less than each
 other, as their edges fall.
 
+**Copies that meet are mixed across their seams** (since 0.71):
+under `RPTAG_Smooth`, along a side whose copies follow each other
+with no room between - a step no longer than a copy -, a copy made
+larger mixes the pixels at its edge with those of the picture's
+other edge, the next copy's, as a picture repeated is filtered (Skia's
+repeat tile mode, which Chrome draws a repeated background with);
+copies spaced along either side, a side along which one copy covers
+the place, one alone and copies made smaller keep each copy's own
+edge pixels, as `ScalePixelArray` does. Copies that meet both
+ways are mixed in 16ths of a pixel, the place cut down to them, as
+Chrome draws a background repeated both ways.
+
 This is what a page asks of a background's picture - repeated,
 spaced, rounded to fit - in one call rather than one a copy: a
 picture of a few pixels across a whole window is thousands of copies.

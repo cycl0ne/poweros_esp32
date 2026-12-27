@@ -39,6 +39,7 @@ const anchors = @import("anchors.zig");
 const columns_mod = @import("columns.zig");
 const animations_mod = @import("animations.zig");
 const counter_styles = @import("counter_styles.zig");
+const interpolate = @import("interpolate.zig");
 
 pub const Error = error{OutOfMemory};
 
@@ -1299,6 +1300,15 @@ const slot_table = [_]struct { []const u8, Slot }{
     .{ "alignment-baseline", field(.shape, "alignment_baseline", alignmentBaseline) },
     .{ "baseline-shift", fields(.shape, "baseline_shift", "baseline_shift_value", baselineShift) },
     .{ "vector-effect", keywordInto(.shape, "vector_effect") },
+    // SVG 2's geometry properties (1.49).
+    .{ "x", field(.shape, "x", lpInto(.shape, "x")) },
+    .{ "y", field(.shape, "y", lpInto(.shape, "y")) },
+    .{ "cx", field(.shape, "cx", lpInto(.shape, "cx")) },
+    .{ "cy", field(.shape, "cy", lpInto(.shape, "cy")) },
+    .{ "r", field(.shape, "r", lpInto(.shape, "r")) },
+    .{ "rx", fieldAnd(.shape, "rx", .shape, "rx_auto", radiusInto("rx")) },
+    .{ "ry", fieldAnd(.shape, "ry", .shape, "ry_auto", radiusInto("ry")) },
+    .{ "d", field(.shape, "d", pathDataInto) },
     // What is generated.
     .{ "content", fieldsAnd(.generated, "content", "content_alt", .effects, "content_image_count", "content_images", content) },
     .{ "counter-reset", fields(.generated, "reset_count", "counter_reset", countersInto("reset", 0)) },
@@ -2895,8 +2905,10 @@ pub fn fromFarEdge(b: *Builder, lp: css.LengthPercentage) Error!css.LengthPercen
 /// `background-size`: `cover`, `contain`, or a width and a height, the
 /// height `auto` where only the width is given.
 fn backgroundSizes(b: *Builder, s: Source) Error!void {
-    var list: [most_layers]css.BackgroundSize = undefined;
-    const n = try sizesOf(b, s, &list);
+    // In memory, not on the stack: the caller's 32 KB.
+    const list = b.context.memory.create([most_layers]css.BackgroundSize) orelse return error.OutOfMemory;
+    defer b.context.memory.destroy([most_layers]css.BackgroundSize, list);
+    const n = try sizesOf(b, s, list);
     b.background.size_count = @intCast(n);
     b.background.sizes = if (n == 0) null else try keepSlice(b, css.BackgroundSize, list[0..n]);
 }
@@ -3687,6 +3699,8 @@ pub fn filtersOf(b: *Builder, s: Source, list: *[32]css.Filter) Error!usize {
         if (n == list.len) break;
         if (m.role == .leaf and m.node.kind == .basic and m.node.basic == .url) {
             list[n] = .{ .kind = .url, .url = try keep(b, grammar.urlText(s.values, m.start)) };
+            // Read against its sheet's address (since 1.49), as an image's.
+            if (s.address) |a| list[n].base = try keep(b, a);
             n += 1;
             continue;
         }
@@ -3739,6 +3753,35 @@ fn baselineShift(b: *Builder, s: Source) Error!void {
     }
     b.shape.baseline_shift = .length;
     b.shape.baseline_shift_value = try lengthPercentage(b, s, m);
+}
+
+/// `rx` and `ry` (1.49): `auto`, or a length-percentage, a calculation
+/// clamped at 0 as its grammar's range has it.
+fn radiusInto(comptime name: []const u8) Handler {
+    return struct {
+        fn f(b: *Builder, s: Source) Error!void {
+            const m = s.matches[0];
+            const is_auto = m.node.kind == .keyword;
+            @field(b.shape, name ++ "_auto") = is_auto;
+            @field(b.shape, name) = if (is_auto) .{} else try lengthPercentage(b, s, m);
+        }
+    }.f;
+}
+
+/// `d` (1.49): `path()`'s data with absolute commands, as Chrome 159
+/// computes it (`M 10 5 H 50` for `m 10 5 h 40`), null for `none` and
+/// for empty data.
+fn pathDataInto(b: *Builder, s: Source) Error!void {
+    b.shape.d = null;
+    for (s.matches) |m| if (m.role == .leaf and m.node.kind == .basic and m.node.basic == .string) {
+        const given = s.values.string(token(s, m).value);
+        const room = b.context.memory.alloc(u8, interpolate.absoluteRoom(given.len)) orelse return error.OutOfMemory;
+        defer b.context.memory.free(u8, room);
+        var w: std.Io.Writer = .fixed(room);
+        interpolate.absolutePath(&w, given) catch unreachable;
+        if (w.buffered().len != 0) b.shape.d = try keep(b, w.buffered());
+        return;
+    };
 }
 
 fn content(b: *Builder, s: Source) Error!void {

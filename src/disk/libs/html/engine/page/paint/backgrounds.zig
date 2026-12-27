@@ -19,6 +19,7 @@ const shape_mod = @import("../shape.zig");
 const media_mod = @import("../media.zig");
 const svg_space = @import("../svg_space.zig");
 const svg_filter = @import("../svg_filter.zig");
+const css_lists = @import("../css_lists.zig");
 const inline_svg = @import("../inline_svg.zig");
 const imagemap = @import("../imagemap.zig");
 const Box = box_mod.Box;
@@ -844,13 +845,14 @@ pub fn openSvgGroup(p: *Painter, box: *const Box, g: box_mod.SvgGroup, x: i32, y
 /// stretched and turned as that space does them.
 pub fn svgFiltersOf(p: *Painter, store: *fx_mod.Store, svg: *const Box, g: box_mod.SvgGroup, ox: i32, oy: i32) Error![2]u32 {
     const st = g.style;
-    const list = (st.box.filters orelse return .{ 0, 0 })[0..st.box.filter_count];
+    // As the css.library that made it lays it out (since 1.79).
+    const list = css_lists.Filters.of(st.box.filters orelse return .{ 0, 0 }, st.box.filter_count, p.filter_base);
     const fo = g.foreign orelse return .{ 0, 0 };
     const f = fo.foreign orelse return .{ 0, 0 };
     const root = svg.node orelse return .{ 0, 0 };
     const fo_node = fo.node orelse return .{ 0, 0 };
     const content_size = [2]f32{ toPx(svg.contentWidth()), toPx(svg.contentHeight()) };
-    const user = svg_space.userSpace(root, f.chain, g.depth, fo_node, st, content_size, svg.zoom);
+    const user = svg_space.userSpace(root, f.chain, g.depth, fo_node, st, content_size, svg.zoom, f.geometry);
     const at = [2]f32{ toPx(ox), toPx(oy) };
     const matrix = vector.Matrix.translate(at[0], at[1]).then(user.matrix);
     // What of the region can show: the content box, where the svg
@@ -863,10 +865,11 @@ pub fn svgFiltersOf(p: *Painter, store: *fx_mod.Store, svg: *const Box, g: box_m
     // What the next `<filter>` of the list reads is tainted - made from
     // `currentcolor` - as Chrome has it (since 1.74).
     var tainted = false;
-    for (list) |one| {
+    for (0..list.len) |i| {
+        const one = list.at(i);
         if (one.kind == .drop_shadow and (one.colour.current or one.colour.via_current)) tainted = true;
         if (one.kind == .url) {
-            const filter = svg_filter.filterNamed(p.svg_ids, top_node, one.url) orelse {
+            const filter = svg_filter.filterNamedAt(p.svg_ids, top_node, one.url, one.base) orelse {
                 store.filters.len = start;
                 return .{ 0, 0 };
             };
@@ -933,7 +936,7 @@ pub noinline fn foreignViewBox(box: *const Box) ?Area {
     const root = f.svg.node orelse return null;
     const node = box.node orelse return null;
     const size = [2]f32{ toPx(f.svg.contentWidth()), toPx(f.svg.contentHeight()) };
-    const user = svg_space.userSpace(root, f.chain, f.chain.len, node, box.style, size, f.svg.zoom);
+    const user = svg_space.userSpace(root, f.chain, f.chain.len, node, box.style, size, f.svg.zoom, f.geometry);
     const own = user.box orelse return null;
     return .{ .x = unitsOf(-own[0]), .y = unitsOf(-own[1]), .width = unitsOf(user.viewport[0]), .height = unitsOf(user.viewport[1]) };
 }
@@ -1155,6 +1158,7 @@ pub fn pictureIn(p: *Painter, box: *const Box, shown: *const pictures_mod.Pictur
     const beyond = px < cx or py < cy or px +| size[0] > cx +| w or py +| size[1] > cy +| h;
     // Cut off where it reaches past what `overflow` lets it.
     var clipped = false;
+    var cut: ?Area = null;
     if (beyond and (o[0] != .visible or o[1] != .visible)) {
         var from = Area{ .x = cx, .y = cy, .width = w, .height = h };
         if (o[0] == .clip and o[1] == .clip) {
@@ -1177,7 +1181,12 @@ pub fn pictureIn(p: *Painter, box: *const Box, shown: *const pictures_mod.Pictur
         }
         try p.pushClip(box, from);
         clipped = true;
+        cut = from;
     }
+    // Where it is cut off, what shows of it alone drawn, as Blink's
+    // `ImagePainter` draws the part of a picture within its content
+    // box: nothing past it mixed in at its edges (since 1.79).
+    const shows: ?Shown = if (cut) |c| shownOf(snappedArea(.{ .x = px, .y = py, .width = size[0], .height = size[1] }), c) else null;
     // Within its rounded corners, where it is cut off at all.
     var rounded = false;
     if (try p.roundedClip(box, x, y, .content_box)) |link| {
@@ -1194,9 +1203,33 @@ pub fn pictureIn(p: *Painter, box: *const Box, shown: *const pictures_mod.Pictur
         .picture = if (shown.film) shown.handle else if (p.pictures) |pictures| pictures.in(shown, size[0], size[1]) else shown.handle,
         .smooth = smoothOf(st),
         .turn = shown.turnAs(as_file),
+        .source = if (shows) |s| s.source else .{ 0, 0, 1, 1 },
+        .tile = if (shows) |s| s.tile else .{},
     });
     if (rounded) try p.add(.{ .kind = .ungroup, .box = box, .x = 0, .y = 0 });
     if (clipped) try p.popClip(box);
+}
+
+/// What shows of a picture drawn onto `whole` within `within`: that
+/// part as shares of it (`Item.source`), and where it is (its `tile`).
+pub const Shown = struct { source: [4]f32, tile: paint.Tile };
+
+/// What shows of a picture drawn onto `whole` within `within`; null
+/// where all of it or none of it does.
+pub fn shownOf(whole: Area, within: Area) ?Shown {
+    if (whole.width <= 0 or whole.height <= 0) return null;
+    const x0 = @max(whole.x, within.x);
+    const y0 = @max(whole.y, within.y);
+    const x1 = @min(whole.x +| whole.width, within.x +| within.width);
+    const y1 = @min(whole.y +| whole.height, within.y +| within.height);
+    if (x1 <= x0 or y1 <= y0) return null;
+    if (x0 == whole.x and y0 == whole.y and x1 == whole.x +| whole.width and y1 == whole.y +| whole.height) return null;
+    const w: f32 = @floatFromInt(whole.width);
+    const h: f32 = @floatFromInt(whole.height);
+    return .{
+        .source = .{ @as(f32, @floatFromInt(x0 - whole.x)) / w, @as(f32, @floatFromInt(y0 - whole.y)) / h, @as(f32, @floatFromInt(x1 - whole.x)) / w, @as(f32, @floatFromInt(y1 - whole.y)) / h },
+        .tile = .{ .x = x0, .y = y0, .width = x1 - x0, .height = y1 - y0 },
+    };
 }
 
 /// Whether a picture is mixed as it is scaled, or each pixel kept whole

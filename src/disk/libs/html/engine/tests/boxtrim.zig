@@ -231,7 +231,10 @@ test "clip-path: path() (1.73): its data clipped to from the border box's corner
     const texts = laid.page.fx.texts.items();
     try testing.expectEqualStrings("M 10 10 L 90 10 L 90 60 Z", std.mem.trim(u8, texts[seen[2].text[0]..][0..seen[2].text[1]], " "));
     try testing.expect(!seen[2].evenodd);
-    try testing.expectEqualStrings("M10,10h80v80h-80z", texts[seen[3].text[0]..][0..seen[3].text[1]]);
+    // Its `d` as the style holds it where css.library knows geometry
+    // (1.79, a geometry property), as written before.
+    const d = texts[seen[3].text[0]..][0..seen[3].text[1]];
+    try testing.expect(std.mem.eql(u8, d, "M 10 10 H 90 V 90 H 10 Z") or std.mem.eql(u8, d, "M10,10h80v80h-80z"));
     try testing.expect(seen[3].evenodd);
     try testing.expectEqualStrings("M 0 0 L 100 0 L 0 100 Z", texts[seen[0].text[0]..][0..seen[0].text[1]]);
     try testing.expectApproxEqAbs(@as(f32, 0), seen[0].cx, 0.01);

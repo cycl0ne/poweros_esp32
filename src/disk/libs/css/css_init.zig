@@ -491,8 +491,31 @@ pub const LIBRARY_VERSION = 1;
 /// the visited pass shares styles and matches once per element. A
 /// compound beside an ancestor is no longer hashed with the ancestors,
 /// so .q + div .t matches.
-pub const LIBRARY_REVISION = 48;
-const BUILD_DATE = "26.12.2026";
+/// 49: SVG 2's geometry properties x, y, cx, cy, r, rx, ry (auto too)
+/// and d (path() or none) in css.Shape (rx_auto, ry_auto), not
+/// inherited, the elements' attributes their presentation hints (an
+/// attribute's d up to its first error, a negative radius its initial
+/// value); percentages kept for the SVG viewport; d computed absolute;
+/// interpolated, d's arc flags and rx/ry between auto and a length
+/// flipping half way, as Chrome 159. The scroll bar's parts as Chrome
+/// 159 styles them: ::-webkit-scrollbar, -button, -track,
+/// -track-piece, -thumb, -corner and ::-webkit-resizer
+/// (CSSPE_WEBKIT_SCROLLBAR .. CSSPE_WEBKIT_RESIZER, 26-32, past
+/// CSSA_Pseudos' mask) through StylePseudo, each matched with the
+/// states the caller sets in ElementState (bar_horizontal ..
+/// bar_corner_present) for :horizontal .. :corner-present, with hover,
+/// active, enabled and disabled, the selector before the
+/// pseudo-element matching the element's own states; only :hover,
+/// :active, :enabled, :disabled, :not() and :is() allowed after a
+/// part, an invalid item of :is()/:where() there dropped; null for a
+/// part no page or user rule names, and for every part of an element
+/// whose scrollbar-width or scrollbar-color is not auto. Filter.base
+/// and Box.clip_path_base: the sheet's address that their url() is
+/// read against. The background-size and mask-size lists, the copy of
+/// long lists and the mixing of basic shapes no longer take more than
+/// 4 KB of the caller's stack.
+pub const LIBRARY_REVISION = 49;
+const BUILD_DATE = "27.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++

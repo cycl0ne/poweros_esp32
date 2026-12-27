@@ -48,6 +48,7 @@ pub const LVO = struct {
     pub const PathPointAt = libraries.lvo(33);
     pub const PathVertices = libraries.lvo(34);
     pub const PushBackdropLayer = libraries.lvo(35);
+    pub const TransformPath = libraries.lvo(36);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -85,6 +86,7 @@ pub const Fn = struct {
     pub const PathPointAt = *const fn (*VectorBase, *const vector.Path, ?*const vector.Matrix, f32, *vector.Point, *f32) callconv(.c) bool;
     pub const PathVertices = *const fn (*VectorBase, *const vector.Path, ?[*]vector.Vertex, u32) callconv(.c) u32;
     pub const PushBackdropLayer = *const fn (*VectorBase, *vector.Canvas, f32, u32) callconv(.c) i32;
+    pub const TransformPath = *const fn (*VectorBase, *vector.Path, *const vector.Matrix) callconv(.c) void;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -265,5 +267,12 @@ pub const VectorBase = opaque {
     /// down again. Since 1.6.
     pub fn PushBackdropLayer(self: *VectorBase, canvas: *vector.Canvas, opacity: f32, mode: u32) i32 {
         return libraries.call(self, LVO.PushBackdropLayer, Fn.PushBackdropLayer, .{ canvas, opacity, mode });
+    }
+
+    /// Every point of the path moved through the matrix, in place: a path
+    /// built in one space laid in another - a stroke as wide on the screen
+    /// as it says, a clip of several transformed shapes. Since 1.11.
+    pub fn TransformPath(self: *VectorBase, path: *vector.Path, matrix: *const vector.Matrix) void {
+        return libraries.call(self, LVO.TransformPath, Fn.TransformPath, .{ path, matrix });
     }
 };

@@ -3,7 +3,7 @@
 //! html.library draws them, and compared.
 //!
 //! **A page** is read by the `html` module - html.library's own code -,
-//! XHTML (`.xht`, `.xhtml`) as XML; styled by the `css` module as
+//! XHTML (`.xht`, `.xhtml`) and SVG (`.svg`) as XML; styled by the `css` module as
 //! css.library styles it, with the standard's defaults and no look of
 //! the system's; laid out and painted for WPT's viewport of 800 by 600
 //! pixels; and its display list drawn as `DrawPage` draws it: every
@@ -105,7 +105,7 @@
 //! (one that waits for it, `reftest-wait`, or one a script changes), a
 //! page the server writes (`.sub.`), one for printing (`-print`), one
 //! for a person to look at (`-manual`), and one whose reference is not
-//! a page (an SVG, a picture). A reference that is a reftest itself is
+//! a page (a picture). An SVG document (`.svg`) is a page, read as XML. A reference that is a reftest itself is
 //! not followed further.
 //!
 //! **A check-layout test** is a page that loads WPT's check-layout-th.js
@@ -2517,10 +2517,14 @@ const Fonts = struct {
         // A glyph filled on a line - or standing upright, in a column
         // or on a line turned with its frame - is a font image's on the
         // machine, rendered by truetype.library with its heights on
-        // rows' edges (`render.Scale`): its points put there. One
-        // stroked, or turned with its line, is the outline as it is.
+        // rows' edges (`render.Scale`): its points put there. So is one
+        // turned a quarter with its line down a column, graphics
+        // turning the image's rows (`drawColumn`; Chrome 159 sets a
+        // sideways Ahem glyph's edges on whole pixels too). One stroked,
+        // or turned otherwise, is the outline as it is.
         const upright = m.b == 0 and m.c == 0;
-        const fit = if (how.stroke == null and upright)
+        const quarter = m.a == 0 and m.d == 0;
+        const fit = if (how.stroke == null and (upright or quarter))
             tt.render.scaleOf(font, truetype.TTSIZE_EM | @as(u32, @intCast(@max(how.face.em, 0))))
         else
             null;
@@ -4081,6 +4085,53 @@ const Raster = struct {
         return channel(sums[3]) << 24 | channel(sums[0] / sums[3]) << 16 | channel(sums[1] / sums[3]) << 8 | channel(sums[2] / sums[3]);
     }
 
+    /// As `sampleIn`, smooth, but along a side whose copies meet
+    /// (`wrap`) the pixels past one edge of `area` those of its other
+    /// edge, and the place cut down to 16ths where they meet both ways:
+    /// graphics' `TilePixelArray` since 0.71, as Chrome 159 filters a
+    /// repeated background.
+    fn sampleAround(picture: *const pictures.Picture, fx: f32, fy: f32, area: [4]i32, wrap: [2]bool) u32 {
+        const lo = [2]i32{ area[0], area[1] };
+        const hi = [2]i32{ area[2], area[3] };
+        const at = [2]f32{ fx - 0.5, fy - 0.5 };
+        var first: [2]i32 = undefined;
+        var second: [2]i32 = undefined;
+        var t: [2]f32 = undefined;
+        for (0..2) |i| {
+            const f = @floor(at[i]);
+            const n: i32 = @intFromFloat(f);
+            t[i] = at[i] - f;
+            if (wrap[i]) {
+                const size = hi[i] - lo[i];
+                first[i] = lo[i] + @mod(n - lo[i], size);
+                second[i] = lo[i] + @mod(n + 1 - lo[i], size);
+                if (wrap[0] and wrap[1]) t[i] = @floor(t[i] * 16) / 16;
+            } else {
+                first[i] = std.math.clamp(n, lo[i], hi[i] - 1);
+                second[i] = std.math.clamp(n + 1, lo[i], hi[i] - 1);
+            }
+        }
+        const corners = [4]u32{ pixelOf(picture, first[0], first[1]), pixelOf(picture, second[0], first[1]), pixelOf(picture, first[0], second[1]), pixelOf(picture, second[0], second[1]) };
+        const tx = t[0];
+        const ty = t[1];
+        const weights = [4]f32{ (1 - tx) * (1 - ty), tx * (1 - ty), (1 - tx) * ty, tx * ty };
+        var sums = [4]f32{ 0, 0, 0, 0 };
+        for (corners, weights) |p, wt| {
+            const a: f32 = @floatFromInt(p >> 24);
+            sums[3] += a * wt;
+            sums[0] += @as(f32, @floatFromInt((p >> 16) & 0xFF)) * a * wt;
+            sums[1] += @as(f32, @floatFromInt((p >> 8) & 0xFF)) * a * wt;
+            sums[2] += @as(f32, @floatFromInt(p & 0xFF)) * a * wt;
+        }
+        if (sums[3] < 0.5) return 0;
+        const channel = struct {
+            fn of(v: f32) u32 {
+                return @intFromFloat(std.math.clamp(@round(v), 0, 255));
+            }
+        }.of;
+        return channel(sums[3]) << 24 | channel(sums[0] / sums[3]) << 16 | channel(sums[1] / sums[3]) << 8 | channel(sums[2] / sums[3]);
+    }
+
     fn pixelOf(picture: *const pictures.Picture, x: i32, y: i32) u32 {
         const at = picture.rgba[(@as(usize, @intCast(y)) * picture.width + @as(usize, @intCast(x))) * 4 ..][0..4];
         return @as(u32, at[3]) << 24 | @as(u32, at[0]) << 16 | @as(u32, at[1]) << 8 | at[2];
@@ -4107,23 +4158,43 @@ const Raster = struct {
         }
     }
 
+    /// Whether more than one copy `length` long every `step` from `at`
+    /// (64ths) reaches the pixels `min` up to `max`.
+    fn many(at: i64, length: i64, step: i64, min: i32, max: i32) bool {
+        const lo = @as(i64, min) * unit;
+        const first = @divFloor(lo - at - length, step) + 1;
+        return at + first * step + length < @as(i64, max) * unit;
+    }
+
     /// A background's copies of `picture` within the box from (`left`,
     /// `top`) to (`right`, `bottom`), `tile` in 64ths of the page's
     /// pixels.
-    fn tiled(r: *Raster, picture: *const pictures.Picture, left: i32, top: i32, right: i32, bottom: i32, tile: paint.Tile, smooth: bool, source: [4]f32) void {
+    fn tiled(r: *Raster, picture: *const pictures.Picture, left: i32, top: i32, right: i32, bottom: i32, given: paint.Tile, smooth: bool, source: [4]f32) void {
+        // The part each copy is made of, in the picture's pixels, and
+        // where the copy is, as DrawPage takes them (`paint.partOf`).
+        const part = paint.partOf(given, source, @intCast(picture.width), @intCast(picture.height), .{ left *| unit, top *| unit, (right -| left) *| unit, (bottom -| top) *| unit }) orelse return;
+        const tile = part.tile;
         if (tile.width <= 0 or tile.height <= 0) return;
-        // The part each copy is made of, in the picture's pixels, as
-        // DrawPage rounds it.
-        const pw: f32 = @floatFromInt(picture.width);
-        const ph: f32 = @floatFromInt(picture.height);
-        const area = [4]i32{ @intFromFloat(@round(source[0] * pw)), @intFromFloat(@round(source[1] * ph)), @intFromFloat(@round(source[2] * pw)), @intFromFloat(@round(source[3] * ph)) };
-        if (area[2] <= area[0] or area[3] <= area[1]) return;
+        const area = part.from;
         const aw: f32 = @floatFromInt(area[2] - area[0]);
         const ah: f32 = @floatFromInt(area[3] - area[1]);
         const x0 = @max(left, r.clip[0]);
         const x1 = @min(right, r.clip[2]);
         const y0 = @max(top, r.clip[1]);
         const y1 = @min(bottom, r.clip[3]);
+        // Copies made larger that meet, mixed across their seams
+        // (graphics 0.71): along a side with no room between copies
+        // where more than one copy reaches the box, none where copies
+        // are spaced either way.
+        const wide: f32 = @floatFromInt(tile.width);
+        const tall: f32 = @floatFromInt(tile.height);
+        const apart = tile.step_x > tile.width or tile.step_y > tile.height;
+        const meets = [2]bool{
+            !apart and tile.step_x > 0 and many(tile.x, tile.width, tile.step_x, left, right),
+            !apart and tile.step_y > 0 and many(tile.y, tile.height, tile.step_y, top, bottom),
+        };
+        const grows = aw * unit <= wide and ah * unit <= tall and (meets[0] and aw * unit < wide or meets[1] and ah * unit < tall);
+        const wrap = if (smooth and grows) meets else [2]bool{ false, false };
         var y = y0;
         while (y < y1) : (y += 1) {
             var ry: i64 = @as(i64, y) * unit + unit / 2 - tile.y;
@@ -4136,11 +4207,18 @@ const Raster = struct {
                 if (rx < 0 or rx >= tile.width) continue;
                 const fx = @as(f32, @floatFromInt(area[0])) + @as(f32, @floatFromInt(rx)) * aw / @as(f32, @floatFromInt(tile.width));
                 const fy = @as(f32, @floatFromInt(area[1])) + @as(f32, @floatFromInt(ry)) * ah / @as(f32, @floatFromInt(tile.height));
-                r.blend(@as(usize, @intCast(y)) * r.width + @as(usize, @intCast(x)), sampleIn(picture, fx, fy, smooth, area));
+                const pen = if (wrap[0] or wrap[1]) sampleAround(picture, fx, fy, area, wrap) else sampleIn(picture, fx, fy, smooth, area);
+                r.blend(@as(usize, @intCast(y)) * r.width + @as(usize, @intCast(x)), pen);
             }
         }
     }
 };
+
+/// Whether an item's `source` is a part of its picture, as DrawPage
+/// asks.
+fn cutOff(source: [4]f32) bool {
+    return source[0] != 0 or source[1] != 0 or source[2] != 1 or source[3] != 1;
+}
 
 /// 64ths of a pixel as the whole pixel an edge falls on, the half up:
 /// html.library's `pixels`.
@@ -4262,7 +4340,13 @@ fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *con
             .stroke => drawStrokeItem(fonts, r, &item, index),
             .picture => {
                 const handle = item.picture orelse continue;
-                r.scaled(turnedPicture(handle, item.turn) orelse continue, left, top, right, bottom, item.smooth);
+                const shown = turnedPicture(handle, item.turn) orelse continue;
+                // Cut off: what shows of it alone, as DrawPage draws it.
+                if (cutOff(item.source)) {
+                    r.tiled(shown, left, top, right, bottom, item.tile, item.smooth, item.source);
+                    continue;
+                }
+                r.scaled(shown, left, top, right, bottom, item.smooth);
             },
             .film => {
                 // The film's picture as it is now - its first, as
@@ -4805,7 +4889,12 @@ fn drawZoomed(fonts: *Fonts, r: *Raster, z: effects.Zoom, item: *const paint.Ite
         },
         .picture => {
             const handle = item.picture orelse return;
-            r.scaled(turnedPicture(handle, item.turn) orelse return, whole[0], whole[1], whole[2], whole[3], item.smooth);
+            const shown = turnedPicture(handle, item.turn) orelse return;
+            if (cutOff(item.source)) {
+                const zi = paint.zoomedItem(z, item);
+                return r.tiled(shown, whole[0], whole[1], whole[2], whole[3], zi.tile, item.smooth, item.source);
+            }
+            r.scaled(shown, whole[0], whole[1], whole[2], whole[3], item.smooth);
         },
         .film => {
             const handle = item.picture orelse return;
@@ -4983,7 +5072,7 @@ const TurnedCopy = struct { handle: *anyopaque, turn: u8, picture: pictures.Pict
 var turned_copies: std.ArrayList(TurnedCopy) = .empty;
 /// The SVG files of the drawn pictures opened, by their handles: what
 /// `openIn` draws them again from, as html.library keeps them.
-const DrawnFile = struct { handle: *anyopaque, bytes: []u8, hit_boxes: bool = false, dark: bool = false };
+const DrawnFile = struct { handle: *anyopaque, bytes: []u8, hit_boxes: bool = false, dark: bool = false, target: []u8 = &.{} };
 var drawn_files: std.ArrayList(DrawnFile) = .empty;
 
 /// The picture `handle` as an item draws it, turned by `turn`.
@@ -5227,14 +5316,24 @@ const Context = struct {
         // The directory an SVG file's own pictures are found from.
         var directory: []const u8 = ctx.root;
         var dir_room: [most_path * 2]u8 = undefined;
-        const bytes = dataBytes(address) orelse blk: {
+        var path_room: [most_path]u8 = undefined;
+        var path: ?[]const u8 = null;
+        var bytes = dataBytes(address) orelse blk: {
             if (ctx.data_only) return null;
-            var room: [most_path]u8 = undefined;
-            const path = ctx.locate(address, base, &room) orelse return null;
-            directory = std.fmt.bufPrint(&dir_room, "{s}{s}", .{ ctx.root, dirOf(path) }) catch ctx.root;
-            break :blk ctx.read(path) orelse return null;
+            path = ctx.locate(address, base, &path_room) orelse return null;
+            directory = std.fmt.bufPrint(&dir_room, "{s}{s}", .{ ctx.root, dirOf(path.?) }) catch ctx.root;
+            break :blk ctx.read(path.?) orelse return null;
         };
         defer gpa.free(bytes);
+        // A frame's document's SVG picture: what it names in other files
+        // copied in, as svg.datatype 1.28 does given html.library 1.79's
+        // fetch hook (`Size.fetches`).
+        if (size.fetches and path != null and std.mem.indexOf(u8, bytes[0..@min(bytes.len, 4096)], "<svg") != null) {
+            if (externalOf(ctx, bytes, path.?)) |grown| {
+                gpa.free(bytes);
+                bytes = grown;
+            }
+        }
         // A PNG, GIF, JPEG or WebP, its size its natural one.
         if (pictures.read(gpa, bytes)) |picture| {
             const held = heldOf(picture) orelse return null;
@@ -5257,19 +5356,70 @@ const Context = struct {
         // one (svg.datatype 1.26's `PDTA_Dark`).
         sources.dark = size.dark;
         defer sources.dark = false;
+        // The element its address names after its `#` matches `:target`
+        // (svg.datatype 1.28 given html.library 1.79's
+        // `DTA_SourceAddress`).
+        const target = pictureTarget(address);
+        sources.target = target;
+        defer sources.target = "";
         const natural = svgdraw.naturalOf(gpa, bytes) orelse return null;
         const held = heldOf(svgdraw.pictureOf(gpa, sources, bytes) orelse return null) orelse return null;
         const copy = gpa.dupe(u8, bytes) catch {
             closePicture(context, held);
             return null;
         };
-        drawn_files.append(gpa, .{ .handle = held, .bytes = copy, .hit_boxes = hit_boxes, .dark = size.dark }) catch {
+        const target_copy = gpa.dupe(u8, target) catch {
             gpa.free(copy);
+            closePicture(context, held);
+            return null;
+        };
+        drawn_files.append(gpa, .{ .handle = held, .bytes = copy, .hit_boxes = hit_boxes, .dark = size.dark, .target = target_copy }) catch {
+            gpa.free(copy);
+            gpa.free(target_copy);
             closePicture(context, held);
             return null;
         };
         size.* = .{ .width = sixtyFourths(natural.width), .height = sixtyFourths(natural.height), .ratio = fixed16(natural.ratio), .drawn = true };
         return held;
+    }
+
+    /// `bytes` - the SVG file at `path` - with what they name in other
+    /// files copied in (svg.datatype 1.28's `external`); null for none.
+    fn externalOf(ctx: *Context, bytes: []const u8, path: []const u8) ?[]u8 {
+        const ex = svgdraw.external;
+        const Host = struct {
+            fn resolve(context: *anyopaque, link: []const u8, from: []const u8, into: *[ex.most_address + 1]u8) ?usize {
+                const c: *Context = @ptrCast(@alignCast(context));
+                // As the page's fetch: another origin's file is read as a
+                // path of the corpus, so it is refused as written.
+                if (std.mem.indexOf(u8, link, "://") != null) return null;
+                const got = c.locate(link, from, into[0..ex.most_address]) orelse return null;
+                return got.len;
+            }
+            fn fetch(context: *anyopaque, at: [*:0]const u8) ?[]const u8 {
+                const c: *Context = @ptrCast(@alignCast(context));
+                return c.read(std.mem.span(at));
+            }
+            fn release(_: *anyopaque, b: []const u8) void {
+                gpa.free(b);
+            }
+            fn alloc(_: *anyopaque, n: usize) ?[*]u8 {
+                const m = gpa.alloc(u8, n + 8) catch return null;
+                std.mem.writeInt(u64, m[0..8], n, .little);
+                return m.ptr + 8;
+            }
+            fn free(_: *anyopaque, m: [*]u8) void {
+                const start = m - 8;
+                const n = std.mem.readInt(u64, start[0..8], .little);
+                gpa.free(start[0 .. n + 8]);
+            }
+        };
+        const e = gpa.create(ex.Expander) catch return null;
+        defer gpa.destroy(e);
+        e.* = .{ .host = .{ .context = ctx, .resolve = Host.resolve, .fetch = Host.fetch, .release = Host.release, .alloc = Host.alloc, .free = Host.free }, .source = path };
+        const grown = ex.expand(e, bytes) orelse return null;
+        defer Host.free(ctx, grown.ptr);
+        return gpa.dupe(u8, grown) catch null;
     }
 
     /// A natural side in 64ths; 0 for none.
@@ -5286,6 +5436,15 @@ const Context = struct {
 
     /// A drawn picture made again, drawn into a box `width` by `height`,
     /// in 64ths.
+    /// The id a picture's address names after its `#`, as svg.datatype
+    /// 1.28 reads it of `DTA_SourceAddress`; empty for none, and for a
+    /// `data:` address.
+    fn pictureTarget(address: []const u8) []const u8 {
+        if (std.mem.startsWith(u8, address, "data:")) return "";
+        const hash = std.mem.lastIndexOfScalar(u8, address, '#') orelse return "";
+        return address[hash + 1 ..];
+    }
+
     fn openPictureIn(context: *anyopaque, handle: *anyopaque, width: i32, height: i32) ?*anyopaque {
         const ctx: *Context = @ptrCast(@alignCast(context));
         if (ctx.svg_sources == null) return null;
@@ -5297,6 +5456,8 @@ const Context = struct {
             defer sources.hit_boxes = false;
             sources.dark = file.dark;
             defer sources.dark = false;
+            sources.target = file.target;
+            defer sources.target = "";
             const box = [2]f32{ @as(f32, @floatFromInt(width)) / unit, @as(f32, @floatFromInt(height)) / unit };
             return heldOf(svgdraw.pictureIn(gpa, sources, file.bytes, box) orelse return null);
         }
@@ -5405,6 +5566,7 @@ const Context = struct {
         for (drawn_files.items, 0..) |file, at| {
             if (file.handle != handle) continue;
             gpa.free(file.bytes);
+            gpa.free(file.target);
             _ = drawn_files.swapRemove(at);
             break;
         }
@@ -5573,8 +5735,10 @@ fn dataBytes(address: []const u8) ?[]u8 {
 
 // --- a page drawn ---------------------------------------------------------------------
 
+/// An SVG document (`.svg`, since round 41) is read as XML too, its root
+/// `svg` laid out and drawn as html.library draws a page's root.
 fn isXml(path: []const u8) bool {
-    return mem.endsWith(u8, path, ".xht") or mem.endsWith(u8, path, ".xhtml") or mem.endsWith(u8, path, ".xml");
+    return mem.endsWith(u8, path, ".xht") or mem.endsWith(u8, path, ".xhtml") or mem.endsWith(u8, path, ".xml") or mem.endsWith(u8, path, ".svg");
 }
 
 fn isPage(path: []const u8) bool {
@@ -5599,7 +5763,9 @@ fn drawDoc(ctx: *Context, doc: *tree.Doc, path: []const u8, r: *Raster) !void {
     defer page.destroy();
     ctx.fonts.enter(page);
     defer ctx.fonts.enter(null);
-    try page.layOut(r.width, r.height);
+    // Laid out as Chrome lays out its top page: less the viewport's bars
+    // where its `overflow` scrolls (r41's review).
+    const laid = try page_mod.nested.layOutTop(page, r.width, r.height);
     try marksOf(doc).scrolls.apply(doc, page);
     // A WebVTT reftest's track shown, its film paused where its scripts
     // take the picture.
@@ -5607,15 +5773,86 @@ fn drawDoc(ctx: *Context, doc: *tree.Doc, path: []const u8, r: *Raster) !void {
     // Animations on scroll or view timelines the scrolls moved shown
     // where they are now, boxes placed by anchors where those went, as
     // `LayoutPage` shows them.
-    if (page.timelines_moved or page.stale) try page.layOutAsked(r.width, r.height);
+    if (page.timelines_moved or page.stale) try page.layOutAsked(laid.size[0], laid.size[1]);
     if (ctx.act) |list| try act(doc, page, list);
     @memset(r.pens, 0xFFFFFFFF);
     drawList(r, &ctx.fonts, page.display.items(), &page.fx, page.view, .{ page.target_marks.items(), page.marks.items() });
+    drawViewportBars(r, page, laid);
     if (ctx.boxes) {
         if (page.root) |root| dumpBox(root, root.x, root.y, 0);
     }
     if (ctx.lines) {
         if (page.root) |root| dumpLines(root);
+    }
+}
+
+/// The viewport's bars of a page laid out by itself (`laid`), drawn at
+/// the raster's right and bottom as a frame's are drawn in its holder
+/// (`paint.barsOf`): its root's colours, its parts' styles where it has
+/// them, the corner where they meet; the thumb where the page is
+/// scrolled to. Chrome's screenshots have them.
+fn drawViewportBars(r: *Raster, page: *const page_mod.Page, laid: page_mod.nested.Bars) void {
+    if (!laid.bars[0] and !laid.bars[1]) return;
+    const root = page.root orelse return;
+    const bar_v: i32 = if (laid.bars[1]) @as(i32, @intCast(laid.thick[0])) * unit else 0;
+    const bar_h: i32 = if (laid.bars[0]) @as(i32, @intCast(laid.thick[1])) * unit else 0;
+    if (bar_v == 0 and bar_h == 0) return;
+    var scroll = html.page_box.Scroll{
+        .x = page.view[0],
+        .y = page.view[1],
+        .width = page.width,
+        .height = page.height,
+        .bar_v = bar_v,
+        .bar_h = bar_h,
+        .along_x = laid.bars[0],
+        .along_y = laid.bars[1],
+    };
+    // A box the viewport's size in the root's style, as a frame's
+    // holder takes its page's root's.
+    const holder = html.page_box.Box{
+        .kind = .block,
+        .style = root.style,
+        .width = @as(i32, @intCast(r.width)) * unit,
+        .height = @as(i32, @intCast(r.height)) * unit,
+        .scroll = &scroll,
+        .custom_bars = root.custom_bars,
+    };
+    const colours = paint.barColours(&holder, false);
+    const places = paint.barPlaces(&holder);
+    const Bar = struct {
+        fn fill(raster: *Raster, x0: i32, y0: i32, x1: i32, y1: i32, colour: u32) void {
+            raster.fillRect(x0, y0, x1, y1, colour);
+        }
+    };
+    // The canvas's background under them, as Chrome paints the root's
+    // across the whole viewport - what bars not opaque show: each row's
+    // last pixel carried across the vertical bar, each column's down the
+    // horizontal one.
+    const w: usize = r.width;
+    const h_px: usize = r.height;
+    const inner_w: usize = @min(w, laid.size[0]);
+    const inner_h: usize = @min(h_px, laid.size[1]);
+    if (inner_w > 0 and inner_w < w) for (0..h_px) |y| {
+        const c = r.pens[y * w + inner_w - 1];
+        for (inner_w..w) |x| r.pens[y * w + x] = c;
+    };
+    if (inner_h > 0 and inner_h < h_px) for (inner_h..h_px) |y| {
+        @memcpy(r.pens[y * w ..][0..w], r.pens[(inner_h - 1) * w ..][0..w]);
+    };
+    const custom = holder.custom_bars != null;
+    if (places.v) |v| {
+        if (!custom) r.fillRect(pixels(v.x), pixels(v.y), pixels(v.x +| v.width), pixels(v.y +| v.height), colours.track);
+        const item = paint.Item{ .kind = .thumb, .box = &holder, .x = v.x, .y = v.y, .width = v.width, .height = v.height, .colour = colours.thumb, .vertical = true };
+        paint.drawBar(&item, pixels(v.x), pixels(v.y), r, Bar.fill);
+    }
+    if (places.h) |h| {
+        if (!custom) r.fillRect(pixels(h.x), pixels(h.y), pixels(h.x +| h.width), pixels(h.y +| h.height), colours.track);
+        const item = paint.Item{ .kind = .thumb, .box = &holder, .x = h.x, .y = h.y, .width = h.width, .height = h.height, .colour = colours.thumb };
+        paint.drawBar(&item, pixels(h.x), pixels(h.y), r, Bar.fill);
+    }
+    if (places.corner) |c| {
+        const colour = if (holder.custom_bars) |k| html.page_custom_bars.cornerColour(k, false) else colours.track;
+        r.fillRect(pixels(c.x), pixels(c.y), pixels(c.x +| c.width), pixels(c.y +| c.height), colour);
     }
 }
 

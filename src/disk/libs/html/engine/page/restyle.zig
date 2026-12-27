@@ -83,6 +83,7 @@ const pictures_mod = @import("pictures.zig");
 const page_mod = @import("page.zig");
 const animate = @import("animate.zig");
 const inline_svg = @import("inline_svg.zig");
+const custom_bars = @import("custom_bars.zig");
 
 const Box = box_mod.Box;
 const Node = tree.Node;
@@ -120,6 +121,11 @@ pub const Record = struct {
     /// Its file is written again at its style's effective zoom
     /// (`box.zoomOf`, since 1.66).
     foreign: bool = false,
+    /// Its bars' parts' styles were asked for (a scroll container, the
+    /// root or the body; `custom_bars.entered`, since 1.79), and
+    /// answered these - null for none.
+    bars_asked: bool = false,
+    bars: ?*const custom_bars.Custom = null,
 };
 
 pub const Records = PointerMap(Record);
@@ -239,6 +245,30 @@ const SvgSlot = struct { box: *Box, items: ?[]const box_mod.SvgItem, hit: *pictu
 /// A drawn foreignObject's SVG elements as they are styled now
 /// (`Foreign.chain`).
 const ChainSlot = struct { foreign: *box_mod.Foreign, chain: []const box_mod.SvgAncestor };
+
+/// A scroll container's bars' parts' styles that paint them otherwise
+/// and place them alike (`custom_bars.Custom.placesSame`, r41's review):
+/// those it had, `had`, and those it is given, kept in the builder's
+/// pool - its boxes and the root box that drew `had` drawing them.
+const BarSlot = struct { rec: *Record, had: *const custom_bars.Custom, to: *const custom_bars.Custom };
+
+/// A scroll container's bars' parts asked again (`walkTo`): false where
+/// they are others the page is to be built again for; where they paint
+/// otherwise alone - a thumb's colour on its container's `:hover` -,
+/// kept in `slots` to be painted again. On a frame of its own: a
+/// `Custom` is larger than `walkTo`'s frame may grow by.
+noinline fn barsAgain(b: *build_mod.Builder, s: @FieldType(page_mod.Options, "styler"), cascade: *css.Cascade, element: *css.Element, style: *const css.Style, rec: *Record, m: Memory, slots: *List(BarSlot)) Error!bool {
+    var again: custom_bars.Custom = .{};
+    const found = custom_bars.ask(s, cascade, element, custom_bars.cornerPresent(style), &again);
+    if (found != (rec.bars != null)) return false;
+    const had = rec.bars orelse return true;
+    if (had.same(&again)) return true;
+    if (!had.placesSame(&again)) return false;
+    const kept = b.pool.create(custom_bars.Custom) orelse return error.OutOfMemory;
+    kept.* = again;
+    try slots.append(m, .{ .rec = rec, .had = had, .to = kept });
+    return true;
+}
 
 /// The fewest elements a restyle styles before they are styled ahead on
 /// the cascade's workers (since 1.57), as many as css.library styles
@@ -397,7 +427,9 @@ pub fn builderFor(page: *Page, cascade: *css.Cascade) build_mod.Builder {
     b.initial_letter = page.options.initial_letter;
     b.box_reflect = page.options.box_reflect;
     b.object_view_box = page.options.object_view_box;
+    b.svg_geometry = page.options.svg_geometry;
     b.scroll_markers = page.options.scroll_markers;
+    b.scrollbar_parts = page.options.scrollbar_parts;
     b.scroll_marks = &page.scroll_marks;
     b.describer.scroll_marks = &page.scroll_marks;
     b.describer.visited = &page.visited;
@@ -416,6 +448,8 @@ pub fn builderFor(page: *Page, cascade: *css.Cascade) build_mod.Builder {
     b.lang_fonts = &page.lang_fonts;
     // The ids as the tree has them now (since 1.62).
     page.svg_ids.forget(page.memory);
+    page.svg_ids.external = page.externalDocuments();
+    page.svg_ids.wide_filters = page.options.filter_base;
     b.svg_ids = &page.svg_ids;
     b.mask_types = &page.mask_types;
     b.themed = &page.themed;
@@ -486,6 +520,8 @@ fn walkTo(page: *Page, b: *build_mod.Builder, flags: *PointerMap(u8), targets: *
     defer svg_slots.deinit(m);
     var chain_slots: List(ChainSlot) = .{};
     defer chain_slots.deinit(m);
+    var bar_slots: List(BarSlot) = .{};
+    defer bar_slots.deinit(m);
     // The flat tree, as the builder walked it: a shadow tree entered
     // where its host's children are walked.
     var w = try walk.Walk.initFlat(m, page.document.node);
@@ -575,6 +611,9 @@ fn walkTo(page: *Page, b: *build_mod.Builder, flags: *PointerMap(u8), targets: *
                     if (s.vtable.styleOver(s.context, cascade, .target_text, 0, style) != rec.target_text) return .whole;
                 }
                 if (rec.marked) change.new[3] = s.vtable.stylePseudo(s.context, cascade, .marker);
+                // Its bars' parts asked again: any other, the page built
+                // again (since 1.79).
+                if (rec.bars_asked) if (!try barsAgain(b, s, cascade, &element, style, rec, m, &bar_slots)) return .whole;
                 if (rec.container) {
                     if (rec.own_firsts) return .whole;
                     if (s.vtable.styleOver(s.context, cascade, .first_line, 0, style) != null) return .whole;
@@ -604,7 +643,9 @@ fn walkTo(page: *Page, b: *build_mod.Builder, flags: *PointerMap(u8), targets: *
                 const box = (try svgBoxOf(page, e.node, rec)) orelse return .whole;
                 var svg = try inline_svg.Svg.init(m, e.node, style, b.settings.languages, box_mod.zoomOf(style));
                 svg.ids = b.svg_ids;
+                svg.out.external = if (b.svg_ids) |i| i.external else null;
                 svg.out.units = b.svgUnits(e.node);
+                svg.out.geometry = b.svg_geometry;
                 svgs.append(m, .{ .svg = svg, .box = box, .style = style, .order = rec.order, .next = box.first }) catch |err| {
                     svg.deinit();
                     return err;
@@ -640,7 +681,7 @@ fn walkTo(page: *Page, b: *build_mod.Builder, flags: *PointerMap(u8), targets: *
         slot.box.svg_hit = slot.hit;
         if (slot.items != null) drawn_slots += 1;
     }
-    if (changes.len == 0 and drawn_slots == 0 and chain_slots.len == 0) return .unseen;
+    if (changes.len == 0 and drawn_slots == 0 and chain_slots.len == 0 and bar_slots.len == 0) return .unseen;
 
     // The boxes and the items of lines in the old styles, each found in
     // its element's: all of them, or the page is laid out again.
@@ -719,6 +760,22 @@ fn walkTo(page: *Page, b: *build_mod.Builder, flags: *PointerMap(u8), targets: *
         page.restyled_moves = false;
     }
     for (chain_slots.items()) |slot| slot.foreign.chain = slot.chain;
+    for (bar_slots.items()) |slot| {
+        var link = owned.headsOf(slot.rec).box;
+        while (link != none) : (link = owned.boxes.items()[link].next) {
+            const box = owned.boxes.items()[link].box;
+            if (box.custom_bars != slot.had) continue;
+            box.custom_bars = slot.to;
+            try page.restyled.append(page.memory, box);
+        }
+        // The body's drawn by the root box, for the viewport.
+        if (page.root) |r| if (r.custom_bars == slot.had) {
+            r.custom_bars = slot.to;
+            try page.restyled.append(page.memory, r);
+        };
+        slot.rec.bars = slot.to;
+        page.restyled_moves = false;
+    }
     for (changes.items()) |c| {
         const r = page.records.get(c.node) orelse continue;
         r.style = c.own orelse c.new[0].?;
@@ -774,6 +831,8 @@ noinline fn enterInSvg(page: *Page, b: *build_mod.Builder, w: *walk.Walk, node: 
     // Its animations kept up and its transitions started, as the
     // builder does for an svg's elements (since 1.64).
     if (try page.motions.styledInSvg(m, s, cascade, node, &element, style, page.time, b.svg_states)) page.motion_started = true;
+    // Its geometry as it is now (`svg_clip.Shapes`, since 1.79).
+    if (b.svg_geometry) try page.svg_ids.shapes.keep(m, node, style);
     const f: u8 = if (flags.get(node)) |v| v.* else 0;
     const within = parent.within or f & reached_within != 0;
     if (try again.svg.enter(node, style, parent.style) == .written) {
@@ -790,6 +849,9 @@ noinline fn enterInSvg(page: *Page, b: *build_mod.Builder, w: *walk.Walk, node: 
     const rec = page.records.get(node) orelse return false;
     const own_changed = style != rec.style;
     if (own_changed and !(paintOnly(rec.style, style, page.options.gaps, page.options.anchors) and samePlace(rec.style, style))) return false;
+    // Its `x` and `y` as they were, where its style places it (since
+    // 1.79).
+    if (own_changed and fo.geometry and !sameCorner(rec.style, style)) return false;
     // The SVG elements between, placing it as they did.
     const chain = again.svg.ancestors();
     if (chain.len != fo.chain.len) return false;
@@ -901,6 +963,14 @@ fn samePlace(old: *const css.Style, new: *const css.Style) bool {
             !same(@TypeOf(e.scale), &e.scale, &g.scale) or !same(@TypeOf(e.transform_box), &e.transform_box, &g.transform_box)) return false;
     }
     return true;
+}
+
+/// Whether a foreignObject styled `old`, and now `new`, has its `x`
+/// and `y` as they were (`svg_space.place`, since 1.79): only where its
+/// style has the geometry properties (`Foreign.geometry`).
+fn sameCorner(old: *const css.Style, new: *const css.Style) bool {
+    if (old.shape == new.shape) return true;
+    return same(css.LengthPercentage, &old.shape.x, &new.shape.x) and same(css.LengthPercentage, &old.shape.y, &new.shape.y);
 }
 
 /// An `<svg>` written again (`again`) left: its file finished and what

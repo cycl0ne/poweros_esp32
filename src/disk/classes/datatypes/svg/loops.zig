@@ -201,7 +201,7 @@ fn referenceOf(p: anytype, node: u32, name: Name) ?u32 {
 /// The filter of the `filter` list's entry `from` on, and where the one
 /// after it is; null past the last.
 fn filterEntry(p: anytype, node: u32, from: u8) ?struct { target: u32, after: u8 } {
-    var entries = filter_.Entries.of(p.filtersAt(node));
+    var entries = filter_.Entries.of(p.filtersAt(node), p.filterWide());
     var index: u8 = 0;
     while (entries.next()) |entry| : (index += 1) {
         if (index < from) continue;

@@ -155,6 +155,7 @@ css/css-grid/parsing/grid-template-columns-computed-withcontent.html	needs_layou
 css/css-grid/parsing/grid-template-rows-computed.html	needs_layout	needs layout (row 9): a grid container's tracks resolve to their used sizes
 css/css-grid/parsing/grid-template-rows-computed-withcontent.html	needs_layout	needs layout (row 9): a grid container's tracks resolve to their used sizes
 css/css-grid/subgrid/grid-template-computed-invalid-subgrid.html	needs_layout	needs layout (row 9): a grid that is no subgrid resolves subgrid to its used tracks
+svg/geometry/parsing/sizing-properties-computed.svg	needs_layout	needs layout (row 4): an svg's width and height, used values of its viewport
 css/css-box/parsing/margin-computed.html	needs_layout	needs layout (row 4): a percentage of the containing block
 css/css-box/parsing/padding-computed.html	needs_layout	needs layout (row 4): a percentage of the containing block
 css/css-logical/parsing/block-size-computed.html	needs_layout	needs layout (row 4): a percentage, auto or a content size

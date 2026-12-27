@@ -412,7 +412,7 @@ pub const PseudoClass = enum(u8) {
     }
 };
 
-/// The pseudo-elements. The first thirteen stand in the order of the
+/// The pseudo-elements. The first thirty-three stand in the order of the
 /// SDK's `css.Pseudo`, so that their numbers are the `CSSPE_` ones
 /// `StylePseudo` asks for; the rest are none of its.
 pub const PseudoElement = enum(u8) {
@@ -448,6 +448,17 @@ pub const PseudoElement = enum(u8) {
     /// each read as two into one.
     before_marker,
     after_marker,
+    /// A scroll bar's parts (css.Pseudo's of 1.49): `::-webkit-scrollbar`,
+    /// its button, track, track piece, thumb and corner, and
+    /// `::-webkit-resizer`; styled with the part's states the caller
+    /// sets in `Element.pseudo_state`.
+    webkit_scrollbar,
+    webkit_scrollbar_button,
+    webkit_scrollbar_track,
+    webkit_scrollbar_track_piece,
+    webkit_scrollbar_thumb,
+    webkit_scrollbar_corner,
+    webkit_resizer,
     /// `::column` (1.47): read, never styled alone; `::column::scroll-marker`
     /// is `column_scroll_marker`.
     column,
@@ -460,9 +471,7 @@ pub const PseudoElement = enum(u8) {
     view_transition_old,
     view_transition_new,
     /// Any other `::-webkit-` one Chrome 159 reads (1.44), its name in
-    /// `names`: a scrollbar's part (`::-webkit-scrollbar-thumb`), or
-    /// another of WebKit's; never matched.
-    webkit_scrollbar,
+    /// `names`: another of WebKit's; never matched.
     webkit_custom,
 
     pub fn name(element: PseudoElement) []const u8 {
@@ -472,6 +481,7 @@ pub const PseudoElement = enum(u8) {
             .column_scroll_marker => "column::scroll-marker",
             .before_marker => "before::marker",
             .after_marker => "after::marker",
+            inline .webkit_scrollbar, .webkit_scrollbar_button, .webkit_scrollbar_track, .webkit_scrollbar_track_piece, .webkit_scrollbar_thumb, .webkit_scrollbar_corner, .webkit_resizer => |e| comptime "-" ++ dashed(@tagName(e)),
             inline else => |e| comptime dashed(@tagName(e)),
         };
     }
@@ -482,9 +492,17 @@ pub const PseudoElement = enum(u8) {
         if (text.len < "-webkit-".len or !std.ascii.eqlIgnoreCase(text[0.."-webkit-".len], "-webkit-")) return null;
         if (std.ascii.eqlIgnoreCase(text, "-webkit-input-placeholder")) return .placeholder;
         if (std.ascii.eqlIgnoreCase(text, "-webkit-file-upload-button")) return .file_selector_button;
-        const scrollbars = [_][]const u8{ "-webkit-scrollbar", "-webkit-scrollbar-button", "-webkit-scrollbar-corner", "-webkit-scrollbar-thumb", "-webkit-scrollbar-track", "-webkit-scrollbar-track-piece", "-webkit-resizer" };
-        for (scrollbars) |one| if (std.ascii.eqlIgnoreCase(text, one)) return .webkit_scrollbar;
+        const scrollbars = [_]PseudoElement{ .webkit_scrollbar, .webkit_scrollbar_button, .webkit_scrollbar_track, .webkit_scrollbar_track_piece, .webkit_scrollbar_thumb, .webkit_scrollbar_corner, .webkit_resizer };
+        inline for (scrollbars) |one| if (std.ascii.eqlIgnoreCase(text, comptime one.name())) return one;
         return .webkit_custom;
+    }
+
+    /// A scroll bar's part (1.49).
+    pub fn isScrollbar(element: PseudoElement) bool {
+        return switch (element) {
+            .webkit_scrollbar, .webkit_scrollbar_button, .webkit_scrollbar_track, .webkit_scrollbar_track_piece, .webkit_scrollbar_thumb, .webkit_scrollbar_corner, .webkit_resizer => true,
+            else => false,
+        };
     }
 
     pub fn form(element: PseudoElement) Form {
@@ -574,8 +592,13 @@ pub fn mayFollow(element: PseudoElement, class: PseudoClass) bool {
         },
         .slotted => class == .is or class == .where,
         // A scrollbar's part its own too, and `::selection` an inactive
-        // window's, as Chrome 159 reads them (1.44).
-        .webkit_scrollbar => class.scrollbar() or mayFollow(.webkit_custom, class),
+        // window's, as Chrome 159 reads them (1.44); a scrollbar's part
+        // `:hover`, `:active`, `:enabled` and `:disabled` of the
+        // element's, but not the focus ones (1.49, as Chrome 159).
+        .webkit_scrollbar, .webkit_scrollbar_button, .webkit_scrollbar_track, .webkit_scrollbar_track_piece, .webkit_scrollbar_thumb, .webkit_scrollbar_corner, .webkit_resizer => switch (class) {
+            .hover, .active, .enabled, .disabled, .is, .where, .not => true,
+            else => class.scrollbar(),
+        },
         .selection => class == .window_inactive or mayFollow(.webkit_custom, class),
         // Scroll markers and buttons their own states too (1.47); a
         // marker group, a column and a picker's parts none (Chrome 159
@@ -1163,7 +1186,7 @@ fn writePseudoElement(out: *Writer, list: *const SelectorList, pe: *const Pseudo
     try out.writeAll("::");
     switch (pe.element) {
         // In lower case, as Chrome 159 writes them (1.44).
-        .webkit_scrollbar, .webkit_custom => for (list.string(pe.names)) |c| try out.writeByte(std.ascii.toLower(c)),
+        .webkit_custom => for (list.string(pe.names)) |c| try out.writeByte(std.ascii.toLower(c)),
         .placeholder => try out.writeAll(if (pe.webkit) "-webkit-input-placeholder" else "placeholder"),
         .file_selector_button => try out.writeAll(if (pe.webkit) "-webkit-file-upload-button" else "file-selector-button"),
         else => try out.writeAll(pe.element.name()),

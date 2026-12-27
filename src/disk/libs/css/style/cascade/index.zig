@@ -262,6 +262,9 @@ pub const Index = struct {
     /// The scroll pseudo-elements a rule not the system's names (1.47),
     /// one bit for each by its code less the first's (`scrollBit`).
     scroll_named: u32 = 0,
+    /// The scroll bar's parts a rule not the system's names (1.49), one
+    /// bit for each by its code less the first's (`barBit`).
+    bar_named: u32 = 0,
     rule_count: u32 = 0,
     /// Registered custom properties by their number.
     registered: List(?Registered) = .{},
@@ -752,6 +755,7 @@ pub fn file(c: *Cascade, occurrence: u32, rule_index: u32, rule: *const sheet_mo
         // user's names: one no such rule names makes no box.
         if (o.origin != .user_agent and entry.pseudo != 0) {
             if (subject.any_button) c.index.scroll_named |= scroll_button_bits else if (scrollBit(entry.pseudo)) |bit| c.index.scroll_named |= bit;
+            if (barBit(entry.pseudo)) |bit| c.index.bar_named |= bit;
         }
         if (!c.index.entries.append(m, entry)) return error.OutOfMemory;
         const number: u32 = @intCast(c.index.entries.len - 1);
@@ -1001,6 +1005,15 @@ pub fn counts(c: *const Cascade) struct { styles: usize, groups: usize } {
 pub fn scrollBit(code: u8) ?u32 {
     const first: u8 = @intFromEnum(css.Pseudo.scroll_marker) + 1;
     const last: u8 = @intFromEnum(css.Pseudo.column_scroll_marker) + 1;
+    if (code < first or code > last) return null;
+    return @as(u32, 1) << @intCast(code - first);
+}
+
+/// The bit of `Index.bar_named` for a pseudo-element's code (1.49),
+/// none for one that is not a scroll bar's part.
+pub fn barBit(code: u8) ?u32 {
+    const first: u8 = @intFromEnum(css.Pseudo.webkit_scrollbar) + 1;
+    const last: u8 = @intFromEnum(css.Pseudo.webkit_resizer) + 1;
     if (code < first or code > last) return null;
     return @as(u32, 1) << @intCast(code - first);
 }

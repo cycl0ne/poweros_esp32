@@ -700,7 +700,7 @@ fn layOnce(l: *Layout, box: *Box, inner: flow.Containing, known: ?i32, most: ?i3
     // without its offset, each offset again after (`unshift`).
     var rel: List(box_mod.Rel) = .{};
     defer rel.deinit(l.memory);
-    if (!box.frame.vertical()) try unshift(l, &rel, box);
+    try unshift(l, &rel, box);
     var reshifted = false;
     defer if (!reshifted) reshift(rel.items());
     var spanners: List(*Box) = .{};

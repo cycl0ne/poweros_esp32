@@ -19,6 +19,8 @@ const sdk = @import("sdk");
 const vector = sdk.vector;
 const module = @import("vector");
 const svg = @import("svg");
+/// svg.datatype 1.28's copies of what a document names in other files.
+pub const external = svg.external;
 const style_ = @import("css");
 const css = sdk.css;
 const utility = sdk.utility;
@@ -199,6 +201,10 @@ pub const Sources = struct {
     /// Drawn as in a dark colour scheme (`PDTA_Dark`, svg.datatype 1.26):
     /// a page's picture in a box whose used colour scheme is dark.
     dark: bool = false,
+    /// The id of the element the picture's address names after its `#`
+    /// (`x.svg#id`): it matches `:target`, as svg.datatype 1.28 reads
+    /// `DTA_SourceAddress`; empty for none.
+    target: []const u8 = "",
     /// The families of CSS's generic ones - serif, sans-serif,
     /// monospace, cursive, fantasy -: resvg's tests' unless a program
     /// gives its own (htmlcompare: Liberation's, as its pages').
@@ -755,7 +761,7 @@ fn drawInto(gpa: std.mem.Allocator, sources: *Sources, file_text: []u8, width: u
     const intrinsic = if (box) |b| svg.intrinsicIn(&doc, b[0], b[1]) else svg.intrinsic(&doc);
     var direct = Direct{};
     var direct_css = DirectCss{};
-    const media = svg.styles.Media{ .width = @floatFromInt(width), .height = @floatFromInt(height), .hit_boxes = sources.hit_boxes, .dark = sources.dark };
+    const media = svg.styles.Media{ .width = @floatFromInt(width), .height = @floatFromInt(height), .hit_boxes = sources.hit_boxes, .dark = sources.dark, .target = sources.target };
     if (!intrinsic.empty) svg.draw(&direct, sources, &direct_css, &doc, @ptrCast(canvas), .{ width, height }, @ptrCast(path), work, svg.baseMatrix(intrinsic, width, height), intrinsic.viewport, media);
     const rgba = try gpa.alloc(u8, pens.len * 4);
     for (pens, 0..) |pen, i| {

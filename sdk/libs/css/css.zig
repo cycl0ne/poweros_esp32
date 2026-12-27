@@ -320,7 +320,28 @@ pub const ElementState = packed struct(u64) {
     /// colours as well. Inside `:has()` and across a sibling combinator
     /// it is not seen, as in Blink. Since 1.48.
     visited: bool = false,
-    _: u22 = 0,
+    /// The scroll bar part `StylePseudo` is asked for (the
+    /// `webkit_scrollbar` family), for its pseudo-classes: `:horizontal`
+    /// / `:vertical` the bar's direction, `:decrement` / `:increment` a
+    /// button or track piece that scrolls back / forward, `:start` /
+    /// `:end` one before / after the thumb, `:double-button`,
+    /// `:single-button` and `:no-button` the buttons the bar has at its
+    /// ends, `:corner-present` a bar beside a scroll corner. Set by the
+    /// caller while it asks for that part; `hover` / `active` say the
+    /// pointer is over / pressing that part (for the bar's own box: any
+    /// of its parts; for the track: a track piece or the thumb), and
+    /// `disabled` / `enabled` whether the bar can scroll. Since 1.49.
+    bar_horizontal: bool = false,
+    bar_vertical: bool = false,
+    bar_decrement: bool = false,
+    bar_increment: bool = false,
+    bar_start: bool = false,
+    bar_end: bool = false,
+    bar_double_button: bool = false,
+    bar_single_button: bool = false,
+    bar_no_button: bool = false,
+    bar_corner_present: bool = false,
+    _: u12 = 0,
 };
 
 /// An element as `StyleElement` is told of it.
@@ -489,6 +510,26 @@ pub const Pseudo = enum(u32) {
     /// `::before` or `::after` (no `content`). Since 1.48.
     before_marker,
     after_marker,
+    /// The parts of a custom scroll bar, as Chrome's `::-webkit-scrollbar`
+    /// family has them: the bar's own box (`webkit_scrollbar`, whose
+    /// `width` / `height` is the bar's thickness), its buttons, the track
+    /// behind the thumb, the two pieces of the track before and after
+    /// the thumb, the thumb, the corner where two bars meet and the
+    /// resize grip (`::-webkit-resizer`). Asked of the scroll container
+    /// (the viewport's: of the body where its rules style the bar, else
+    /// of the root), with the `bar_*` bits of `ElementState` and `hover`
+    /// / `active` set for the part that is asked for. Null unless an
+    /// author rule names that part, and for every part where the
+    /// container's `scrollbar-width` or `scrollbar-color` is not `auto`
+    /// (the standard properties win, as in Chrome 159). The bar is
+    /// custom only where `webkit_scrollbar` has a style. Since 1.49.
+    webkit_scrollbar,
+    webkit_scrollbar_button,
+    webkit_scrollbar_track,
+    webkit_scrollbar_track_piece,
+    webkit_scrollbar_thumb,
+    webkit_scrollbar_corner,
+    webkit_resizer,
 };
 
 pub const CSSPE_BEFORE: u32 = @intFromEnum(Pseudo.before);
@@ -523,6 +564,13 @@ pub const CSSPE_CHECKMARK: u32 = @intFromEnum(Pseudo.checkmark);
 pub const CSSPE_PERMISSION_ICON: u32 = @intFromEnum(Pseudo.permission_icon);
 pub const CSSPE_BEFORE_MARKER: u32 = @intFromEnum(Pseudo.before_marker);
 pub const CSSPE_AFTER_MARKER: u32 = @intFromEnum(Pseudo.after_marker);
+pub const CSSPE_WEBKIT_SCROLLBAR: u32 = @intFromEnum(Pseudo.webkit_scrollbar);
+pub const CSSPE_WEBKIT_SCROLLBAR_BUTTON: u32 = @intFromEnum(Pseudo.webkit_scrollbar_button);
+pub const CSSPE_WEBKIT_SCROLLBAR_TRACK: u32 = @intFromEnum(Pseudo.webkit_scrollbar_track);
+pub const CSSPE_WEBKIT_SCROLLBAR_TRACK_PIECE: u32 = @intFromEnum(Pseudo.webkit_scrollbar_track_piece);
+pub const CSSPE_WEBKIT_SCROLLBAR_THUMB: u32 = @intFromEnum(Pseudo.webkit_scrollbar_thumb);
+pub const CSSPE_WEBKIT_SCROLLBAR_CORNER: u32 = @intFromEnum(Pseudo.webkit_scrollbar_corner);
+pub const CSSPE_WEBKIT_RESIZER: u32 = @intFromEnum(Pseudo.webkit_resizer);
 /// `StyleOver`'s: the element itself, no pseudo-element of it. Since 1.7.
 pub const CSSPE_NONE: u32 = 0xFFFF_FFFF;
 
@@ -1346,6 +1394,12 @@ pub const Filter = extern struct {
     colour: Colour = .{ .current = true },
     /// A filter's address.
     url: ?[*:0]const u8 = null,
+    /// Since 1.49: the address of the sheet `url` was written in,
+    /// what it is read against; null for the document's (a `style`
+    /// attribute, a sheet given no address), as `Image.base`. A
+    /// css.library before 1.49 ends the struct before it: its lists
+    /// are of 64-byte filters.
+    base: ?[*:0]const u8 = null,
 };
 
 /// The box group: what lays a box out and paints it whole; not inherited.
@@ -1393,6 +1447,14 @@ pub const Box = extern struct {
     transforms: ?[*]const Transform = null,
     /// `text-decoration-inset`. Not inherited. Since 1.43.
     text_decoration_inset: DecorationInset = .{},
+    /// Since 1.49: the address of the sheet the `clip-path` of
+    /// `clip_path` (and `Effects.clip_path.url`) was written in, what it
+    /// is read against; null for the document's (a `style` attribute, a
+    /// sheet given no address, an inherited one), as `Image.base`. Here
+    /// and not in `ClipPath`, whose size the effects group's later
+    /// fields' places depend on. A css.library before 1.49 ends the
+    /// struct before it.
+    clip_path_base: ?[*:0]const u8 = null,
 };
 
 pub const BorderStyle = enum(u8) { none, hidden, dotted, dashed, solid, double, groove, ridge, inset, outset };
@@ -1584,6 +1646,22 @@ pub const Shape = extern struct {
     baseline_shift: BaselineShiftKind = .length,
     baseline_shift_value: LengthPercentage = .{},
     vector_effect: enum(u8) { none, non_scaling_stroke } = .none,
+    /// SVG 2's geometry properties (since 1.49): not inherited, initial 0 (`auto` for rx/ry), percentages of the
+    /// viewport's width (x, cx, rx), height (y, cy, ry) or normalized diagonal (r) - the caller's to resolve.
+    /// Lengths in CSS pixels, zoomed as the element's other lengths are. A shape's attributes - `x` and `y` of a
+    /// `rect`, an `image`, a `foreignObject`, an `svg` and a `use`; `cx`, `cy` and `r` of a `circle`; `cx`, `cy`,
+    /// `rx` and `ry` of an `ellipse`; `rx` and `ry` of a `rect`; `d` of a `path` - are their presentation hints.
+    x: LengthPercentage = .{},
+    y: LengthPercentage = .{},
+    cx: LengthPercentage = .{},
+    cy: LengthPercentage = .{},
+    r: LengthPercentage = .{},
+    rx: LengthPercentage = .{},
+    ry: LengthPercentage = .{},
+    rx_auto: bool = true,
+    ry_auto: bool = true,
+    /// `d`: `path()`'s data as written, null for `none`.
+    d: ?[*:0]const u8 = null,
 };
 
 pub const ListStyleType = extern struct {

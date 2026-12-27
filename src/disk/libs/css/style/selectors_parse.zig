@@ -278,8 +278,13 @@ const Parser = struct {
                 try p.push(Complex, &p.open_complexes, complex_);
             } else if (rules.forgiving and !p.too_deep) {
                 p.restore(saved);
-                const text = try p.piece(p.written(part));
-                try p.push(Complex, &p.open_complexes, .{ .invalid = true, .text = text });
+                // After a scrollbar's part (`::-webkit-scrollbar:is(:hover,
+                // .a)`) dropped, not kept as written: Chrome 159 writes
+                // it back `:is(:hover)` (r41's review).
+                if (!barPart(rules.after)) {
+                    const text = try p.piece(p.written(part));
+                    try p.push(Complex, &p.open_complexes, .{ .invalid = true, .text = text });
+                }
             } else return null;
             if (comma >= range.end) break;
             start = p.next(comma);
@@ -631,7 +636,7 @@ const Parser = struct {
                     // WebKit's (1.44), as Chrome 159 reads any.
                     const which = PseudoElement.webkit(text) orelse return null;
                     var selector = PseudoElementSelector{ .element = which, .webkit = true };
-                    if (which == .webkit_scrollbar or which == .webkit_custom) selector.names = try p.piece(text);
+                    if (which == .webkit_custom) selector.names = try p.piece(text);
                     return .{ .simple = .{ .pseudo_element = selector }, .specificity = selectors.one_type };
                 }
                 if (PseudoClass.lookup(text, false)) |class| {
@@ -650,6 +655,14 @@ const Parser = struct {
             },
             else => return null,
         }
+    }
+
+    fn barPart(after: ?PseudoElement) bool {
+        const e = after orelse return false;
+        return switch (e) {
+            .webkit_scrollbar, .webkit_scrollbar_button, .webkit_scrollbar_track, .webkit_scrollbar_track_piece, .webkit_scrollbar_thumb, .webkit_scrollbar_corner, .webkit_resizer => true,
+            else => false,
+        };
     }
 
     fn classFunction(p: *Parser, text: []const u8, inside: syntax.Range, rules: Rules, after: ?PseudoElement) Error!?PseudoRead {
